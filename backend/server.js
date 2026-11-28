@@ -45,24 +45,63 @@ const getCardNetAuthHeaders = () => ({
 // Background billing jobs must run through standalone workers (backend/workers/billing.worker.cjs).
 
 // === SEO Engine & Pre-rendering Fallback for React Router ===
-function getSeoContentForPath(reqPath) {
-  const defaults = {
-    title: 'Plan Beauty RD | Plan mensual de lavados y peinados',
-    description: 'Disfruta lavados y peinados mensuales en salones afiliados de República Dominicana por RD$1,950 al mes. Cuida tu cabello de forma premium.',
-    canonical: 'https://planbeautyrd.com' + reqPath,
-    robots: 'index, follow',
-    schema: null,
-    htmlContent: ''
+function getSeoContentForPath(reqPath, host = '') {
+  const normalizedPath = String(reqPath || '/').replace(/\/+$/, '') || '/';
+  const isStagingHost = String(host || '').toLowerCase().startsWith('staging.');
+  const baseUrl = 'https://etereasapp.com';
+
+  const publicRoutes = {
+    '/': {
+      title: 'Etereas — Software de Gestión Empresarial, POS, Nómina y Asistencia Facial en RD',
+      description: 'Etereas es la plataforma SaaS todo en uno para empresas en República Dominicana: facturación POS y comprobantes DGII, nómina automática, ponche con reconocimiento facial, inventario y CRM.',
+      canonical: `${baseUrl}/`,
+      robots: 'index, follow, max-image-preview:large, max-snippet:-1'
+    },
+    '/contacto': {
+      title: 'Contacto y Demostración | Etereas',
+      description: 'Solicita una demostración o ponte en contacto con el equipo de Etereas para implementar el Plan Principal y el módulo de Membresías B2C en tu empresa.',
+      canonical: `${baseUrl}/contacto`,
+      robots: 'index, follow'
+    },
+    '/terminos-y-condiciones': {
+      title: 'Términos y Condiciones | Etereas',
+      description: 'Términos y condiciones de uso de la plataforma SaaS multi-tenant Etereas.',
+      canonical: `${baseUrl}/terminos-y-condiciones`,
+      robots: 'index, follow'
+    },
+    '/politica-de-privacidad': {
+      title: 'Política de Privacidad | Etereas',
+      description: 'Política de privacidad y tratamiento de datos en la plataforma SaaS multi-tenant Etereas.',
+      canonical: `${baseUrl}/politica-de-privacidad`,
+      robots: 'index, follow'
+    },
+    '/cancelacion-y-reembolsos': {
+      title: 'Política de Cancelación y Reembolsos | Etereas',
+      description: 'Condiciones de suscripción, cancelación y reembolsos para la plataforma SaaS Etereas.',
+      canonical: `${baseUrl}/cancelacion-y-reembolsos`,
+      robots: 'index, follow'
+    }
   };
 
-  const noIndexPaths = ['/login', '/registro', '/registro-cliente', '/lista-clientes', '/visitas', '/mis-servicios', '/dashboard', '/pagos', '/planes', '/equipo', '/sucursales', '/configuracion', '/regalos', '/encuesta', '/activar'];
-  const shouldNoIndex = noIndexPaths.some(p => reqPath.startsWith(p));
+  const matched = publicRoutes[normalizedPath];
+  if (matched) {
+    return {
+      ...matched,
+      robots: isStagingHost ? 'noindex, nofollow, noarchive' : matched.robots
+    };
+  }
 
+  const isLogin = normalizedPath === '/login';
+  const isRegister = normalizedPath === '/registro';
   return {
-    ...defaults,
-    title: reqPath === '/login' ? 'Iniciar sesión | Plan Beauty RD' : defaults.title,
-    description: reqPath === '/login' ? 'Accede a tu cuenta de cliente o administración de Plan Beauty.' : defaults.description,
-    robots: shouldNoIndex ? 'noindex, nofollow' : 'index, follow'
+    title: isLogin
+      ? 'Iniciar Sesión | Etereas'
+      : (isRegister ? 'Crear Cuenta | Etereas' : 'Etereas — Plataforma de Gestión Empresarial'),
+    description: isLogin
+      ? 'Inicia sesión en tu espacio de trabajo Etereas.'
+      : 'Plataforma SaaS de gestión empresarial, POS, nómina y control de asistencia facial.',
+    canonical: `${baseUrl}/`,
+    robots: isStagingHost ? 'noindex, nofollow, noarchive' : 'noindex, nofollow'
   };
 }
 
@@ -94,12 +133,18 @@ app.get(/.*/, (req, res) => {
     }
 
     try {
-      const seo = getSeoContentForPath(req.path);
+      const seo = getSeoContentForPath(req.path, req.get('host'));
       let modifiedHtml = html;
-      modifiedHtml = modifiedHtml.replace(/<title>.*?<\/title>/, `<title>${seo.title}</title>`);
-      modifiedHtml = modifiedHtml.replace(/<meta name="description" content=".*?" \/>/, `<meta name="description" content="${seo.description}" />`);
+      modifiedHtml = modifiedHtml.replace(/<title>[\s\S]*?<\/title>/, `<title>${seo.title}</title>`);
+      modifiedHtml = modifiedHtml.replace(/<meta[\s\S]*?name="description"[\s\S]*?\/>/, `<meta name="description" content="${seo.description}" />`);
       modifiedHtml = modifiedHtml.replace(/<link id="canonical-link" rel="canonical" href=".*?" \/>/, `<link id="canonical-link" rel="canonical" href="${seo.canonical}" />`);
-      modifiedHtml = modifiedHtml.replace(/<meta id="robots-meta" name="robots" content=".*?">/, `<meta id="robots-meta" name="robots" content="${seo.robots}">`);
+      modifiedHtml = modifiedHtml.replace(/<meta id="robots-meta" name="robots" content=".*?"\s*\/?>/, `<meta id="robots-meta" name="robots" content="${seo.robots}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta property="og:url" id="og-url" content=".*?" \/>/, `<meta property="og:url" id="og-url" content="${seo.canonical}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta property="og:title" id="og-title" content=".*?" \/>/, `<meta property="og:title" id="og-title" content="${seo.title}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta[\s\S]*?property="og:description"[\s\S]*?\/>/, `<meta property="og:description" id="og-description" content="${seo.description}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta name="twitter:url" id="twitter-url" content=".*?" \/>/, `<meta name="twitter:url" id="twitter-url" content="${seo.canonical}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta name="twitter:title" id="twitter-title" content=".*?" \/>/, `<meta name="twitter:title" id="twitter-title" content="${seo.title}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta[\s\S]*?name="twitter:description"[\s\S]*?\/>/, `<meta name="twitter:description" id="twitter-description" content="${seo.description}" />`);
       res.send(modifiedHtml);
     } catch (seoErr) {
       console.error('[SEO INJECTION ERROR]:', seoErr.message);
