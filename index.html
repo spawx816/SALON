@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es">
+<html lang="es-DO">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" href="/favicon.ico?v=20261115" sizes="16x16 32x32 48x48" />
@@ -7,48 +7,109 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icon-192x192.png?v=20261115" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=20261115" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Etereas</title>
-    <meta name="description" content="Plataforma SaaS Multi-Tenant de gestión empresarial: facturación POS, control de asistencia facial, nómina automática, CRM de clientes y membresías." />
-    <link id="canonical-link" rel="canonical" href="https://etereasapp.com/" />
-    <meta id="robots-meta" name="robots" content="index, follow" />
+    <meta name="theme-color" content="#0f172a" />
 
-    <!-- Open Graph / Facebook -->
+    <!-- SEO Principal -->
+    <title>Etereas — Software de Gestión Empresarial, POS, Nómina y Asistencia Facial en RD</title>
+    <meta
+      name="description"
+      content="Etereas es la plataforma SaaS todo en uno para empresas en República Dominicana: facturación POS y comprobantes DGII, nómina automática, ponche con reconocimiento facial, inventario y CRM."
+    />
+    <meta name="author" content="Etereas" />
+    <meta name="geo.region" content="DO" />
+    <meta name="geo.placename" content="República Dominicana" />
+    <link id="canonical-link" rel="canonical" href="https://etereasapp.com/" />
+    <link rel="alternate" hreflang="es-DO" href="https://etereasapp.com/" />
+    <link rel="alternate" hreflang="x-default" href="https://etereasapp.com/" />
+    <meta id="robots-meta" name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+
+    <!-- Open Graph / Facebook / WhatsApp -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Etereas" />
     <meta property="og:locale" content="es_DO" />
     <meta property="og:url" id="og-url" content="https://etereasapp.com/" />
-    <meta property="og:title" id="og-title" content="ETEREAS — Toda tu empresa. Una sola plataforma." />
-    <meta property="og:description" id="og-description" content="Facturación, control de asistencia facial, CRM de clientes y nómina conectadas. Plan Base (US$49/mes) y Plan Pro (US$99/mes)." />
+    <meta property="og:title" id="og-title" content="Etereas — Toda tu empresa. Una sola plataforma." />
+    <meta
+      property="og:description"
+      id="og-description"
+      content="Facturación POS, control de asistencia facial, nómina automática, inventario multisucursal, reportes DGII y CRM conectados. Plan Principal desde US$99/mes por sede."
+    />
     <meta property="og:image" content="https://etereasapp.com/landing_assets/equipo-etereas.png" />
-    <meta property="og:image:alt" content="ETEREAS — Plataforma SaaS de gestión empresarial" />
+    <meta property="og:image:alt" content="Etereas — Plataforma SaaS de gestión empresarial en República Dominicana" />
 
-    <!-- Twitter -->
+    <!-- Twitter / X -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:url" id="twitter-url" content="https://etereasapp.com/" />
-    <meta name="twitter:title" id="twitter-title" content="ETEREAS — Toda tu empresa. Una sola plataforma." />
-    <meta name="twitter:description" id="twitter-description" content="Facturación, control de asistencia facial, CRM de clientes y nómina conectadas. Plan Base (US$49/mes) y Plan Pro (US$99/mes)." />
+    <meta name="twitter:title" id="twitter-title" content="Etereas — Toda tu empresa. Una sola plataforma." />
+    <meta
+      name="twitter:description"
+      id="twitter-description"
+      content="Facturación POS, asistencia facial, nómina automática, inventario y CRM en una sola plataforma SaaS para República Dominicana. Plan Principal desde US$99/mes por sede."
+    />
     <meta name="twitter:image" content="https://etereasapp.com/landing_assets/equipo-etereas.png" />
 
-    <!-- Structured Data (Schema.org) -->
+    <!-- Structured Data (Schema.org @graph: Organization, WebSite, SoftwareApplication) -->
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
-      "@type": "SoftwareApplication",
-      "name": "ETEREAS SaaS",
-      "applicationCategory": "BusinessApplication",
-      "operatingSystem": "Web",
-      "url": "https://etereasapp.com/",
-      "offers": [
+      "@graph": [
         {
-          "@type": "Offer",
-          "name": "Plan Base",
-          "price": "49.00",
-          "priceCurrency": "USD"
+          "@type": "Organization",
+          "@id": "https://etereasapp.com/#organization",
+          "name": "Etereas",
+          "url": "https://etereasapp.com/",
+          "logo": {
+            "@type": "ImageObject",
+            "url": "https://etereasapp.com/icon-192x192.png",
+            "width": 192,
+            "height": 192
+          },
+          "areaServed": {
+            "@type": "Country",
+            "name": "República Dominicana"
+          }
         },
         {
-          "@type": "Offer",
-          "name": "Plan Pro",
-          "price": "99.00",
-          "priceCurrency": "USD"
+          "@type": "WebSite",
+          "@id": "https://etereasapp.com/#website",
+          "url": "https://etereasapp.com/",
+          "name": "Etereas",
+          "description": "Plataforma SaaS de gestión empresarial, POS, nómina automática y control de asistencia facial.",
+          "inLanguage": "es-DO",
+          "publisher": {
+            "@id": "https://etereasapp.com/#organization"
+          }
+        },
+        {
+          "@type": "SoftwareApplication",
+          "@id": "https://etereasapp.com/#software",
+          "name": "Etereas",
+          "applicationCategory": "BusinessApplication",
+          "operatingSystem": "Web",
+          "inLanguage": "es-DO",
+          "url": "https://etereasapp.com/",
+          "description": "Software SaaS multi-tenant para empresas en República Dominicana: punto de venta (POS), cajas, inventario multisucursal, CRM de clientes, asistencia biométrica facial, nómina automática, comisiones y reportes DGII (606, 607, IT-1).",
+          "publisher": {
+            "@id": "https://etereasapp.com/#organization"
+          },
+          "offers": [
+            {
+              "@type": "Offer",
+              "name": "Plan Principal (por sede, incluye 3 usuarios)",
+              "price": "99.00",
+              "priceCurrency": "USD",
+              "availability": "https://schema.org/InStock",
+              "url": "https://etereasapp.com/#planes"
+            },
+            {
+              "@type": "Offer",
+              "name": "Add-on Suscripciones y Membresías B2C (hasta 3 sucursales)",
+              "price": "99.00",
+              "priceCurrency": "USD",
+              "availability": "https://schema.org/InStock",
+              "url": "https://etereasapp.com/#planes"
+            }
+          ]
         }
       ]
     }

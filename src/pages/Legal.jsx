@@ -21,10 +21,7 @@ const Legal = ({ page }) => {
   const requestedVersion = searchParams.get('version') || 'v2026.1';
   const isStagingHost =
     typeof window !== 'undefined' && window.location.hostname.startsWith('staging.');
-  const baseOrigin =
-    typeof window !== 'undefined' && window.location.hostname.includes('www.etereasapp.com')
-      ? 'https://www.etereasapp.com'
-      : 'https://etereasapp.com';
+  const baseOrigin = 'https://etereasapp.com';
 
   const getPageData = () => {
     switch (page) {

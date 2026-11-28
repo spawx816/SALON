@@ -7,8 +7,8 @@ const PlanBelleza = () => {
   useDocumentMetadata({
     title: 'Plan de lavados por RD$1,950 al mes | Membresía',
     description: 'Conoce nuestro plan único de belleza mensual. Incluye 4 lavados profesionales, secado y atención premium en empresas afiliados de República Dominicana.',
-    canonicalUrl: 'https://planbeautyrd.com/plan-de-belleza',
-    robots: 'index, follow'
+    canonicalUrl: 'https://etereasapp.com/',
+    robots: 'noindex, nofollow'
   });
 
   const [expandedIndex, setExpandedIndex] = useState(null);

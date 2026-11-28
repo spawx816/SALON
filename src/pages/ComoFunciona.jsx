@@ -7,8 +7,8 @@ const ComoFunciona = () => {
   useDocumentMetadata({
     title: '¿Cómo funciona Membresía? Suscripción, citas y beneficios',
     description: 'Descubre el funcionamiento de Membresía. Elige tu plan, suscríbete online, asiste a tu empresa sin necesidad de cita previa y disfruta de tu lavado profesional.',
-    canonicalUrl: 'https://planbeautyrd.com/como-funciona',
-    robots: 'index, follow'
+    canonicalUrl: 'https://etereasapp.com/',
+    robots: 'noindex, nofollow'
   });
 
   return (

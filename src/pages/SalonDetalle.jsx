@@ -90,8 +90,8 @@ const SalonDetalle = () => {
   useDocumentMetadata({
     title: empresa.title,
     description: empresa.description,
-    canonicalUrl: `https://planbeautyrd.com/salones/${slug}`,
-    robots: 'index, follow'
+    canonicalUrl: 'https://etereasapp.com/',
+    robots: 'noindex, nofollow'
   });
 
   return (

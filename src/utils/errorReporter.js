@@ -45,6 +45,15 @@ export function reportClientError({
     if (targetUrl.includes('/api/client-errors')) return;
 
     const cleanMsg = String(message || '').slice(0, 500);
+    const cleanStack = String(stack || '');
+    // Ignore third-party mobile in-app browser injected script errors (Instagram / Facebook Android WebView)
+    if (
+      cleanStack.includes('iabjs://') ||
+      cleanMsg.includes('Java object is gone') ||
+      cleanMsg.includes('ResizeObserver loop')
+    ) {
+      return;
+    }
     recentErrorHistory.push({
       at: new Date().toISOString(),
       type: String(type).slice(0, 60),

@@ -1,37 +1,68 @@
 User-agent: *
 Allow: /
-
-# Allow public marketing pages
-Allow: /plan-de-belleza
-Allow: /como-funciona
-Allow: /beneficios
-Allow: /salones
-Allow: /preguntas-frecuentes
 Allow: /contacto
 Allow: /terminos-y-condiciones
 Allow: /politica-de-privacidad
 Allow: /cancelacion-y-reembolsos
-Allow: /regalar
 
-# Disallow internal APIs, dashboards and utility routes
+# Bloquear APIs, flujos autenticados, pasarelas de pago y rutas internas del SaaS
 Disallow: /api/
+Disallow: /fe/
+Disallow: /saas
+Disallow: /vendedor
 Disallow: /admin/
 Disallow: /panel/
-Disallow: /cuenta/
-Disallow: /mis-pagos/
-Disallow: /mis-citas/
-Disallow: /registro-cliente
-Disallow: /lista-clientes
-Disallow: /visitas
-Disallow: /mis-servicios
 Disallow: /dashboard
-Disallow: /pagos
-Disallow: /perfil
-Disallow: /configuracion
+Disallow: /login
+Disallow: /registro
 Disallow: /activar
-Disallow: /planes
-Disallow: /sucursales
-Disallow: /equipo
+Disallow: /restablecer-contrasena
+Disallow: /asistencia
+Disallow: /pago-saas/
+Disallow: /saas-checkout/
+Disallow: /visitas
+Disallow: /cajas
+Disallow: /facturas
+Disallow: /servicios
+Disallow: /inventario
+Disallow: /inventory
+Disallow: /marketing
+Disallow: /lista-clientes
+Disallow: /registro-cliente
+Disallow: /clientes
 Disallow: /contratos
+Disallow: /pagos
+Disallow: /encuesta
+Disallow: /planes
+Disallow: /regalos
+Disallow: /equipo
+Disallow: /nomina
+Disallow: /comisiones
+Disallow: /descuentos-empleados
+Disallow: /contabilidad
+Disallow: /secuencias-dgii
+Disallow: /notas-credito
+Disallow: /reporte-607
+Disallow: /reporte-606
+Disallow: /itbis-it1
+Disallow: /egresos
+Disallow: /analitica
+Disallow: /bi
+Disallow: /inteligencia-negocios
+Disallow: /seguridad
+Disallow: /configuracion
+Disallow: /sucursales
+Disallow: /personalizacion
+Disallow: /mi-suscripcion
+Disallow: /perfil
+Disallow: /test-cardnet
 
-Sitemap: https://planbeautyrd.com/sitemap.xml
+# Rutas heredadas no pertenecientes al SaaS B2B Etereas
+Disallow: /plan-de-belleza
+Disallow: /como-funciona
+Disallow: /beneficios
+Disallow: /salones
+Disallow: /preguntas-frecuentes
+Disallow: /regalar
+
+Sitemap: https://etereasapp.com/sitemap.xml

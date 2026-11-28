@@ -6,13 +6,10 @@ import { dataService } from '../utils/dataService';
 const Contacto = () => {
   const isStagingHost =
     typeof window !== 'undefined' && window.location.hostname.startsWith('staging.');
-  const baseOrigin =
-    typeof window !== 'undefined' && window.location.hostname.includes('www.etereasapp.com')
-      ? 'https://www.etereasapp.com'
-      : 'https://etereasapp.com';
+  const baseOrigin = 'https://etereasapp.com';
 
   useDocumentMetadata({
-    title: 'Contacto y Demostración | ETEREAS',
+    title: 'Contacto y Demostración | Etereas',
     description:
       'Solicita una demostración o ponte en contacto con el equipo de Etereas para implementar el Plan Principal y el módulo adicional de Suscripciones/Membresías B2C en tu empresa.',
     canonicalUrl: `${baseOrigin}/contacto`,
@@ -84,8 +81,8 @@ const Contacto = () => {
                   Demostración guiada
                 </h2>
                 <p style={{ margin: '4px 0 0', fontSize: '13.5px', color: '#6c7c91', lineHeight: 1.5 }}>
-                  Te mostramos el flujo completo de facturación, asistencia facial, nómina y CRM de
-                  clientes (incluido en Base y Pro), así como membresías B2C y marketing en Pro.
+                  Te mostramos el flujo completo de facturación POS, asistencia facial, nómina, inventario y CRM de
+                  clientes (incluidos en el Plan Principal), así como el módulo adicional de Membresías B2C.
                 </p>
               </div>
             </div>

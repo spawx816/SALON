@@ -134,17 +134,20 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
 
   const isStagingHost =
     typeof window !== 'undefined' && window.location.hostname.startsWith('staging.');
-  const canonicalOrigin =
-    typeof window !== 'undefined' && window.location.hostname.includes('www.etereasapp.com')
-      ? 'https://www.etereasapp.com/'
-      : 'https://etereasapp.com/';
+  const isAuthShortcutRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/login' || window.location.pathname === '/registro');
 
   useDocumentMetadata({
-    title: 'Etereas',
+    title: isAuthShortcutRoute
+      ? (initialIsLogin ? 'Iniciar Sesión | Etereas' : 'Crear Cuenta | Etereas')
+      : 'Etereas — Software de Gestión Empresarial, POS, Nómina y Asistencia Facial en RD',
     description:
-      'Plataforma SaaS Multi-Tenant de gestión empresarial: facturación POS, control de asistencia facial, nómina automática, CRM de clientes y membresías.',
-    canonicalUrl: canonicalOrigin,
-    robots: isStagingHost ? 'noindex, nofollow' : 'index, follow'
+      'Etereas es la plataforma SaaS todo en uno para empresas en República Dominicana: facturación POS y comprobantes DGII, nómina automática, ponche con reconocimiento facial, inventario y CRM.',
+    canonicalUrl: 'https://etereasapp.com/',
+    robots: (isStagingHost || isAuthShortcutRoute)
+      ? 'noindex, follow'
+      : 'index, follow, max-image-preview:large, max-snippet:-1'
   });
 
   // Navigation & UI state

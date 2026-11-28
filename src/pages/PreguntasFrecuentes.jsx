@@ -6,8 +6,8 @@ const PreguntasFrecuentes = () => {
   useDocumentMetadata({
     title: 'Preguntas Frecuentes | Membresía',
     description: 'Encuentra respuestas a tus dudas sobre el plan de belleza, cobro de suscripción mensual, políticas de acumulación de lavados, cancelación y cambio de empresa.',
-    canonicalUrl: 'https://planbeautyrd.com/preguntas-frecuentes',
-    robots: 'index, follow'
+    canonicalUrl: 'https://etereasapp.com/',
+    robots: 'noindex, nofollow'
   });
 
   const faqs = [

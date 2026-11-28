@@ -272,16 +272,21 @@ function createApp(dependencies = {}) {
     app.use('/api/fe', dgiiReceptionRouter);
   }
 
-  // Canonical Redirects (production only)
+  // Canonical Redirects & SEO headers (production + staging defense-in-depth)
   app.use((req, res, next) => {
-    const host = req.get('host');
+    const host = String(req.get('host') || '').toLowerCase();
     if (!host) return next();
 
-    const isProduction = host.includes('planbeautyrd.com');
+    const isStagingHost = host.startsWith('staging.');
+    if (isStagingHost) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+
+    const isProduction = host.includes('etereasapp.com') || host.includes('planbeautyrd.com');
     const isWww = host.startsWith('www.');
     const forwardedProto = req.headers['x-forwarded-proto'];
 
-    if (isProduction) {
+    if (isProduction && !isStagingHost) {
       if (isWww) {
         const cleanHost = host.replace(/^www\./, '');
         return res.redirect(301, `https://${cleanHost}${req.originalUrl}`);
@@ -290,7 +295,44 @@ function createApp(dependencies = {}) {
         return res.redirect(301, `https://${host}${req.originalUrl}`);
       }
     }
+
+    // Prevent indexing of APIs, fiscal endpoints, payment links, kiosk, and auth flows
+    if (
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/fe/') ||
+      req.path.startsWith('/pago-saas/') ||
+      req.path.startsWith('/saas-checkout/') ||
+      req.path === '/asistencia' ||
+      req.path === '/restablecer-contrasena' ||
+      req.path === '/login' ||
+      req.path === '/registro'
+    ) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    }
+
     next();
+  });
+
+  // Explicit SEO endpoints: robots.txt & sitemap.xml with clean Content-Type and caching
+  app.get('/robots.txt', (req, res) => {
+    const host = String(req.get('host') || '').toLowerCase();
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (host.startsWith('staging.')) {
+      return res.send('User-agent: *\nDisallow: /\n');
+    }
+    return res.sendFile(path.join(__dirname, '..', 'public', 'robots.txt'));
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const host = String(req.get('host') || '').toLowerCase();
+    if (host.startsWith('staging.')) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      return res.status(404).send('Not available on staging');
+    }
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.sendFile(path.join(__dirname, '..', 'public', 'sitemap.xml'));
   });
 
   app.use(express.static(path.join(__dirname, '..', 'public'), { index: false, setHeaders: setStaticCacheHeaders }));

@@ -7,8 +7,8 @@ const Beneficios = () => {
   useDocumentMetadata({
     title: 'Beneficios de tu membresía de belleza | Membresía',
     description: 'Conoce los beneficios de afiliarte a Membresía. Disfruta de un ahorro constante, atención profesional en empresas certificados, bebidas de cortesía y ofertas exclusivas.',
-    canonicalUrl: 'https://planbeautyrd.com/beneficios',
-    robots: 'index, follow'
+    canonicalUrl: 'https://etereasapp.com/',
+    robots: 'noindex, nofollow'
   });
 
   return (

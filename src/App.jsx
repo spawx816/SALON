@@ -130,8 +130,12 @@ const AppContent = () => {
   const navigate = useNavigate();
 
   useEffect(() => {
-    document.title = 'Etereas';
-  }, [location.pathname]);
+    if (user) {
+      document.title = 'Etereas — Panel de Gestión';
+      const robotsMeta = document.getElementById('robots-meta') || document.querySelector('meta[name="robots"]');
+      if (robotsMeta) robotsMeta.setAttribute('content', 'noindex, nofollow');
+    }
+  }, [user, location.pathname]);
 
   // Bloqueo de pestañas simultáneas para cualquier usuario autenticado (igual que Kiosco)
   const isKioskOnlyForLock =
