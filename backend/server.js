@@ -135,16 +135,16 @@ app.get(/.*/, (req, res) => {
     try {
       const seo = getSeoContentForPath(req.path, req.get('host'));
       let modifiedHtml = html;
-      modifiedHtml = modifiedHtml.replace(/<title>[\s\S]*?<\/title>/, `<title>${seo.title}</title>`);
-      modifiedHtml = modifiedHtml.replace(/<meta[\s\S]*?name="description"[\s\S]*?\/>/, `<meta name="description" content="${seo.description}" />`);
-      modifiedHtml = modifiedHtml.replace(/<link id="canonical-link" rel="canonical" href=".*?" \/>/, `<link id="canonical-link" rel="canonical" href="${seo.canonical}" />`);
-      modifiedHtml = modifiedHtml.replace(/<meta id="robots-meta" name="robots" content=".*?"\s*\/?>/, `<meta id="robots-meta" name="robots" content="${seo.robots}" />`);
-      modifiedHtml = modifiedHtml.replace(/<meta property="og:url" id="og-url" content=".*?" \/>/, `<meta property="og:url" id="og-url" content="${seo.canonical}" />`);
-      modifiedHtml = modifiedHtml.replace(/<meta property="og:title" id="og-title" content=".*?" \/>/, `<meta property="og:title" id="og-title" content="${seo.title}" />`);
-      modifiedHtml = modifiedHtml.replace(/<meta[\s\S]*?property="og:description"[\s\S]*?\/>/, `<meta property="og:description" id="og-description" content="${seo.description}" />`);
-      modifiedHtml = modifiedHtml.replace(/<meta name="twitter:url" id="twitter-url" content=".*?" \/>/, `<meta name="twitter:url" id="twitter-url" content="${seo.canonical}" />`);
-      modifiedHtml = modifiedHtml.replace(/<meta name="twitter:title" id="twitter-title" content=".*?" \/>/, `<meta name="twitter:title" id="twitter-title" content="${seo.title}" />`);
-      modifiedHtml = modifiedHtml.replace(/<meta[\s\S]*?name="twitter:description"[\s\S]*?\/>/, `<meta name="twitter:description" id="twitter-description" content="${seo.description}" />`);
+      modifiedHtml = modifiedHtml.replace(/<title>[\s\S]*?<\/title>/i, `<title>${seo.title}</title>`);
+      modifiedHtml = modifiedHtml.replace(/<meta\b[^>]*\bname="description"[^>]*>/i, `<meta name="description" content="${seo.description}" />`);
+      modifiedHtml = modifiedHtml.replace(/<link\b[^>]*\bid="canonical-link"[^>]*>/i, `<link id="canonical-link" rel="canonical" href="${seo.canonical}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta\b[^>]*\bid="robots-meta"[^>]*>/i, `<meta id="robots-meta" name="robots" content="${seo.robots}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta\b[^>]*\bid="og-url"[^>]*>/i, `<meta property="og:url" id="og-url" content="${seo.canonical}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta\b[^>]*\bid="og-title"[^>]*>/i, `<meta property="og:title" id="og-title" content="${seo.title}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta\b[^>]*\bid="og-description"[^>]*>/i, `<meta property="og:description" id="og-description" content="${seo.description}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta\b[^>]*\bid="twitter-url"[^>]*>/i, `<meta name="twitter:url" id="twitter-url" content="${seo.canonical}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta\b[^>]*\bid="twitter-title"[^>]*>/i, `<meta name="twitter:title" id="twitter-title" content="${seo.title}" />`);
+      modifiedHtml = modifiedHtml.replace(/<meta\b[^>]*\bid="twitter-description"[^>]*>/i, `<meta name="twitter:description" id="twitter-description" content="${seo.description}" />`);
       res.send(modifiedHtml);
     } catch (seoErr) {
       console.error('[SEO INJECTION ERROR]:', seoErr.message);
