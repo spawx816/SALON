@@ -158,7 +158,7 @@ const Legal = ({ page }) => {
     title: data.title,
     description: data.description,
     canonicalUrl: data.canonical,
-    robots: isStagingHost ? 'noindex, nofollow' : 'index, follow'
+    robots: 'noindex, nofollow'
   });
 
   const handleBack = () => {

@@ -296,7 +296,7 @@ function createApp(dependencies = {}) {
       }
     }
 
-    // Prevent indexing of APIs, fiscal endpoints, payment links, kiosk, and auth flows
+    // Prevent indexing of APIs, fiscal endpoints, payment links, kiosk, legal pages, and auth flows
     if (
       req.path.startsWith('/api/') ||
       req.path.startsWith('/fe/') ||
@@ -305,7 +305,10 @@ function createApp(dependencies = {}) {
       req.path === '/asistencia' ||
       req.path === '/restablecer-contrasena' ||
       req.path === '/login' ||
-      req.path === '/registro'
+      req.path === '/registro' ||
+      req.path === '/terminos-y-condiciones' ||
+      req.path === '/politica-de-privacidad' ||
+      req.path === '/cancelacion-y-reembolsos'
     ) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     }

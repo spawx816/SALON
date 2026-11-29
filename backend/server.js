@@ -67,19 +67,19 @@ function getSeoContentForPath(reqPath, host = '') {
       title: 'Términos y Condiciones | Etereas',
       description: 'Términos y condiciones de uso de la plataforma SaaS multi-tenant Etereas.',
       canonical: `${baseUrl}/terminos-y-condiciones`,
-      robots: 'index, follow'
+      robots: 'noindex, nofollow'
     },
     '/politica-de-privacidad': {
       title: 'Política de Privacidad | Etereas',
       description: 'Política de privacidad y tratamiento de datos en la plataforma SaaS multi-tenant Etereas.',
       canonical: `${baseUrl}/politica-de-privacidad`,
-      robots: 'index, follow'
+      robots: 'noindex, nofollow'
     },
     '/cancelacion-y-reembolsos': {
       title: 'Política de Cancelación y Reembolsos | Etereas',
       description: 'Condiciones de suscripción, cancelación y reembolsos para la plataforma SaaS Etereas.',
       canonical: `${baseUrl}/cancelacion-y-reembolsos`,
-      robots: 'index, follow'
+      robots: 'noindex, nofollow'
     }
   };
 
