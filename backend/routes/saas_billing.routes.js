@@ -530,7 +530,12 @@ function createSaasBillingRouter({ billingService, lifecycleService, billingRepo
         ).catch(() => {});
       }
       await pool.query(
-        `UPDATE tenant_subscriptions SET memberships_addon_enabled = FALSE, addon_branches_count = 0, updated_at = NOW() WHERE tenant_id = ?`,
+        `UPDATE tenant_subscriptions
+         SET addon_branches_count = 0,
+             addon_blocks_count = 0,
+             addon_branches_capacity = 0,
+             updated_at = NOW()
+         WHERE tenant_id = ?`,
         [tenantId]
       ).catch(() => {});
       if (entSvc && typeof entSvc.invalidateTenantCache === 'function') {

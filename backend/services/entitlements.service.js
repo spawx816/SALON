@@ -194,13 +194,12 @@ class EntitlementsService {
       const enabledBranchCount = membershipsActive
         ? (Array.isArray(resolvedBranchIds) ? resolvedBranchIds.length : (branchesUsage || 0))
         : 0;
-      const rawAcquiredBlocks = Math.max(
-        Number(membershipsOv?.acquired_blocks || 0),
-        Number(sub.addon_blocks_count || 0),
-        membershipsActive ? Math.max(1, Math.ceil(Math.max(1, enabledBranchCount) / 3)) : 0
-      );
-      const acquiredBlocks = membershipsActive || Number(membershipsOv?.acquired_blocks || 0) > 0 || Number(sub.addon_blocks_count || 0) > 0
-        ? rawAcquiredBlocks
+      const acquiredBlocks = membershipsActive
+        ? Math.max(
+            Number(membershipsOv?.acquired_blocks || 0),
+            Number(sub.addon_blocks_count || 0),
+            Math.max(1, Math.ceil(Math.max(1, enabledBranchCount) / 3))
+          )
         : 0;
       const acquiredBranchCapacity = acquiredBlocks * 3;
       const usedBranchCapacity = enabledBranchCount;
@@ -566,7 +565,7 @@ class EntitlementsService {
           ? 'legacy_pro_transition'
           : 'commercial_addon';
 
-        if (existing && Boolean(existing.is_enabled) === enabledBool && (!enabledBool || (sameBranches && sameBlocks && existingPrefix === prefix))) {
+        if (existing && Boolean(existing.is_enabled) === enabledBool && sameBlocks && (!enabledBool || (sameBranches && existingPrefix === prefix))) {
           await client.query(
             'UPDATE tenants SET has_memberships = $1 WHERE id = $2 AND has_memberships IS DISTINCT FROM $1',
             [enabledBool, tenantId]

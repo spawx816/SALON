@@ -84,8 +84,8 @@ class EntitlementsRepository {
           actor_id = EXCLUDED.actor_id,
           expires_at = EXCLUDED.expires_at,
           enabled_branch_ids = EXCLUDED.enabled_branch_ids,
-          acquired_blocks = GREATEST(COALESCE(tenant_feature_overrides.acquired_blocks, 0), EXCLUDED.acquired_blocks),
-          acquired_branch_capacity = GREATEST(COALESCE(tenant_feature_overrides.acquired_branch_capacity, 0), EXCLUDED.acquired_branch_capacity),
+          acquired_blocks = CASE WHEN EXCLUDED.is_enabled THEN GREATEST(COALESCE(tenant_feature_overrides.acquired_blocks, 0), EXCLUDED.acquired_blocks) ELSE 0 END,
+          acquired_branch_capacity = CASE WHEN EXCLUDED.is_enabled THEN GREATEST(COALESCE(tenant_feature_overrides.acquired_branch_capacity, 0), EXCLUDED.acquired_branch_capacity) ELSE 0 END,
           updated_at = NOW()
       `, params);
     } else if (this.pool) {
@@ -101,8 +101,8 @@ class EntitlementsRepository {
           actor_id = EXCLUDED.actor_id,
           expires_at = EXCLUDED.expires_at,
           enabled_branch_ids = EXCLUDED.enabled_branch_ids,
-          acquired_blocks = GREATEST(COALESCE(tenant_feature_overrides.acquired_blocks, 0), EXCLUDED.acquired_blocks),
-          acquired_branch_capacity = GREATEST(COALESCE(tenant_feature_overrides.acquired_branch_capacity, 0), EXCLUDED.acquired_branch_capacity),
+          acquired_blocks = CASE WHEN EXCLUDED.is_enabled THEN GREATEST(COALESCE(tenant_feature_overrides.acquired_blocks, 0), EXCLUDED.acquired_blocks) ELSE 0 END,
+          acquired_branch_capacity = CASE WHEN EXCLUDED.is_enabled THEN GREATEST(COALESCE(tenant_feature_overrides.acquired_branch_capacity, 0), EXCLUDED.acquired_branch_capacity) ELSE 0 END,
           updated_at = NOW()
       `, params);
     }
