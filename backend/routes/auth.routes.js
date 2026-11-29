@@ -2069,6 +2069,15 @@ function createAuthRouter(pool, options = {}) {
             if (tenantInfo.status === 'terminated' || tenantInfo.status === 'inactive') {
               return res.status(403).json({ error: 'La cuenta de esta empresa se encuentra inactiva o finalizada. Contacte a soporte.' });
             }
+            const tenantStatusLower = String(tenantInfo.status || '').toLowerCase();
+            const isBillingLockedTenant = ['pending', 'suspended', 'past_due'].includes(tenantStatusLower);
+            const isOwnerOrAdminRole = ['propietario', 'owner', 'admin', 'administrador'].includes(effectiveRole);
+            if (isBillingLockedTenant && !isOwnerOrAdminRole) {
+              return res.status(403).json({
+                error: 'La cuenta de tu empresa está pendiente de pago. Comunícate con el administrador.',
+                code: 'TENANT_PAYMENT_SUSPENDED'
+              });
+            }
           }
 
           let resolvedPermissions = {};
@@ -2526,8 +2535,15 @@ function createAuthRouter(pool, options = {}) {
             WHERE t.id = ?
           `, [u.tenant_id]);
           tenantInfo = tRows[0] || null;
-          if (tenantInfo && tenantInfo.status === 'suspended') {
-            return res.status(403).json({ valid: false, reason: 'tenant_suspended', error: 'Empresa suspendido.' });
+          const tStatus = String(tenantInfo?.status || '').toLowerCase();
+          const uRoleLower = String(u.role || '').toLowerCase();
+          const isOwnerOrAdmin = ['propietario', 'owner', 'admin', 'administrador', 'superadmin'].includes(uRoleLower);
+          if (tenantInfo && ['suspended', 'pending', 'past_due'].includes(tStatus) && !isOwnerOrAdmin) {
+            return res.status(403).json({
+              valid: false,
+              reason: 'tenant_suspended',
+              error: 'La cuenta de tu empresa está pendiente de pago. Comunícate con el administrador.'
+            });
           }
         }
         return res.json({ valid: true, sessionId, tenant: tenantInfo });

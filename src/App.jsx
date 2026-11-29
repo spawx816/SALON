@@ -560,22 +560,33 @@ const AppContent = () => {
     );
   }
 
-  const isPaymentPending = Boolean(
+  const tenantStatusLower = String(user?.tenant?.status || '').toLowerCase();
+  const isPaymentLocked = Boolean(
     user &&
     !isSuperAdmin &&
     user.role !== 'client' &&
-    String(user?.tenant?.status || '').toLowerCase() === 'pending'
+    ['pending', 'suspended', 'past_due'].includes(tenantStatusLower)
   );
+  const isSuspendedByPayment = ['suspended', 'past_due'].includes(tenantStatusLower);
 
-  if (isPaymentPending) {
+  if (isPaymentLocked) {
     return (
       <div style={{ minHeight: '100vh', background: '#f8fafc', padding: '24px 16px' }}>
         <div style={{ maxWidth: 960, margin: '0 auto' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, padding: '12px 18px', background: '#ffffff', borderRadius: 12, border: '1px solid #e2e8f0' }}>
-            <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16, padding: '14px 18px', background: '#ffffff', borderRadius: 12, border: isSuspendedByPayment ? '1px solid #fecaca' : '1px solid #e2e8f0' }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
               <strong style={{ color: '#0f172a', fontSize: 16 }}>{user?.tenant?.business_name || 'ETEREAS'}</strong>
-              <span style={{ marginLeft: 10, fontSize: 12, fontWeight: 700, padding: '3px 10px', borderRadius: 999, background: '#fef3c7', color: '#b45309' }}>
-                Pago pendiente para activar acceso
+              <span style={{
+                fontSize: 12,
+                fontWeight: 700,
+                padding: '4px 11px',
+                borderRadius: 999,
+                background: isSuspendedByPayment ? '#fee2e2' : '#fef3c7',
+                color: isSuspendedByPayment ? '#b91c1c' : '#b45309'
+              }}>
+                {isSuspendedByPayment
+                  ? 'Cuenta suspendida por pago pendiente — Regulariza tu pago para reactivar el acceso'
+                  : 'Pago pendiente para activar acceso'}
               </span>
             </div>
             <button

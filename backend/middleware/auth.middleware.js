@@ -542,6 +542,7 @@ function createAuthMiddleware(pool) {
               (method === 'GET' && (
                 cleanPath === '/api/saas/billing/invoices' ||
                 cleanPath === '/api/saas/billing/payment-methods' ||
+                cleanPath === '/api/saas/billing/renewal/quote' ||
                 cleanPath === '/api/saas/billing/terms/status' ||
                 cleanPath === '/api/saas/billing/checkout/config' ||
                 cleanPath === '/api/saas/billing/checkout/orders' ||
@@ -566,12 +567,13 @@ function createAuthMiddleware(pool) {
             );
 
             if (isBillingRescueRoute) {
-              // Exclusivo para PROPIETARIO de la empresa (o SuperAdmin)
+              // Exclusivo para PROPIETARIO o ADMINISTRADOR de la empresa (o SuperAdmin)
               const role = effectiveRole;
-              if (role !== 'propietario' && role !== 'owner' && !isSuperAdmin) {
+              const isBillingAdmin = ['propietario', 'owner', 'admin', 'administrador'].includes(role) || isSuperAdmin;
+              if (!isBillingAdmin) {
                 return res.status(403).json({
-                  error: 'Acceso denegado: solo el propietario de la empresa puede gestionar la regularización y rescate de facturación en estado de suspensión.',
-                  code: 'OWNER_ONLY_SUSPENSION_RESCUE'
+                  error: 'La cuenta de tu empresa está pendiente de pago. Comunícate con el administrador.',
+                  code: 'TENANT_PAYMENT_SUSPENDED'
                 });
               }
               // Permite continuar hacia el endpoint de facturación
@@ -583,7 +585,7 @@ function createAuthMiddleware(pool) {
               });
             } else {
               return res.status(403).json({
-                error: 'La suscripción de esta empresa se encuentra suspendida o inactiva.',
+                error: 'La cuenta de tu empresa está pendiente de pago. Comunícate con el administrador.',
                 code: 'TENANT_SUSPENDED'
               });
             }

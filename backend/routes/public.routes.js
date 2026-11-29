@@ -505,12 +505,12 @@ function createPublicRouter(pool, options = {}) {
 
   /**
    * GET /api/public/terms/:version
-   * Consulta pública de versión de términos inmutables
+   * Consulta pública de versión de términos (sin datos societarios sensibles antes de contratar)
    */
   router.get('/terms/:version', (req, res) => {
     try {
       const version = req.params.version;
-      const terms = termsService.getTerms(version);
+      const terms = termsService.getTerms(version, { includeCorporateDetails: false });
       res.json(terms);
     } catch (err) {
       res.status(err.statusCode || 500).json({ error: err.message, code: err.code || 'TERMS_ERROR' });

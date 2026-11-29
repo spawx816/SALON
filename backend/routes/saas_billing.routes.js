@@ -53,11 +53,11 @@ function createSaasBillingRouter({ billingService, lifecycleService, billingRepo
       return next();
     }
     const role = req.auth ? getEffectiveRole(req) : normalizeRole(req.user?.role);
-    if (role === 'propietario' || req.auth?.isSuperAdmin || role === 'superadmin') {
+    if (role === 'propietario' || role === 'admin' || req.auth?.isSuperAdmin || role === 'superadmin') {
       return next();
     }
     return res.status(403).json({
-      error: 'Acceso denegado: la suscripción SaaS, métodos de pago y facturación de la plataforma son exclusivos del Propietario.',
+      error: 'Acceso denegado: la suscripción SaaS, métodos de pago y facturación de la plataforma son exclusivos del Propietario o Administrador.',
       code: 'OWNER_ONLY_SAAS_BILLING'
     });
   });

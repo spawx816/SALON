@@ -410,7 +410,7 @@ class ConsolidatedRenewalService {
        WHERE r.status IN ('pending', 'retry_scheduled', 'reconciling')
          AND (r.locked_until IS NULL OR r.locked_until < ?)
          AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= ?)
-         AND s.status IN ('active', 'past_due')
+         AND s.status IN ('active', 'past_due', 'suspended')
          AND COALESCE(s.auto_renew, TRUE) = TRUE
          AND COALESCE(s.cancel_at_period_end, FALSE) = FALSE
        ORDER BY r.created_at ASC
@@ -646,12 +646,33 @@ class ConsolidatedRenewalService {
         );
       }
 
+      // Suspensión inmediata de la empresa y la suscripción ante pago declinado (los reintentos automáticos continúan según política)
+      await this.pool.query(
+        `UPDATE tenant_subscriptions
+         SET status = 'suspended', grace_period_until = NULL, updated_at = ?
+         WHERE tenant_id = ?`,
+        [nowIso, tenantId]
+      );
+      await this.pool.query(
+        `UPDATE tenants
+         SET status = 'suspended', updated_at = ?
+         WHERE id = ?`,
+        [nowIso, tenantId]
+      );
+
       if (this.lifecycleService) {
         await this.lifecycleService.handlePaymentFailure(tenantId, {
           invoiceId: invoice.id,
           failureCode: chargeRes?.responseCode || 'DECLINED',
           failureMessage: chargeRes?.responseMessage || 'Cargo rechazado',
-        });
+        }).catch(() => {});
+        // Garantizar que el estado final permanezca en suspended inmediatamente
+        await this.pool.query(
+          `UPDATE tenant_subscriptions
+           SET status = 'suspended', grace_period_until = NULL, updated_at = ?
+           WHERE tenant_id = ?`,
+          [nowIso, tenantId]
+        );
       }
 
       if (canScheduleMore) {
@@ -720,6 +741,13 @@ class ConsolidatedRenewalService {
            updated_at = ?
        WHERE tenant_id = ?`,
       [periodStart.toISOString(), periodEnd.toISOString(), nowIso, run.tenant_id]
+    );
+
+    await this.pool.query(
+      `UPDATE tenants
+       SET status = 'active', updated_at = ?
+       WHERE id = ?`,
+      [nowIso, run.tenant_id]
     );
 
     await this.pool.query(

@@ -43,6 +43,7 @@ COPY --chown=node:node backend/domain ./backend/domain
 COPY --chown=node:node backend/public ./backend/public
 COPY --chown=node:node backend/data ./backend/data
 COPY --chown=node:node backend/migrations ./backend/migrations
+COPY --chown=node:node backend/workers ./backend/workers
 
 ENV NODE_ENV=staging \
     PORT=5005

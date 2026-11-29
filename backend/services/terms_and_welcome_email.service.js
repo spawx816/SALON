@@ -19,15 +19,18 @@ class TermsAndWelcomeEmailService {
   }
 
   /**
-   * Obtiene la versión solicitada de los términos o la versión por defecto
+   * Obtiene la versión solicitada de los términos o la versión por defecto.
+   * Cuando includeCorporateDetails=false (vista pública previa a la contratación),
+   * omite el nombre societario, RNC, Registro Mercantil y domicilio físico de LA PROVEEDORA.
    */
-  getTerms(version = 'v2026.1') {
+  getTerms(version = 'v2026.1', { includeCorporateDetails = true } = {}) {
     const cleanVersion = String(version || 'v2026.1').trim().toLowerCase().replace(/[^a-z0-9_.]/g, '');
+    const cacheKey = `${cleanVersion}:${includeCorporateDetails ? 'full' : 'public'}`;
     const filename = cleanVersion === 'v2026.1' ? 'terms_v2026_1.txt' : `terms_${cleanVersion}.txt`;
     const filePath = path.join(this.termsDir, filename);
 
-    if (this._cache.has(cleanVersion)) {
-      return this._cache.get(cleanVersion);
+    if (this._cache.has(cacheKey)) {
+      return this._cache.get(cacheKey);
     }
 
     if (!fs.existsSync(filePath)) {
@@ -37,7 +40,13 @@ class TermsAndWelcomeEmailService {
       throw err;
     }
 
-    const content = fs.readFileSync(filePath, 'utf8');
+    let content = fs.readFileSync(filePath, 'utf8');
+    if (!includeCorporateDetails) {
+      content = content.replace(
+        /^El servicio es ofrecido por .*?LA PROVEEDORA\.$/m,
+        'El servicio es ofrecido por ETEREAS, en lo adelante denominada LA PROVEEDORA. Los datos societarios completos de identificación fiscal y domicilio legal se incluyen en la copia oficial remitida al completar la contratación.'
+      );
+    }
     const hash = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
 
     const result = {
@@ -48,7 +57,7 @@ class TermsAndWelcomeEmailService {
       downloadUrl: `${this.baseUrl}/api/public/terms/${cleanVersion}/download`
     };
 
-    this._cache.set(cleanVersion, result);
+    this._cache.set(cacheKey, result);
     return result;
   }
 
