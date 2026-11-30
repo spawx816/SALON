@@ -221,6 +221,10 @@ class TermsAndWelcomeEmailService {
                 </a>
               </p>
             </div>
+            <div style="margin: 18px 0; padding: 14px 16px; background: #eff6ff; border-radius: 8px; border: 1px solid #bfdbfe; color: #1e3a8a; font-size: 13.5px; line-height: 1.55;">
+              <strong>📘 Manual de Uso de Etéreas APP adjunto:</strong><br />
+              Adjunto a este correo encontrarás el archivo <strong>Manual_de_Uso_Etereas_APP.pdf</strong> con la guía paso a paso de configuración y operación de tu plataforma.
+            </div>
             <p style="font-size: 13px; color: #64748b; line-height: 1.5;">
               Por motivos de seguridad, Etereas <strong>nunca</strong> incluye contraseñas ni datos sensibles de tarjetas en sus correos electrónicos.
             </p>
@@ -231,13 +235,19 @@ class TermsAndWelcomeEmailService {
           </div>
         `;
 
+        const manualPath = path.join(__dirname, '..', 'data', 'manuals', 'Manual_de_Uso_Etereas_APP.pdf');
+        const attachments = fs.existsSync(manualPath)
+          ? [{ filename: 'Manual_de_Uso_Etereas_APP.pdf', path: manualPath, contentType: 'application/pdf' }]
+          : [];
+
         // Intentar enviar con nodemailer
         await this._sendEmail({
           tenantId: item.tenant_id,
           to: item.recipient_email,
           subject,
           html,
-          text: `Bienvenido a Etereas (${item.company_name}). Tu cuenta está ${isActive ? 'ACTIVA' : 'PENDIENTE DE PAGO'}. Términos aceptados: ${item.terms_version}. Descarga: ${downloadUrl}`
+          text: `Bienvenido a Etereas (${item.company_name}). Tu cuenta está ${isActive ? 'ACTIVA' : 'PENDIENTE DE PAGO'}. Términos aceptados: ${item.terms_version}. Descarga: ${downloadUrl}. Adjunto encontrarás el Manual de Uso de Etéreas APP (Manual_de_Uso_Etereas_APP.pdf).`,
+          attachments,
         });
 
         await this.pool.query(
@@ -261,7 +271,7 @@ class TermsAndWelcomeEmailService {
     return { processed: processedCount };
   }
 
-  async _sendEmail({ tenantId, to, subject, html, text }) {
+  async _sendEmail({ tenantId, to, subject, html, text, attachments = [] }) {
     if (process.env.NODE_ENV === 'test' && process.env.TEST_FAIL_SMTP === 'true') {
       const err = new Error('SMTP_UNAVAILABLE_TEST: Servidor SMTP no disponible');
       err.code = 'SMTP_UNAVAILABLE';
@@ -286,7 +296,8 @@ class TermsAndWelcomeEmailService {
       to,
       subject,
       html,
-      text
+      text,
+      attachments,
     });
   }
 }

@@ -1,5 +1,27 @@
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { resolveTransporterForTenant } = require('./platform_email.service');
+
+const MANUAL_PDF_PATH = path.join(__dirname, '..', 'data', 'manuals', 'Manual_de_Uso_Etereas_APP.pdf');
+const MANUAL_PDF_FILENAME = 'Manual_de_Uso_Etereas_APP.pdf';
+
+function getManualAttachment() {
+  try {
+    if (fs.existsSync(MANUAL_PDF_PATH)) {
+      return [
+        {
+          filename: MANUAL_PDF_FILENAME,
+          path: MANUAL_PDF_PATH,
+          contentType: 'application/pdf',
+        },
+      ];
+    }
+  } catch (err) {
+    console.warn('[SAAS ONBOARDING EMAIL] No se pudo verificar el manual PDF adjunto:', err.message);
+  }
+  return [];
+}
 
 const SAFE_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const SAFE_LOWER = 'abcdefghjkmnpqrstuvwxyz';
@@ -270,6 +292,11 @@ async function sendTenantWelcomeAndPaymentEmail(pool, params = {}) {
             </table>
           </div>
 
+          <div style="margin: 18px 0; padding: 14px 16px; border-radius: 12px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; font-size: 13.5px; line-height: 1.55;">
+            <strong>📘 Manual de Uso de Etéreas APP adjunto:</strong><br />
+            Encontrarás adjunto en este correo el archivo <strong>Manual_de_Uso_Etereas_APP.pdf</strong> con la guía paso a paso de configuración inicial, POS, cajas, asistencia facial, nómina y contabilidad.
+          </div>
+
           <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0 16px;" />
           <p style="margin: 0; font-size: 12px; color: #94a3b8; text-align: center; line-height: 1.5;">
             Etereas — Plataforma integral de gestión empresarial.<br />
@@ -294,7 +321,11 @@ async function sendTenantWelcomeAndPaymentEmail(pool, params = {}) {
         ? 'Ingresa con tu correo y tu clave temporal para realizar el pago seguro con CardNet dentro de la aplicación y activar tu cuenta automáticamente.'
         : null,
       `Resumen del plan: ${branches} sucursal(es), ${extraUsers} usuario(s) extra, Membresías B2C: ${wantsMembershipsAddon ? 'Sí' : 'No'} — Total: US$${computedUsd.toFixed(2)}/mes${dopFormatted ? ` (${dopFormatted})` : ''}.`,
+      '',
+      'Adjunto a este correo encontrarás el Manual de Uso de Etéreas APP (Manual_de_Uso_Etereas_APP.pdf) con la guía completa de configuración y operación.',
     ].filter((l) => l !== null);
+
+    const attachments = getManualAttachment();
 
     const info = await transporter.sendMail({
       from: fromAddress,
@@ -302,6 +333,7 @@ async function sendTenantWelcomeAndPaymentEmail(pool, params = {}) {
       subject,
       text: textLines.join('\n'),
       html,
+      attachments,
     });
 
     return {
