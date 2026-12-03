@@ -1436,27 +1436,10 @@ class SaasCheckoutService {
     }
 
     // Modo 1: CardNet Tokenización / PWCheckout (servicios/tokens/v1)
+    // En CardNet PWCheckout cada UniqueID es de un solo uso; generar siempre una sesión fresca
+    // en cada clic de "Pagar con CardNet" evita rechazos antifraude/sesión usada al reintentar.
     if (this._shouldUseTokenization()) {
-      // Reutilizar sesión PWCheckout vigente si el cliente cerró y reabrió el checkout
-      if (
-        order.status === ORDER_STATUS.PROCESSING &&
-        order.cardnet_session_id &&
-        order.cardnet_session_key &&
-        new Date(order.expires_at).getTime() > Date.now()
-      ) {
-        this.tokenizationProvider.assertReadyForCheckout();
-        return {
-          order: sanitizeOrderForClient(order),
-          checkout: {
-            mode: 'pwcheckout_iframe',
-            uniqueId: order.cardnet_session_id,
-            customerId: order.cardnet_session_key,
-            captureUrl: `${this.tokenizationProvider.baseUrl}/Capture`,
-            publicKey: this.tokenizationProvider.publicKey,
-            reusedSession: true,
-          },
-        };
-      }
+      this.tokenizationProvider.assertReadyForCheckout();
 
       let customerEmail = actorEmail ? String(actorEmail).trim() : '';
       if (!customerEmail) {
@@ -2025,7 +2008,7 @@ class SaasCheckoutService {
                  updated_at = NOW()
              WHERE tenant_id = ?`,
             [orderAddonBlocks, order.tenant_id]
-          ).catch(() => {});
+          ).catch(() => { });
         }
       }
 
