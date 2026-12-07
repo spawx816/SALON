@@ -142,15 +142,22 @@ async function sendTenantWelcomeAndPaymentEmail(pool, params = {}) {
       };
     }
 
+    const { getConfiguredPricing, calculateBranchesMonthlyUsd } = require('./saas_catalog.constants');
+    const pricing = getConfiguredPricing();
     const branches = Math.max(1, Number(branchesCount) || 1);
     const extraUsers = Math.max(0, Number(extraUsersCount) || 0);
-    const baseUsers = branches * 3;
+    const usersPerBranch = Math.max(1, Number(pricing?.principal?.usersPerBranch ?? 3));
+    const baseUsers = branches * usersPerBranch;
     const totalUsers = baseUsers + extraUsers;
-    const addonBlocks = wantsMembershipsAddon ? Math.max(1, Math.ceil(branches / 3)) : 0;
+    const branchesPerBlock = Math.max(1, Number(pricing?.addons?.memberships?.branchesPerBlock ?? 1));
+    const addonUnitUsd = Number(pricing?.addons?.memberships?.usd ?? 99);
+    const extraUserUsd = Number(pricing?.principal?.extraUserUsd ?? 30);
+    const addonBlocks = wantsMembershipsAddon ? Math.max(1, Math.ceil(branches / branchesPerBlock)) : 0;
+    const branchCalc = calculateBranchesMonthlyUsd(branches, pricing);
     const computedUsd =
       monthlyUsd !== null && Number.isFinite(Number(monthlyUsd))
         ? Number(monthlyUsd)
-        : branches * 99 + extraUsers * 30 + addonBlocks * 99;
+        : branchCalc.totalUsd + extraUsers * extraUserUsd + addonBlocks * addonUnitUsd;
     const dopFormatted =
       String(currency || '').toUpperCase() === 'DOP' ? formatDopFromMinor(totalMinor) : null;
 

@@ -191,6 +191,8 @@ class EntitlementsService {
         baseFeatures[SAAS_FEATURES.MEMBERSHIPS] = false;
       }
 
+      const configuredPricing = getConfiguredPricing();
+      const branchesPerBlock = Math.max(1, Number(configuredPricing?.addons?.memberships?.branchesPerBlock ?? 1));
       const enabledBranchCount = membershipsActive
         ? (Array.isArray(resolvedBranchIds) ? resolvedBranchIds.length : (branchesUsage || 0))
         : 0;
@@ -198,10 +200,10 @@ class EntitlementsService {
         ? Math.max(
             Number(membershipsOv?.acquired_blocks || 0),
             Number(sub.addon_blocks_count || 0),
-            Math.max(1, Math.ceil(Math.max(1, enabledBranchCount) / 3))
+            Math.max(1, Math.ceil(Math.max(1, enabledBranchCount) / branchesPerBlock))
           )
         : 0;
-      const acquiredBranchCapacity = acquiredBlocks * 3;
+      const acquiredBranchCapacity = acquiredBlocks * branchesPerBlock;
       const usedBranchCapacity = enabledBranchCount;
       const availableBranchCapacity = Math.max(0, acquiredBranchCapacity - usedBranchCapacity);
 
@@ -227,7 +229,7 @@ class EntitlementsService {
             branchIds: membershipsActive ? resolvedBranchIds : [],
             branches: membershipsActive ? resolvedBranches : [],
             enabledBranchCount,
-            branchesPerBlock: 3,
+            branchesPerBlock,
             acquiredBlocks,
             acquiredBranchCapacity,
             usedBranchCapacity,
@@ -237,7 +239,7 @@ class EntitlementsService {
         },
         overrides: appliedOverrides,
         limits: planLimits,
-        pricing: getConfiguredPricing(),
+        pricing: configuredPricing,
         usage: {
           users: usersUsage,
           exemptKioskUsers,
@@ -544,7 +546,8 @@ class EntitlementsService {
           [tenantId, SAAS_FEATURES.MEMBERSHIPS]
         );
         const existing = existingRes.rows[0] || null;
-        const requiredBlocksForSelection = enabledBool ? Math.max(1, Math.ceil(Math.max(1, normalizedBranchIds.length) / 3)) : 0;
+        const branchesPerBlock = Math.max(1, Number(getConfiguredPricing()?.addons?.memberships?.branchesPerBlock ?? 1));
+        const requiredBlocksForSelection = enabledBool ? Math.max(1, Math.ceil(Math.max(1, normalizedBranchIds.length) / branchesPerBlock)) : 0;
         const finalAcquiredBlocks = enabledBool
           ? Math.max(
               Number(acquiredBlocks || 0),
@@ -552,7 +555,7 @@ class EntitlementsService {
               requiredBlocksForSelection
             )
           : 0;
-        const finalAcquiredCapacity = finalAcquiredBlocks * 3;
+        const finalAcquiredCapacity = finalAcquiredBlocks * branchesPerBlock;
 
         const existingBranches = Array.isArray(existing?.enabled_branch_ids)
           ? [...new Set(existing.enabled_branch_ids.map(String))].sort()

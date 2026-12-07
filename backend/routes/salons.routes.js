@@ -81,9 +81,9 @@ function createSalonsRouter(poolOrOptions, options = {}) {
         availableLicenses,
         canCreateWithoutPayment: availableLicenses > 0,
         pricing: {
-          branchMonthlyUsd: Number(pricing?.principal?.usd ?? 99),
+          branchMonthlyUsd: Number(pricing?.principal?.extraBranchUsd ?? pricing?.principal?.usd ?? 99),
           addonMonthlyUsd: Number(pricing?.addons?.memberships?.usd ?? 99),
-          usersIncludedPerBranch: 3,
+          usersIncludedPerBranch: Number(pricing?.principal?.usersPerBranch ?? 3),
         },
         defaultPaymentMethod,
       });

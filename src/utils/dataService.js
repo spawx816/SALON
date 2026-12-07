@@ -3386,6 +3386,14 @@ export const dataService = {
       body: JSON.stringify(payload)
     }),
 
+  getSaasPricingSettings: async () => saasFetch('/saas/pricing-settings'),
+
+  updateSaasPricingSettings: async (payload) =>
+    saasFetch('/saas/pricing-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+
   testSaasEmailSettings: async (payload) =>
     saasFetch('/saas/email-settings/test', {
       method: 'POST',

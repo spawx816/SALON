@@ -32,6 +32,10 @@ const {
   resolvePublicAppOrigin,
   sendTenantWelcomeAndPaymentEmail,
 } = require('../services/saas_onboarding_email.service');
+const {
+  getSaasPricingSettings,
+  upsertSaasPricingSettings,
+} = require('../services/saas_pricing_settings.service');
 
 function createSaasRouter(pool, options = {}) {
   const router = express.Router();
@@ -883,17 +887,25 @@ function createSaasRouter(pool, options = {}) {
           const currentFxRate = saasFxRateService
             ? await saasFxRateService.getCurrentRate('USD_DOP').catch(() => null)
             : null;
+          await getSaasPricingSettings(pool).catch(() => null);
           const configuredPricing = getConfiguredPricing();
-          const defaultPlanUsd = Number(configuredPricing?.plans?.PRINCIPAL?.usd ?? 99);
-          const defaultExtraUsd = Number(configuredPricing?.extraUser?.usd ?? EXTRA_USER_DEFAULT_USD ?? 30);
+          const defaultPlanUsd = Number(configuredPricing?.principal?.usd ?? 99);
+          const defaultReferenceUsd = Number(configuredPricing?.principal?.referenceUsd ?? PRINCIPAL_PLAN_REFERENCE_USD ?? 149);
+          const defaultBranchesIncluded = Math.max(1, Number(configuredPricing?.principal?.branchesIncluded ?? 1));
+          const defaultExtraBranchUsd = Number(configuredPricing?.principal?.extraBranchUsd ?? defaultPlanUsd);
+          const defaultUsersPerBranch = Math.max(1, Number(configuredPricing?.principal?.usersPerBranch ?? 3));
+          const defaultExtraUsd = Number(configuredPricing?.principal?.extraUserUsd ?? EXTRA_USER_DEFAULT_USD ?? 30);
+          const addonMembershipPrice = Number(configuredPricing?.addons?.memberships?.usd ?? MEMBERSHIPS_ADDON_DEFAULT_USD ?? 99);
+          const addonBranchesPerBlock = Math.max(1, Number(configuredPricing?.addons?.memberships?.branchesPerBlock ?? 1));
           const addonCatalog = [
             {
               code: SAAS_ADDONS.MEMBERSHIPS,
               name: 'Suscripciones y Membresías B2C',
-              price_per_block: MEMBERSHIPS_ADDON_DEFAULT_USD,
-              price_per_branch: MEMBERSHIPS_ADDON_DEFAULT_USD,
-              branches_per_block: 3,
-              billing_unit: 'per_block_up_to_3_branches',
+              price_per_block: addonMembershipPrice,
+              price_per_branch: addonMembershipPrice,
+              branches_per_block: addonBranchesPerBlock,
+              billing_unit: configuredPricing?.addons?.memberships?.billingUnit || (addonBranchesPerBlock === 1 ? 'per_branch' : `per_block_up_to_${addonBranchesPerBlock}_branches`),
+              pricing_display: configuredPricing?.addons?.memberships?.pricingDisplay,
               currency: 'USD',
               implementation_separate: true
             }
@@ -928,16 +940,18 @@ function createSaasRouter(pool, options = {}) {
             const rawPerBranch = parseOptionalPrice(p.price_per_branch ?? p.price_monthly ?? p.price);
             const rawExtraUser = parseOptionalPrice(p.extra_user_price);
             const isPrincipalRow = String(p.code || '').toUpperCase() === 'PRINCIPAL';
-            const canonicalPerBranch = (rawPerBranch !== null && rawPerBranch > 0)
-              ? rawPerBranch
-              : (isPrincipalRow ? defaultPlanUsd : rawPerBranch);
-            const canonicalMonthly = (rawMonthly !== null && rawMonthly > 0)
-              ? rawMonthly
-              : (isPrincipalRow ? defaultPlanUsd : rawMonthly);
-            const canonicalExtraUser = (rawExtraUser !== null && rawExtraUser > 0)
-              ? rawExtraUser
-              : (isPrincipalRow ? defaultExtraUsd : rawExtraUser);
-            const usersPerBranch = parseInt(p.users_per_branch, 10) || 3;
+            const canonicalPerBranch = isPrincipalRow
+              ? defaultPlanUsd
+              : ((rawPerBranch !== null && rawPerBranch > 0) ? rawPerBranch : defaultPlanUsd);
+            const canonicalMonthly = isPrincipalRow
+              ? defaultPlanUsd
+              : ((rawMonthly !== null && rawMonthly > 0) ? rawMonthly : defaultPlanUsd);
+            const canonicalExtraUser = isPrincipalRow
+              ? defaultExtraUsd
+              : ((rawExtraUser !== null && rawExtraUser > 0) ? rawExtraUser : defaultExtraUsd);
+            const usersPerBranch = isPrincipalRow
+              ? defaultUsersPerBranch
+              : (parseInt(p.users_per_branch, 10) || defaultUsersPerBranch);
 
             return {
               ...p,
@@ -947,8 +961,11 @@ function createSaasRouter(pool, options = {}) {
               price: canonicalPerBranch,
               price_per_branch: canonicalPerBranch,
               price_monthly: canonicalMonthly,
-              reference_price_monthly:
-                parseOptionalPrice(p.reference_price_monthly) ?? PRINCIPAL_PLAN_REFERENCE_USD,
+              branches_included: defaultBranchesIncluded,
+              extra_branch_price: defaultExtraBranchUsd,
+              reference_price_monthly: isPrincipalRow
+                ? defaultReferenceUsd
+                : (parseOptionalPrice(p.reference_price_monthly) ?? defaultReferenceUsd),
               extra_user_price: canonicalExtraUser,
               users_per_branch: usersPerBranch,
               users_included: usersPerBranch,
@@ -1521,6 +1538,40 @@ function createSaasRouter(pool, options = {}) {
         error: error.message || 'No se pudo generar el enlace de pago',
         code: error.code || 'PAYMENT_LINK_FAILED',
       });
+    }
+  });
+
+  // === CONFIGURACIÓN GLOBAL DE PARÁMETROS COMERCIALES Y PRECIOS SAAS (saas_pricing_settings) ===
+  router.get('/pricing-settings', authenticate, requireSuperAdmin, async (req, res) => {
+    try {
+      const settings = await getSaasPricingSettings(pool);
+      res.json({ settings });
+    } catch (error) {
+      const errorId = `err_${crypto.randomBytes(4).toString('hex')}`;
+      console.error(`[SUPERADMIN PRICING GET ERROR] error_id=${errorId}:`, error.message);
+      res.status(500).json({ error: 'No se pudieron cargar los parámetros comerciales.', error_id: errorId });
+    }
+  });
+
+  router.put('/pricing-settings', authenticate, requireSuperAdmin, async (req, res) => {
+    try {
+      const actor = {
+        id: req.auth?.userId || req.user?.id || null,
+        email: req.auth?.email || req.user?.email || null,
+      };
+      const updated = await upsertSaasPricingSettings(pool, req.body || {}, actor);
+      res.json({
+        success: true,
+        message: 'Parámetros comerciales actualizados correctamente.',
+        settings: updated,
+      });
+    } catch (error) {
+      if (error.statusCode === 400) {
+        return res.status(400).json({ error: error.message, code: error.code });
+      }
+      const errorId = `err_${crypto.randomBytes(4).toString('hex')}`;
+      console.error(`[SUPERADMIN PRICING PUT ERROR] error_id=${errorId}:`, error.message);
+      res.status(500).json({ error: 'No se pudieron guardar los parámetros comerciales.', error_id: errorId });
     }
   });
 

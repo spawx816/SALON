@@ -82,33 +82,85 @@ function readConfiguredPrice(envKey) {
 
 const PRINCIPAL_PLAN_DEFAULT_USD = 99;
 const PRINCIPAL_PLAN_REFERENCE_USD = 149;
+const PRINCIPAL_BRANCHES_INCLUDED_DEFAULT = 1;
+const EXTRA_BRANCH_DEFAULT_USD = 99;
+const USERS_PER_BRANCH_DEFAULT = 3;
 const EXTRA_USER_DEFAULT_USD = 30;
 const MEMBERSHIPS_ADDON_DEFAULT_USD = 99;
-const MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK = 3;
-const MEMBERSHIPS_ADDON_PRICING_DISPLAY =
-  'US$99/mes por bloque de capacidad de hasta 3 sucursales habilitadas + implementación e integración con pasarela de pago';
+const MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK = 1;
 
-function calculateMembershipsAddonBlocks(enabledBranchesCount = 0) {
+let runtimePricingOverrides = null;
+
+function setRuntimePricingOverrides(overrides) {
+  if (!overrides || typeof overrides !== 'object') {
+    runtimePricingOverrides = null;
+    return;
+  }
+  runtimePricingOverrides = { ...overrides };
+}
+
+function getRuntimePricingOverrides() {
+  return runtimePricingOverrides ? { ...runtimePricingOverrides } : null;
+}
+
+function formatMembershipsAddonPricingDisplay(priceUsd = MEMBERSHIPS_ADDON_DEFAULT_USD, branchesPerBlock = MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK) {
+  const safePrice = Number.isFinite(Number(priceUsd)) ? Number(priceUsd) : MEMBERSHIPS_ADDON_DEFAULT_USD;
+  const safeBranches = Math.max(1, parseInt(branchesPerBlock, 10) || MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK);
+  if (safeBranches === 1) {
+    return `US$${safePrice}/mes por sucursal habilitada + implementación e integración con pasarela de pago`;
+  }
+  return `US$${safePrice}/mes por bloque de capacidad de hasta ${safeBranches} sucursales habilitadas + implementación e integración con pasarela de pago`;
+}
+
+const MEMBERSHIPS_ADDON_PRICING_DISPLAY = formatMembershipsAddonPricingDisplay(
+  MEMBERSHIPS_ADDON_DEFAULT_USD,
+  MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK
+);
+
+function calculateBranchesMonthlyUsd(branchesCount = 1, pricing = null) {
+  const safeCount = Math.max(1, parseInt(branchesCount, 10) || 1);
+  const resolved = pricing || getConfiguredPricing();
+  const baseUsd = Number(resolved?.principal?.usd ?? PRINCIPAL_PLAN_DEFAULT_USD);
+  const includedBranches = Math.max(1, parseInt(resolved?.principal?.branchesIncluded, 10) || PRINCIPAL_BRANCHES_INCLUDED_DEFAULT);
+  const extraBranchUsd = Number(resolved?.principal?.extraBranchUsd ?? baseUsd);
+  const extraBranchesCount = Math.max(0, safeCount - includedBranches);
+  const totalUsd = Number((baseUsd + extraBranchesCount * extraBranchUsd).toFixed(2));
+  return {
+    branchesCount: safeCount,
+    includedBranches,
+    extraBranchesCount,
+    baseUsd,
+    extraBranchUsd,
+    totalUsd,
+  };
+}
+
+function calculateMembershipsAddonBlocks(enabledBranchesCount = 0, pricing = null) {
   const count = Math.max(0, parseInt(enabledBranchesCount, 10) || 0);
+  const resolved = pricing || getConfiguredPricing();
+  const branchesPerBlock = Math.max(
+    1,
+    parseInt(resolved?.addons?.memberships?.branchesPerBlock, 10) || MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK
+  );
+  const unitPrice = Number(resolved?.addons?.memberships?.usd ?? MEMBERSHIPS_ADDON_DEFAULT_USD);
   if (count <= 0) {
     return {
       enabledBranchesCount: 0,
       blocksRequired: 0,
-      branchesPerBlock: MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK,
+      branchesPerBlock,
       maxBranchesCapacity: 0,
       availableBranchSlots: 0,
-      unitBlockPriceUsd: MEMBERSHIPS_ADDON_DEFAULT_USD,
+      unitBlockPriceUsd: unitPrice,
       monthlyTotalUsd: 0,
     };
   }
-  const blocksRequired = Math.ceil(count / MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK);
-  const maxBranchesCapacity = blocksRequired * MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK;
+  const blocksRequired = Math.ceil(count / branchesPerBlock);
+  const maxBranchesCapacity = blocksRequired * branchesPerBlock;
   const availableBranchSlots = Math.max(0, maxBranchesCapacity - count);
-  const unitPrice = readConfiguredPrice('SAAS_MEMBERSHIPS_ADDON_PRICE_USD') ?? MEMBERSHIPS_ADDON_DEFAULT_USD;
   return {
     enabledBranchesCount: count,
     blocksRequired,
-    branchesPerBlock: MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK,
+    branchesPerBlock,
     maxBranchesCapacity,
     availableBranchSlots,
     unitBlockPriceUsd: unitPrice,
@@ -117,21 +169,52 @@ function calculateMembershipsAddonBlocks(enabledBranchesCount = 0) {
 }
 
 function getConfiguredPricing() {
+  const ov = runtimePricingOverrides;
   const principalUsd =
-    readConfiguredPrice('SAAS_PRINCIPAL_PLAN_PRICE_USD') ?? PRINCIPAL_PLAN_DEFAULT_USD;
+    (ov?.principal_price_usd !== undefined && ov?.principal_price_usd !== null ? Number(ov.principal_price_usd) : null) ??
+    readConfiguredPrice('SAAS_PRINCIPAL_PLAN_PRICE_USD') ??
+    PRINCIPAL_PLAN_DEFAULT_USD;
   const principalDop = readConfiguredPrice('SAAS_PRINCIPAL_PLAN_PRICE_DOP');
+  const principalReferenceUsd =
+    (ov?.principal_reference_price_usd !== undefined && ov?.principal_reference_price_usd !== null ? Number(ov.principal_reference_price_usd) : null) ??
+    PRINCIPAL_PLAN_REFERENCE_USD;
+  const branchesIncluded = Math.max(
+    1,
+    parseInt(ov?.principal_branches_included, 10) || PRINCIPAL_BRANCHES_INCLUDED_DEFAULT
+  );
+  const extraBranchUsd =
+    (ov?.extra_branch_price_usd !== undefined && ov?.extra_branch_price_usd !== null ? Number(ov.extra_branch_price_usd) : null) ??
+    readConfiguredPrice('SAAS_EXTRA_BRANCH_PRICE_USD') ??
+    EXTRA_BRANCH_DEFAULT_USD;
+  const usersPerBranch = Math.max(
+    1,
+    parseInt(ov?.users_per_branch, 10) || USERS_PER_BRANCH_DEFAULT
+  );
   const extraUserUsd =
-    readConfiguredPrice('SAAS_EXTRA_USER_PRICE_USD') ?? EXTRA_USER_DEFAULT_USD;
+    (ov?.extra_user_price_usd !== undefined && ov?.extra_user_price_usd !== null ? Number(ov.extra_user_price_usd) : null) ??
+    readConfiguredPrice('SAAS_EXTRA_USER_PRICE_USD') ??
+    EXTRA_USER_DEFAULT_USD;
   const extraUserDop = readConfiguredPrice('SAAS_EXTRA_USER_PRICE_DOP');
   const membershipsAddonUsd =
-    readConfiguredPrice('SAAS_MEMBERSHIPS_ADDON_PRICE_USD') ?? MEMBERSHIPS_ADDON_DEFAULT_USD;
+    (ov?.memberships_addon_price_usd !== undefined && ov?.memberships_addon_price_usd !== null ? Number(ov.memberships_addon_price_usd) : null) ??
+    readConfiguredPrice('SAAS_MEMBERSHIPS_ADDON_PRICE_USD') ??
+    MEMBERSHIPS_ADDON_DEFAULT_USD;
   const membershipsAddonDop = readConfiguredPrice('SAAS_MEMBERSHIPS_ADDON_PRICE_DOP');
+  const membershipsAddonBranchesPerBlock = Math.max(
+    1,
+    parseInt(ov?.memberships_addon_branches_per_block, 10) ||
+    readConfiguredPrice('SAAS_MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK') ||
+    MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK
+  );
 
   return {
     principal: {
       usd: principalUsd,
       dop: principalDop,
-      referenceUsd: PRINCIPAL_PLAN_REFERENCE_USD,
+      referenceUsd: principalReferenceUsd,
+      branchesIncluded,
+      extraBranchUsd,
+      usersPerBranch,
       extraUserUsd,
       extraUserDop,
       isConfigured: principalUsd !== null || principalDop !== null,
@@ -140,11 +223,17 @@ function getConfiguredPricing() {
       memberships: {
         usd: membershipsAddonUsd,
         usdPerBlock: membershipsAddonUsd,
-        branchesPerBlock: MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK,
+        branchesPerBlock: membershipsAddonBranchesPerBlock,
         dop: membershipsAddonDop,
-        billingUnit: 'per_block_up_to_3_branches',
+        billingUnit:
+          membershipsAddonBranchesPerBlock === 1
+            ? 'per_branch'
+            : `per_block_up_to_${membershipsAddonBranchesPerBlock}_branches`,
         setupFeeQuotedSeparately: true,
-        pricingDisplay: MEMBERSHIPS_ADDON_PRICING_DISPLAY,
+        pricingDisplay: formatMembershipsAddonPricingDisplay(
+          membershipsAddonUsd,
+          membershipsAddonBranchesPerBlock
+        ),
         isConfigured: true,
       },
     },
@@ -176,12 +265,12 @@ const ADDONS_CATALOG = Object.freeze([
     name: 'Suscripciones y Membresías B2C',
     price_monthly: readConfiguredPrice('SAAS_MEMBERSHIPS_ADDON_PRICE_USD') ?? MEMBERSHIPS_ADDON_DEFAULT_USD,
     price_monthly_dop: readConfiguredPrice('SAAS_MEMBERSHIPS_ADDON_PRICE_DOP'),
-    billing_unit: 'per_block_up_to_3_branches',
+    billing_unit: MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK === 1 ? 'per_branch' : `per_block_up_to_${MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK}_branches`,
     branches_per_block: MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK,
     setup_fee_quoted_separately: true,
     pricing_display: MEMBERSHIPS_ADDON_PRICING_DISPLAY,
     description:
-      'Módulo independiente por bloques de capacidad de hasta 3 sucursales habilitadas para crear planes de membresía, gestionar contratos digitales y procesar cobros recurrentes B2C.',
+      'Módulo independiente por sucursal habilitada para crear planes de membresía, gestionar contratos digitales y procesar cobros recurrentes B2C.',
   },
 ]);
 
@@ -230,11 +319,18 @@ module.exports = {
   ADDONS_CATALOG,
   PRINCIPAL_PLAN_DEFAULT_USD,
   PRINCIPAL_PLAN_REFERENCE_USD,
+  PRINCIPAL_BRANCHES_INCLUDED_DEFAULT,
+  EXTRA_BRANCH_DEFAULT_USD,
+  USERS_PER_BRANCH_DEFAULT,
   EXTRA_USER_DEFAULT_USD,
   MEMBERSHIPS_ADDON_DEFAULT_USD,
   MEMBERSHIPS_ADDON_BRANCHES_PER_BLOCK,
   MEMBERSHIPS_ADDON_PRICING_DISPLAY,
+  formatMembershipsAddonPricingDisplay,
+  calculateBranchesMonthlyUsd,
   calculateMembershipsAddonBlocks,
+  setRuntimePricingOverrides,
+  getRuntimePricingOverrides,
   getConfiguredPricing,
   normalizePlanCode,
   isValidPlanCode,

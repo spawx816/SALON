@@ -9,6 +9,7 @@ const { pool } = require('./db');
 const { createApp } = require('./app');
 const { processSubscriptionsInternal } = require('./routes/contracts.routes');
 const { syncDistAssetsCache } = require('./utils/static_assets');
+const { loadSaasPricingSettingsIntoCache } = require('./services/saas_pricing_settings.service');
 
 // Instantiate Express application with production database pool
 const app = createApp({ pool });
@@ -20,6 +21,9 @@ if (process.env.NODE_ENV !== 'test') {
 const setupDB = async () => {
   if (pool.isPostgres) {
     console.log(`✅ [DB] PostgreSQL activo en ${process.env.DB_HOST}:${process.env.DB_PORT || '5432'}: Esquema gestionado nativamente.`);
+    await loadSaasPricingSettingsIntoCache(pool).catch((err) => {
+      console.warn('⚠️ [PRICING] No se pudo precargar saas_pricing_settings:', err.message);
+    });
     return;
   }
 };
@@ -161,7 +165,7 @@ process.on('uncaughtException', (err) => {
     message: err?.message || String(err),
     stack: err?.stack || '',
     path: 'process:uncaughtException',
-  }).catch(() => {});
+  }).catch(() => { });
 });
 
 process.on('unhandledRejection', (reason, promise) => {
@@ -172,7 +176,7 @@ process.on('unhandledRejection', (reason, promise) => {
     message: reason instanceof Error ? reason.message : String(reason),
     stack: reason instanceof Error ? (reason.stack || '') : '',
     path: 'process:unhandledRejection',
-  }).catch(() => {});
+  }).catch(() => { });
 });
 
 const { GracefulShutdownCoordinator } = require('./utils/graceful_shutdown.coordinator.cjs');

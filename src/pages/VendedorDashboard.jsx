@@ -39,6 +39,14 @@ export default function VendedorDashboard() {
   const [copiedToken, setCopiedToken] = useState('');
   const [regeneratingId, setRegeneratingId] = useState(null);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const [pricingConfig, setPricingConfig] = useState({
+    principalUsd: 99,
+    branchesIncluded: 1,
+    extraBranchUsd: 99,
+    extraUserUsd: 30,
+    addonUsd: 99,
+    addonBranchesPerBlock: 1,
+  });
 
   // Create Tenant Form
   const [submitting, setSubmitting] = useState(false);
@@ -72,6 +80,24 @@ export default function VendedorDashboard() {
 
   useEffect(() => {
     loadTenants();
+    fetch('/api/saas/plans?public_only=true', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rows) => {
+        if (!Array.isArray(rows) || rows.length === 0) return;
+        const plan = rows.find((p) => String(p.code || '').toLowerCase() === 'principal') || rows[0];
+        const addon = Array.isArray(plan?.addons)
+          ? plan.addons.find((a) => String(a.code || '').toLowerCase() === 'memberships')
+          : null;
+        setPricingConfig({
+          principalUsd: Number(plan?.price_monthly ?? plan?.price_per_branch ?? 99),
+          branchesIncluded: Math.max(1, Number(plan?.branches_included ?? 1)),
+          extraBranchUsd: Number(plan?.extra_branch_price ?? plan?.price_monthly ?? 99),
+          extraUserUsd: Number(plan?.extra_user_price ?? 30),
+          addonUsd: Number(addon?.price_per_branch ?? addon?.price_per_block ?? 99),
+          addonBranchesPerBlock: Math.max(1, Number(addon?.branches_per_block ?? 1)),
+        });
+      })
+      .catch(() => {});
   }, [loadTenants]);
 
   const buildLoginAccessUrl = (ownerEmail = '') => {
@@ -203,8 +229,14 @@ export default function VendedorDashboard() {
 
   const branchesNum = Math.min(50, Math.max(1, Number(form.branches_count) || 1));
   const extraNum = Math.min(500, Math.max(0, Number(form.extra_users_count) || 0));
-  const addonBlocks = form.wants_memberships_addon ? Math.ceil(branchesNum / 3) : 0;
-  const estimatedUsd = branchesNum * 99 + extraNum * 30 + addonBlocks * 99;
+  const extraBranchesNum = Math.max(0, branchesNum - pricingConfig.branchesIncluded);
+  const branchesCost = pricingConfig.principalUsd + extraBranchesNum * pricingConfig.extraBranchUsd;
+  const addonBlocks = form.wants_memberships_addon
+    ? Math.ceil(branchesNum / pricingConfig.addonBranchesPerBlock)
+    : 0;
+  const estimatedUsd = Number(
+    (branchesCost + extraNum * pricingConfig.extraUserUsd + addonBlocks * pricingConfig.addonUsd).toFixed(2)
+  );
 
   const activeCount = tenants.filter((t) => t.status === 'active').length;
   const pendingCount = tenants.filter((t) => t.status === 'pending').length;
@@ -604,7 +636,7 @@ export default function VendedorDashboard() {
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 18 }}>
                 <div>
                   <label style={{ display: 'block', fontSize: 11.5, fontWeight: 700, color: '#475569', marginBottom: 4 }}>
-                    Sucursales (US$99/mes c/u)
+                    Sucursales (Base {pricingConfig.branchesIncluded} = US${pricingConfig.principalUsd} · Extra US${pricingConfig.extraBranchUsd}/mes)
                   </label>
                   <input
                     type="number"
@@ -617,7 +649,7 @@ export default function VendedorDashboard() {
                 </div>
                 <div>
                   <label style={{ display: 'block', fontSize: 11.5, fontWeight: 700, color: '#475569', marginBottom: 4 }}>
-                    Usuarios extra (US$30/mes c/u)
+                    Usuarios extra (US${pricingConfig.extraUserUsd}/mes c/u)
                   </label>
                   <input
                     type="number"
@@ -636,7 +668,11 @@ export default function VendedorDashboard() {
                     style={{ width: 16, height: 16, accentColor: '#2563eb' }}
                   />
                   <Sparkles size={15} color="#2563eb" />
-                  <span>Agregar módulo de membresías (US$99/mes c/3 suc.)</span>
+                  <span>
+                    {pricingConfig.addonBranchesPerBlock === 1
+                      ? `Agregar módulo de membresías (US$${pricingConfig.addonUsd}/mes por sucursal)`
+                      : `Agregar módulo de membresías (US$${pricingConfig.addonUsd}/mes c/${pricingConfig.addonBranchesPerBlock} suc.)`}
+                  </span>
                 </label>
               </div>
 

@@ -296,7 +296,9 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
               extra_user_price: parseNullablePrice(p.extra_user_price),
               users_included: Number(p.users_per_branch ?? p.users_included ?? 3),
               branches_included: Number(p.branches_included ?? p.max_branches ?? 1),
-              addon_memberships_price: parseNullablePrice(membershipsAddon?.price_per_branch) ?? 99
+              extra_branch_price: parseNullablePrice(p.extra_branch_price ?? rawPrice) ?? 99,
+              addon_memberships_price: parseNullablePrice(membershipsAddon?.price_per_branch) ?? 99,
+              addon_branches_per_block: Math.max(1, Number(membershipsAddon?.branches_per_block ?? 1))
             };
           });
         if (normalized.length > 0) {
@@ -625,11 +627,17 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
     ? Number(activePlan.extra_user_price)
     : null;
   const usersPerBranch = Number(activePlan.users_included ?? activePlan.users_per_branch ?? 3);
+  const branchesIncluded = Math.max(1, Number(activePlan.branches_included ?? 1));
+  const extraBranchPrice = Number(activePlan.extra_branch_price ?? unitPrice ?? 99);
   const addonUnitPrice = Number(activePlan.addon_memberships_price ?? 99);
+  const addonBranchesPerBlock = Math.max(1, Number(activePlan.addon_branches_per_block ?? 1));
   const effectiveAddonBranches = wantsMembershipsAddon
     ? Math.max(1, Math.min(addonBranchesCount, branchesCount))
     : 0;
-  const branchesSubtotal = unitPrice !== null ? Number((branchesCount * unitPrice).toFixed(2)) : null;
+  const extraBranchesCount = Math.max(0, branchesCount - branchesIncluded);
+  const branchesSubtotal = unitPrice !== null
+    ? Number((unitPrice + extraBranchesCount * extraBranchPrice).toFixed(2))
+    : null;
   const extraUsersPendingQuote = extraUsersCount > 0 && extraUserPrice === null;
   const extraUsersSubtotal = extraUsersCount === 0
     ? 0
@@ -637,7 +645,7 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
       ? Number((extraUsersCount * extraUserPrice).toFixed(2))
       : null;
   const addonBlocksCount = wantsMembershipsAddon
-    ? Math.max(1, Math.ceil(effectiveAddonBranches / 3))
+    ? Math.max(1, Math.ceil(effectiveAddonBranches / addonBranchesPerBlock))
     : 0;
   const addonMonthlySubtotal = wantsMembershipsAddon
     ? Number((addonBlocksCount * addonUnitPrice).toFixed(2))
@@ -1076,11 +1084,13 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
 
                 {planDetailsOpen && (
                   <div className="et-details-box">
-                    El Plan Principal incluye POS, cajas, facturación y gestión de comprobantes, Clientes/CRM,
+                    El Plan Principal incluye {branchesIncluded} {branchesIncluded === 1 ? 'sucursal' : 'sucursales'} con POS, cajas, facturación y gestión de comprobantes, Clientes/CRM,
                     inventario avanzado multisucursal, control de asistencia facial, nómina, comisiones, marketing
-                    y reportes (606 y 607). Integración de facturación electrónica DGII: contratación y habilitación
-                    por separado. El módulo adicional de Suscripciones y Membresías B2C tiene un costo de US$99/mes
-                    por bloque de hasta 3 sucursales + implementación e integración con pasarela de pago (cotización por separado).
+                    y reportes (606 y 607). Cada sucursal adicional tiene un costo de US${extraBranchPrice}/mes. Integración de facturación electrónica DGII: contratación y habilitación
+                    por separado. El módulo adicional de Suscripciones y Membresías B2C tiene un costo de US${addonUnitPrice}/mes
+                    {addonBranchesPerBlock === 1
+                      ? ' por sucursal habilitada'
+                      : ` por bloque de hasta ${addonBranchesPerBlock} sucursales`} + implementación e integración con pasarela de pago (cotización por separado).
                   </div>
                 )}
 
@@ -1127,7 +1137,7 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
                       </button>
                     </div>
                     <div className="et-stepper-hint">
-                      {branchesCount * usersPerBranch} usuarios incluidos ({usersPerBranch} por
+                      Incluye {branchesIncluded} {branchesIncluded === 1 ? 'sucursal' : 'sucursales'} · Sucursal adicional: US${extraBranchPrice}/mes · {branchesCount * usersPerBranch} usuarios incluidos ({usersPerBranch} por
                       sucursal)
                     </div>
                   </div>
@@ -1200,7 +1210,9 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
                           Agregar membresías para mis clientes
                         </span>
                         <span style={{ display: 'block', fontSize: '11.5px', color: '#475569', marginTop: '3px', lineHeight: 1.45 }}>
-                          Elige en cuántas sucursales ofrecerás membresías a tus clientes. Cada bloque de hasta 3 sucursales por tan solo US$99 al mes. La implementación y la integración con la pasarela de pago se cotizan por separado.
+                          {addonBranchesPerBlock === 1
+                            ? `Elige en cuántas sucursales ofrecerás membresías a tus clientes. Solo US$${addonUnitPrice}/mes por cada sucursal habilitada. La implementación y la integración con la pasarela de pago se cotizan por separado.`
+                            : `Elige en cuántas sucursales ofrecerás membresías a tus clientes. Cada bloque de hasta ${addonBranchesPerBlock} sucursales por tan solo US$${addonUnitPrice} al mes. La implementación y la integración con la pasarela de pago se cotizan por separado.`}
                         </span>
                       </span>
                     </label>
@@ -1275,7 +1287,9 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
                       <>
                         <div className="et-subtotal-row" style={{ marginBottom: '6px' }}>
                           <span className="et-subtotal-label">
-                            Suscripciones y Membresías ({addonBlocksCount} {addonBlocksCount === 1 ? 'bloque' : 'bloques'} · hasta {addonBlocksCount * 3} sucursales)
+                            {addonBranchesPerBlock === 1
+                              ? `Suscripciones y Membresías (${addonBlocksCount} ${addonBlocksCount === 1 ? 'sucursal' : 'sucursales'})`
+                              : `Suscripciones y Membresías (${addonBlocksCount} ${addonBlocksCount === 1 ? 'bloque' : 'bloques'} · hasta ${addonBlocksCount * addonBranchesPerBlock} sucursales)`}
                           </span>
                           <span className="et-subtotal-val" style={{ color: '#2563eb' }}>
                             US${addonMonthlySubtotal}/mes

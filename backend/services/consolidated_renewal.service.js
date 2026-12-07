@@ -5,6 +5,7 @@ const {
   SAAS_PLANS,
   SAAS_ADDONS,
   getConfiguredPricing,
+  calculateBranchesMonthlyUsd,
 } = require('./saas_catalog.constants');
 const {
   INVOICE_STATUS,
@@ -111,18 +112,19 @@ class ConsolidatedRenewalService {
         addonBranches = billableBranches;
       }
     }
+    const pricing = getConfiguredPricing();
+    const branchesPerBlock = Math.max(1, Number(pricing?.addons?.memberships?.branchesPerBlock ?? 1));
     addonBranches = Math.min(billableBranches, addonBranches);
     if (addonBranches > 0 || addonBlocks > 0) {
-      addonBlocks = Math.max(addonBlocks, Math.ceil(Math.max(1, addonBranches) / 3));
+      addonBlocks = Math.max(addonBlocks, Math.ceil(Math.max(1, addonBranches) / branchesPerBlock));
     }
-    const addonBranchCapacity = addonBlocks * 3;
+    const addonBranchCapacity = addonBlocks * branchesPerBlock;
 
-    const pricing = getConfiguredPricing();
-    const branchUsd = Number(pricing?.principal?.usd ?? 99);
+    const branchCalc = calculateBranchesMonthlyUsd(billableBranches, pricing);
     const extraUserUsd = Number(pricing?.principal?.extraUserUsd ?? 30);
     const addonBlockUsd = Number(pricing?.addons?.memberships?.usd ?? 99);
 
-    const branchUsdMinor = BigInt(Math.round(branchUsd * 100)) * BigInt(billableBranches);
+    const branchUsdMinor = BigInt(Math.round(Number(branchCalc.totalUsd) * 100));
     const extraUserUsdMinor = BigInt(Math.round(extraUserUsd * 100)) * BigInt(extraUsers);
     const addonUsdMinor = BigInt(Math.round(addonBlockUsd * 100)) * BigInt(addonBlocks);
     const subtotalUsdMinor = branchUsdMinor + extraUserUsdMinor + addonUsdMinor;
@@ -163,7 +165,10 @@ class ConsolidatedRenewalService {
     if (addonDopMinor > 0n) {
       lineItems.push({
         item_type: 'ADDON_MEMBERSHIPS',
-        description: `Add-on Membresías B2C (${addonBlocks} ${addonBlocks === 1 ? 'bloque' : 'bloques'} · hasta ${addonBranchCapacity} sucursales)`,
+        description:
+          branchesPerBlock === 1
+            ? `Add-on Membresías B2C (${addonBlocks} ${addonBlocks === 1 ? 'sucursal' : 'sucursales'})`
+            : `Add-on Membresías B2C (${addonBlocks} ${addonBlocks === 1 ? 'bloque' : 'bloques'} · hasta ${addonBranchCapacity} sucursales)`,
         amount_minor: addonDopMinor,
         usd_minor: addonUsdMinor.toString(),
       });

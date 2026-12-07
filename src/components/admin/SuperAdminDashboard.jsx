@@ -127,6 +127,21 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   const [emailSaving, setEmailSaving] = useState(false);
   const [emailTesting, setEmailTesting] = useState(false);
 
+  // Parámetros Comerciales y Precios SaaS (SuperAdmin)
+  const [pricingSettings, setPricingSettings] = useState({
+    principal_price_usd: 99,
+    principal_reference_price_usd: 149,
+    principal_branches_included: 1,
+    extra_branch_price_usd: 99,
+    users_per_branch: 3,
+    extra_user_price_usd: 30,
+    memberships_addon_price_usd: 99,
+    memberships_addon_branches_per_block: 1,
+    updated_by_email: null,
+    updated_at: null,
+  });
+  const [pricingSaving, setPricingSaving] = useState(false);
+
   // Vendedores de Plataforma
   const [vendedores, setVendedores] = useState([]);
   const [vendedoresLoading, setVendedoresLoading] = useState(false);
@@ -255,6 +270,26 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
 
       if (arRes.status === 'fulfilled') setAddonRequests(Array.isArray(arRes.value?.requests) ? arRes.value.requests : []);
       else if (arRes.status === 'rejected') failures.push(`Solicitudes Add-on: ${arRes.reason?.message}`);
+
+      try {
+        const pricingCfg = await dataService.getSaasPricingSettings();
+        if (pricingCfg?.settings) {
+          setPricingSettings({
+            principal_price_usd: Number(pricingCfg.settings.principal_price_usd ?? 99),
+            principal_reference_price_usd: Number(pricingCfg.settings.principal_reference_price_usd ?? 149),
+            principal_branches_included: Number(pricingCfg.settings.principal_branches_included ?? 1),
+            extra_branch_price_usd: Number(pricingCfg.settings.extra_branch_price_usd ?? 99),
+            users_per_branch: Number(pricingCfg.settings.users_per_branch ?? 3),
+            extra_user_price_usd: Number(pricingCfg.settings.extra_user_price_usd ?? 30),
+            memberships_addon_price_usd: Number(pricingCfg.settings.memberships_addon_price_usd ?? 99),
+            memberships_addon_branches_per_block: Number(pricingCfg.settings.memberships_addon_branches_per_block ?? 1),
+            updated_by_email: pricingCfg.settings.updated_by_email || null,
+            updated_at: pricingCfg.settings.updated_at || null,
+          });
+        }
+      } catch {
+        // Ignore non-blocking pricing settings fetch failure
+      }
 
       try {
         const smtpCfg = await dataService.getSaasEmailSettings();
@@ -1241,6 +1276,25 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           Solicitudes Add-on ({addonRequests.filter(r => !r.is_fulfilled).length})
         </button>
         <button
+          onClick={() => setActiveTab('pricing-settings')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            padding: '0.6rem 1.25rem',
+            borderRadius: '10px',
+            border: 'none',
+            fontSize: '0.9rem',
+            fontWeight: '800',
+            cursor: 'pointer',
+            background: activeTab === 'pricing-settings' ? '#0f172a' : 'transparent',
+            color: activeTab === 'pricing-settings' ? '#ffffff' : '#64748b'
+          }}
+        >
+          <Settings size={17} />
+          Parámetros Comerciales
+        </button>
+        <button
           onClick={() => setActiveTab('email')}
           style={{
             display: 'flex',
@@ -1873,7 +1927,11 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                           🎟️ Suscripciones y Membresías
                         </span>
                         <span style={{ fontWeight: '800', color: features.memberships ? '#db2777' : '#94a3b8' }}>
-                          {features.memberships ? 'Incluido en Plan' : 'Add-on US$99/mes por sucursal + implementación'}
+                          {features.memberships
+                            ? 'Incluido en Plan'
+                            : pricingSettings.memberships_addon_branches_per_block === 1
+                              ? `Add-on US$${pricingSettings.memberships_addon_price_usd}/mes por sucursal + implementación`
+                              : `Add-on US$${pricingSettings.memberships_addon_price_usd}/mes c/${pricingSettings.memberships_addon_branches_per_block} suc. + implementación`}
                         </span>
                       </div>
                     </div>
@@ -2624,6 +2682,285 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           </div>
         </div>
       )}
+
+      {activeTab === 'pricing-settings' && (() => {
+        const basePrice = Number(pricingSettings.principal_price_usd || 0);
+        const includedBranches = Math.max(1, parseInt(pricingSettings.principal_branches_included, 10) || 1);
+        const extraBranchPrice = Number(pricingSettings.extra_branch_price_usd || 0);
+        const addonPrice = Number(pricingSettings.memberships_addon_price_usd || 0);
+        const addonBranchesPerUnit = Math.max(1, parseInt(pricingSettings.memberships_addon_branches_per_block, 10) || 1);
+
+        const calcPreview = (count, withAddon) => {
+          const extra = Math.max(0, count - includedBranches);
+          const planTotal = basePrice + extra * extraBranchPrice;
+          const addonUnits = withAddon ? Math.ceil(count / addonBranchesPerUnit) : 0;
+          const addonTotal = addonUnits * addonPrice;
+          return { planTotal, addonTotal, grandTotal: planTotal + addonTotal };
+        };
+
+        return (
+          <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '1.75rem', boxShadow: '0 4px 20px rgba(0,0,0,0.03)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.5rem' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: '800', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <Settings size={20} color="#0f172a" />
+                  Parámetros Comerciales y Precios de Suscripción
+                </h2>
+                <p style={{ margin: '0.35rem 0 0', fontSize: '0.88rem', color: '#64748b', maxWidth: '780px' }}>
+                  Configura el número de sucursales incluidas en la suscripción base, el costo por cada sucursal adicional, usuarios incluidos y tarifas del add-on de membresías. Los cambios aplican de inmediato en la Landing, el panel de Vendedores, checkout y renovaciones.
+                </p>
+              </div>
+              {pricingSettings.updated_at && (
+                <div style={{ fontSize: '0.78rem', color: '#64748b', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.55rem 0.85rem' }}>
+                  Última actualización: <strong>{new Date(pricingSettings.updated_at).toLocaleString('es-DO')}</strong>
+                  {pricingSettings.updated_by_email ? ` · ${pricingSettings.updated_by_email}` : ''}
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setPricingSaving(true);
+                setErrorMessage(null);
+                try {
+                  const res = await dataService.updateSaasPricingSettings({
+                    principal_price_usd: Number(pricingSettings.principal_price_usd),
+                    principal_reference_price_usd: Number(pricingSettings.principal_reference_price_usd || 0),
+                    principal_branches_included: parseInt(pricingSettings.principal_branches_included, 10) || 1,
+                    extra_branch_price_usd: Number(pricingSettings.extra_branch_price_usd),
+                    users_per_branch: parseInt(pricingSettings.users_per_branch, 10) || 3,
+                    extra_user_price_usd: Number(pricingSettings.extra_user_price_usd || 0),
+                    memberships_addon_price_usd: Number(pricingSettings.memberships_addon_price_usd || 0),
+                    memberships_addon_branches_per_block: parseInt(pricingSettings.memberships_addon_branches_per_block, 10) || 1,
+                  });
+                  if (res?.settings) {
+                    setPricingSettings(res.settings);
+                  }
+                  showNotification('Parámetros comerciales guardados correctamente.');
+                  await fetchData();
+                } catch (err) {
+                  showError(err.message || 'No se pudieron guardar los parámetros comerciales.');
+                } finally {
+                  setPricingSaving(false);
+                }
+              }}
+            >
+              {/* Bloque 1: Plan Principal y Sucursales */}
+              <div style={{ border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1.25rem', marginBottom: '1.25rem', background: '#f8fafc' }}>
+                <h3 style={{ margin: '0 0 1rem', fontSize: '0.98rem', fontWeight: '800', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <Building2 size={17} color="#2563eb" />
+                  Suscripción Base (Plan Principal) y Sucursales
+                </h3>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
+                      Sucursales incluidas en la suscripción
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100"
+                      step="1"
+                      required
+                      value={pricingSettings.principal_branches_included}
+                      onChange={(e) => setPricingSettings((p) => ({ ...p, principal_branches_included: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.92rem', background: '#ffffff' }}
+                    />
+                    <span style={{ display: 'block', fontSize: '0.73rem', color: '#64748b', marginTop: '0.25rem' }}>
+                      Por defecto: 1 sucursal incluida en la suscripción base.
+                    </span>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
+                      Precio suscripción base (US$/mes)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100000"
+                      step="0.01"
+                      required
+                      value={pricingSettings.principal_price_usd}
+                      onChange={(e) => setPricingSettings((p) => ({ ...p, principal_price_usd: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.92rem', background: '#ffffff' }}
+                    />
+                    <span style={{ display: 'block', fontSize: '0.73rem', color: '#64748b', marginTop: '0.25rem' }}>
+                      Tarifa mensual del Plan Principal.
+                    </span>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
+                      Precio por sucursal adicional (US$/mes)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100000"
+                      step="0.01"
+                      required
+                      value={pricingSettings.extra_branch_price_usd}
+                      onChange={(e) => setPricingSettings((p) => ({ ...p, extra_branch_price_usd: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.92rem', background: '#ffffff' }}
+                    />
+                    <span style={{ display: 'block', fontSize: '0.73rem', color: '#64748b', marginTop: '0.25rem' }}>
+                      Cargo mensual por cada sede adicional sobre las incluidas.
+                    </span>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
+                      Precio de referencia tachado (US$/mes)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="0.01"
+                      value={pricingSettings.principal_reference_price_usd}
+                      onChange={(e) => setPricingSettings((p) => ({ ...p, principal_reference_price_usd: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.92rem', background: '#ffffff' }}
+                    />
+                    <span style={{ display: 'block', fontSize: '0.73rem', color: '#64748b', marginTop: '0.25rem' }}>
+                      Opcional: se muestra tachado en la Landing si es mayor al precio base.
+                    </span>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
+                      Usuarios incluidos por sucursal
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="500"
+                      step="1"
+                      required
+                      value={pricingSettings.users_per_branch}
+                      onChange={(e) => setPricingSettings((p) => ({ ...p, users_per_branch: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.92rem', background: '#ffffff' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
+                      Precio por usuario adicional (US$/mes)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="0.01"
+                      required
+                      value={pricingSettings.extra_user_price_usd}
+                      onChange={(e) => setPricingSettings((p) => ({ ...p, extra_user_price_usd: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.92rem', background: '#ffffff' }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Bloque 2: Add-on Membresías B2C */}
+              <div style={{ border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1.25rem', marginBottom: '1.25rem', background: '#f8fafc' }}>
+                <h3 style={{ margin: '0 0 1rem', fontSize: '0.98rem', fontWeight: '800', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <CreditCard size={17} color="#7c3aed" />
+                  Add-on Suscripciones y Membresías B2C
+                </h3>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
+                      Precio mensual del Add-on (US$/mes)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100000"
+                      step="0.01"
+                      required
+                      value={pricingSettings.memberships_addon_price_usd}
+                      onChange={(e) => setPricingSettings((p) => ({ ...p, memberships_addon_price_usd: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.92rem', background: '#ffffff' }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
+                      Sucursales cubiertas por unidad del Add-on
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100"
+                      step="1"
+                      required
+                      value={pricingSettings.memberships_addon_branches_per_block}
+                      onChange={(e) => setPricingSettings((p) => ({ ...p, memberships_addon_branches_per_block: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '0.92rem', background: '#ffffff' }}
+                    />
+                    <span style={{ display: 'block', fontSize: '0.73rem', color: '#64748b', marginTop: '0.25rem' }}>
+                      Valor <strong>1</strong> = US${addonPrice}/mes por cada sucursal habilitada (+US${addonPrice} por sucursal adicional).
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bloque 3: Vista Previa de Cálculo */}
+              <div style={{ border: '1px solid #bfdbfe', borderRadius: '14px', padding: '1.15rem 1.25rem', marginBottom: '1.5rem', background: '#eff6ff' }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#1e3a8a', marginBottom: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                  Vista previa de facturación mensual (USD)
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem' }}>
+                  {[1, 2, 3].map((n) => {
+                    const solo = calcPreview(n, false);
+                    const conAddon = calcPreview(n, true);
+                    return (
+                      <div key={n} style={{ background: '#ffffff', border: '1px solid #dbeafe', borderRadius: '10px', padding: '0.85rem 1rem' }}>
+                        <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#0f172a', marginBottom: '0.35rem' }}>
+                          {n} {n === 1 ? 'Sucursal' : 'Sucursales'}
+                        </div>
+                        <div style={{ fontSize: '0.8rem', color: '#334155', display: 'flex', justifyContent: 'space-between' }}>
+                          <span>Plan Principal:</span>
+                          <strong>US${solo.planTotal.toFixed(2)}/mes</strong>
+                        </div>
+                        <div style={{ fontSize: '0.8rem', color: '#2563eb', display: 'flex', justifyContent: 'space-between', marginTop: '0.2rem' }}>
+                          <span>+ Membresías ({n} suc.):</span>
+                          <strong>US${conAddon.grandTotal.toFixed(2)}/mes</strong>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                <button
+                  type="submit"
+                  disabled={pricingSaving}
+                  style={{
+                    background: '#0f172a',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '10px',
+                    padding: '0.75rem 1.5rem',
+                    fontSize: '0.9rem',
+                    fontWeight: '800',
+                    cursor: pricingSaving ? 'not-allowed' : 'pointer',
+                    opacity: pricingSaving ? 0.7 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.5rem'
+                  }}
+                >
+                  <CheckCircle2 size={17} />
+                  {pricingSaving ? 'Guardando parámetros...' : 'Guardar Parámetros Comerciales'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {activeTab === 'email' && (
         <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '1.75rem', boxShadow: '0 4px 20px rgba(0,0,0,0.03)' }}>

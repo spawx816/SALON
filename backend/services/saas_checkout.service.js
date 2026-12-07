@@ -3,6 +3,7 @@ const {
   SAAS_PLANS,
   SAAS_ADDONS,
   getConfiguredPricing,
+  calculateBranchesMonthlyUsd,
 } = require('./saas_catalog.constants');
 const {
   convertUsdMinorToDopMinor,
@@ -100,9 +101,10 @@ class SaasCheckoutService {
     }
 
     const addonUsd = Number(pricing?.addons?.memberships?.usd ?? 99);
-    const branchesPerBlock = Number(pricing?.addons?.memberships?.branchesPerBlock ?? 3);
+    const branchesPerBlock = Math.max(1, Number(pricing?.addons?.memberships?.branchesPerBlock ?? 1));
     const addonBlocksCount = safeAddonEnabled ? Math.max(1, Math.ceil(safeAddonBranches / branchesPerBlock)) : 0;
-    const branchUsdMinor = BigInt(Math.round(Number(unitUsd) * 100)) * BigInt(safeBranches);
+    const branchCalc = calculateBranchesMonthlyUsd(safeBranches, pricing);
+    const branchUsdMinor = BigInt(Math.round(Number(branchCalc.totalUsd) * 100));
     const extraUserUsdMinor =
       safeExtraUsers > 0 ? BigInt(Math.round(Number(extraUserUsd || 0) * 100)) * BigInt(safeExtraUsers) : 0n;
     const addonUsdMinor = safeAddonEnabled ? BigInt(Math.round(addonUsd * 100)) * BigInt(addonBlocksCount) : 0n;
@@ -267,11 +269,12 @@ class SaasCheckoutService {
     const currentEnabledBranchIds = currentlyActive && Array.isArray(ov?.enabled_branch_ids)
       ? ov.enabled_branch_ids.map(String)
       : [];
+    const pricing = getConfiguredPricing();
+    const branchesPerBlock = Math.max(1, Number(pricing?.addons?.memberships?.branchesPerBlock ?? 1));
     const currentAcquiredBlocks = currentlyActive
-      ? Math.max(Number(ov?.acquired_blocks || 0), subAddonBlocks, Math.ceil(Math.max(1, currentEnabledBranchIds.length) / 3))
+      ? Math.max(Number(ov?.acquired_blocks || 0), subAddonBlocks, Math.ceil(Math.max(1, currentEnabledBranchIds.length) / branchesPerBlock))
       : Math.max(Number(ov?.acquired_blocks || 0), subAddonBlocks);
 
-    const branchesPerBlock = 3;
     const currentAcquiredCapacity = currentAcquiredBlocks * branchesPerBlock;
     const requiredBlocks = Math.ceil(cleanedIds.length / branchesPerBlock);
     const targetBranchCapacity = requiredBlocks * branchesPerBlock;
@@ -292,7 +295,6 @@ class SaasCheckoutService {
       remainingMs = totalDurationMs;
     }
 
-    const pricing = getConfiguredPricing();
     const blockMonthlyUsd = Number(pricing?.addons?.memberships?.usd ?? 99);
     const blockMonthlyUsdMinor = BigInt(Math.round(blockMonthlyUsd * 100));
     const additionalMonthlyUsdMinor = blockMonthlyUsdMinor * BigInt(additionalBlocksToBuy);
@@ -349,7 +351,7 @@ class SaasCheckoutService {
 
     return {
       addonCode: SAAS_ADDONS.MEMBERSHIPS,
-      billingUnit: 'per_block_up_to_3_branches',
+      billingUnit: branchesPerBlock === 1 ? 'per_branch' : `per_block_up_to_${branchesPerBlock}_branches`,
       branchesPerBlock,
       blockMonthlyUsd,
       licensedBranches,
@@ -767,7 +769,7 @@ class SaasCheckoutService {
     }
 
     const pricing = getConfiguredPricing();
-    const branchMonthlyUsd = Number(pricing?.principal?.usd ?? 99);
+    const branchMonthlyUsd = Number(pricing?.principal?.extraBranchUsd ?? pricing?.principal?.usd ?? 99);
     const addonMonthlyUsd = Number(pricing?.addons?.memberships?.usd ?? 99);
 
     const branchMonthlyUsdMinor = BigInt(Math.round(branchMonthlyUsd * 100));
@@ -1270,8 +1272,9 @@ class SaasCheckoutService {
     const validCreatorUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(actorUserId || ''))
       ? String(actorUserId)
       : null;
+    const activeBranchesPerBlock = Math.max(1, Number(getConfiguredPricing()?.addons?.memberships?.branchesPerBlock ?? 1));
     const effectiveAddonBlocksCount = calc.wantsMembershipsAddon
-      ? Math.max(1, Number(calc.addonBlocksCount || Math.ceil(Math.max(1, Number(calc.addonBranchesCount || 1)) / 3)))
+      ? Math.max(1, Number(calc.addonBlocksCount || Math.ceil(Math.max(1, Number(calc.addonBranchesCount || 1)) / activeBranchesPerBlock)))
       : 0;
 
     await queryRunner.query(
@@ -1991,9 +1994,10 @@ class SaasCheckoutService {
 
         // 2. Si contrató el add-on Suscripciones/Membresías B2C, activarlo de forma canónica preservando bloques contratados
         if (order.memberships_addon_enabled && this.entitlementsService) {
+          const activeBranchesPerBlock = Math.max(1, Number(getConfiguredPricing()?.addons?.memberships?.branchesPerBlock ?? 1));
           const orderAddonBlocks = Math.max(
             1,
-            Number(order.addon_blocks_count || 0) || Math.ceil(Math.max(1, Number(order.addon_branches_count || orderBranches)) / 3)
+            Number(order.addon_blocks_count || 0) || Math.ceil(Math.max(1, Number(order.addon_branches_count || orderBranches)) / activeBranchesPerBlock)
           );
           await this.entitlementsService.setAddonStatus(order.tenant_id, SAAS_ADDONS.MEMBERSHIPS, {
             enabled: true,

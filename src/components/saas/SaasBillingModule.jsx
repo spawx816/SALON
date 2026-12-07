@@ -585,7 +585,12 @@ export default function SaasBillingModule() {
   const branchesLimit = Number(entitlements?.limits?.branches ?? subscription?.branches_count ?? 1) || 1;
   const usersUsed = entitlements?.usage?.users ?? 0;
   const usersLimit = Number(entitlements?.limits?.users ?? 3) || 3;
-  const usersIncludedPerBranch = 3;
+  const usersIncludedPerBranch = Math.max(1, Number(activePricing?.principal?.usersPerBranch ?? 3));
+  const branchesIncludedBase = Math.max(1, Number(activePricing?.principal?.branchesIncluded ?? 1));
+  const addonBranchesPerBlock = Math.max(
+    1,
+    Number(membershipsAddon?.branchesPerBlock ?? activePricing?.addons?.memberships?.branchesPerBlock ?? 1)
+  );
   const extraUsersCount = Math.max(
     0,
     Number(
@@ -599,7 +604,7 @@ export default function SaasBillingModule() {
     Number(
       membershipsAddon?.acquiredBlocks ??
       subscription?.addon_blocks_count ??
-      (membershipsAddon?.enabled ? Math.ceil(Math.max(1, membershipsAddon?.branchIds?.length || 1) / 3) : 0)
+      (membershipsAddon?.enabled ? Math.ceil(Math.max(1, membershipsAddon?.branchIds?.length || 1) / addonBranchesPerBlock) : 0)
     ) || 0
   );
 
@@ -607,10 +612,12 @@ export default function SaasBillingModule() {
     activePricing?.principal?.usd ??
     (hasRealSubPrice && currency === 'USD' ? Number(subscription.price_minor) / 100 : 99)
   );
+  const extraBranchUnitUsd = Number(activePricing?.principal?.extraBranchUsd ?? branchUnitUsd);
   const extraUserUnitUsd = Number(activePricing?.principal?.extraUserUsd ?? 30);
   const addonBlockUnitUsd = Number(activePricing?.addons?.memberships?.usd ?? 99);
 
-  const branchesMonthlyUsd = Number((branchesLimit * branchUnitUsd).toFixed(2));
+  const extraBranchesLimitCount = Math.max(0, branchesLimit - branchesIncludedBase);
+  const branchesMonthlyUsd = Number((branchUnitUsd + extraBranchesLimitCount * extraBranchUnitUsd).toFixed(2));
   const extraUsersMonthlyUsd = Number((extraUsersCount * extraUserUnitUsd).toFixed(2));
   const addonMonthlyUsd = Number((addonBlocksCount * addonBlockUnitUsd).toFixed(2));
   const totalMonthlyUsd = Number((branchesMonthlyUsd + extraUsersMonthlyUsd + addonMonthlyUsd).toFixed(2));
@@ -925,7 +932,9 @@ export default function SaasBillingModule() {
                       Módulo de membresías
                     </div>
                     <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                      Incluye hasta {addonBlocksCount * 3} sucursales{addonBlocksCount > 1 ? ` (${addonBlocksCount} bloques)` : ''}
+                      {addonBranchesPerBlock === 1
+                        ? `Incluye ${addonBlocksCount} ${addonBlocksCount === 1 ? 'sucursal habilitada' : 'sucursales habilitadas'}`
+                        : `Incluye hasta ${addonBlocksCount * addonBranchesPerBlock} sucursales${addonBlocksCount > 1 ? ` (${addonBlocksCount} bloques)` : ''}`}
                     </div>
                   </div>
                   <strong style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap' }}>
@@ -1597,11 +1606,18 @@ export default function SaasBillingModule() {
                   }}
                 >
                   <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: '8px' }}>
-                    Cotización por bloques de capacidad (hasta 3 sucursales por bloque)
+                    {(addonQuote.branchesPerBlock || addonBranchesPerBlock) === 1
+                      ? `Cotización por sucursal habilitada (US$${addonQuote.blockMonthlyUsd}/mes por sucursal)`
+                      : `Cotización por bloques de capacidad (hasta ${addonQuote.branchesPerBlock || addonBranchesPerBlock} sucursales por bloque)`}
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', color: '#334155' }}>
                     <span>Capacidad actual adquirida</span>
-                    <strong>{addonQuote.currentAcquiredCapacity} sucursales ({addonQuote.currentAcquiredBlocks} {addonQuote.currentAcquiredBlocks === 1 ? 'bloque' : 'bloques'})</strong>
+                    <strong>
+                      {addonQuote.currentAcquiredCapacity} {addonQuote.currentAcquiredCapacity === 1 ? 'sucursal' : 'sucursales'}
+                      {(addonQuote.branchesPerBlock || addonBranchesPerBlock) > 1
+                        ? ` (${addonQuote.currentAcquiredBlocks} ${addonQuote.currentAcquiredBlocks === 1 ? 'bloque' : 'bloques'})`
+                        : ''}
+                    </strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', color: '#334155' }}>
                     <span>Sucursales seleccionadas (utilizadas)</span>
@@ -1612,7 +1628,11 @@ export default function SaasBillingModule() {
                     <strong>{addonQuote.newAvailableCapacity} sucursales libres</strong>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', color: '#334155' }}>
-                    <span>Bloques requeridos ({Math.ceil(addonQuote.selectedBranchesCount / 3)} × US${addonQuote.blockMonthlyUsd}/mes)</span>
+                    <span>
+                      {(addonQuote.branchesPerBlock || addonBranchesPerBlock) === 1
+                        ? `Sucursales requeridas (${addonQuote.requiredBlocks ?? addonQuote.selectedBranchesCount} × US$${addonQuote.blockMonthlyUsd}/mes)`
+                        : `Bloques requeridos (${Math.ceil(addonQuote.selectedBranchesCount / (addonQuote.branchesPerBlock || addonBranchesPerBlock))} × US$${addonQuote.blockMonthlyUsd}/mes)`}
+                    </span>
                     <strong>US${addonQuote.newAddonMonthlyUsd}/mes</strong>
                   </div>
 
