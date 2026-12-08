@@ -51,7 +51,7 @@ const MODULES_LIST = [
   {
     kicker: '01 · VENTAS Y FACTURACIÓN',
     title: 'Vende y factura desde un mismo lugar.',
-    desc: 'Gestiona ventas, cobros, cierres de caja, facturación y gestión de comprobantes, y reportes operativos (606 y 607). Integración de facturación electrónica DGII: contratación y habilitación por separado.',
+    desc: 'Gestiona ventas, cobros, cierres de caja, facturación y gestión de comprobantes, secuencias fiscales, notas de crédito automáticas, egresos y reportes operativos (606, 607 e ITBIS). Integración de facturación electrónica DGII: contratación y habilitación por separado.',
     flow: 'Ventas → Comisiones y reportes',
     Icon: Receipt
   },
@@ -664,7 +664,7 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
     { label: 'Control de asistencia facial', included: incFeatures.attendance !== false },
     { label: 'Nómina y comisiones', included: incFeatures.payroll !== false },
     { label: 'Inventario avanzado multisucursal', included: incFeatures.inventory !== false },
-    { label: 'Reportes operativos y de comprobantes (606 y 607)', included: incFeatures.dgii_ecf !== false },
+    { label: 'Reportes operativos y fiscales (606, 607 e ITBIS), secuencias fiscales, notas de crédito automáticas y egresos', included: incFeatures.dgii_ecf !== false },
     { label: `${usersPerBranch} usuarios incluidos por sucursal`, included: true },
     { label: 'Soporte en línea', included: true }
   ];
@@ -1085,8 +1085,8 @@ const Landing = ({ initialIsLogin = true, initialAuthModal = false }) => {
                 {planDetailsOpen && (
                   <div className="et-details-box">
                     El Plan Principal incluye {branchesIncluded} {branchesIncluded === 1 ? 'sucursal' : 'sucursales'} con POS, cajas, facturación y gestión de comprobantes, Clientes/CRM,
-                    inventario avanzado multisucursal, control de asistencia facial, nómina, comisiones, marketing
-                    y reportes (606 y 607). Cada sucursal adicional tiene un costo de US${extraBranchPrice}/mes. Integración de facturación electrónica DGII: contratación y habilitación
+                    inventario avanzado multisucursal, control de asistencia facial, nómina, comisiones, marketing,
+                    secuencias fiscales, notas de crédito automáticas, egresos y reportes (606, 607 e ITBIS). Cada sucursal adicional tiene un costo de US${extraBranchPrice}/mes. Integración de facturación electrónica DGII: contratación y habilitación
                     por separado. El módulo adicional de Suscripciones y Membresías B2C tiene un costo de US${addonUnitPrice}/mes
                     {addonBranchesPerBlock === 1
                       ? ' por sucursal habilitada'

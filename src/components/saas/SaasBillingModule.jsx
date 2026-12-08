@@ -1276,7 +1276,9 @@ export default function SaasBillingModule() {
               Módulo adicional para ofrecer planes mensuales, contratos digitales y cobros recurrentes a los clientes de tu empresa.
             </p>
             <p className="sb-meta-text" style={{ margin: '4px 0 0', fontWeight: 700, color: '#0f172a' }}>
-              US$99/mes por bloque de capacidad de hasta 3 sucursales habilitadas (1–3 sucursales: US$99/mes · 4–6: US$198/mes · 7–9: US$297/mes) + implementación e integración con pasarela de pago por separado.
+              {addonBranchesPerBlock === 1
+                ? `US$${addonBlockUnitUsd}/mes por sucursal habilitada (1 sucursal: US$${addonBlockUnitUsd}/mes · +US$${addonBlockUnitUsd}/mes por cada sucursal adicional) + implementación e integración con pasarela de pago por separado.`
+                : `US$${addonBlockUnitUsd}/mes por bloque de capacidad de hasta ${addonBranchesPerBlock} sucursales habilitadas + implementación e integración con pasarela de pago por separado.`}
             </p>
 
             {/* Resumen de Capacidad Adquirida, Utilizada y Disponible */}
@@ -1297,7 +1299,11 @@ export default function SaasBillingModule() {
             >
               <span>
                 <strong>Capacidad adquirida:</strong>{' '}
-                {Number(membershipsAddon?.acquiredBranchCapacity || 0)} sucursales ({Number(membershipsAddon?.acquiredBlocks || 0)} {Number(membershipsAddon?.acquiredBlocks || 0) === 1 ? 'bloque' : 'bloques'})
+                {Number(membershipsAddon?.acquiredBranchCapacity || 0)}{' '}
+                {Number(membershipsAddon?.acquiredBranchCapacity || 0) === 1 ? 'sucursal' : 'sucursales'}
+                {addonBranchesPerBlock > 1
+                  ? ` (${Number(membershipsAddon?.acquiredBlocks || 0)} ${Number(membershipsAddon?.acquiredBlocks || 0) === 1 ? 'bloque' : 'bloques'})`
+                  : ''}
               </span>
               <span>·</span>
               <span>
@@ -1525,7 +1531,17 @@ export default function SaasBillingModule() {
               Habilita planes mensuales de membresía B2C, contratos digitales y cobros recurrentes en las sucursales con licencia principal que elijas.
             </p>
             <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '10px 12px', marginBottom: '14px', fontSize: '12.5px', color: '#1e40af', lineHeight: 1.45 }}>
-              <strong>Regla de bloques de capacidad:</strong> <strong>US$99/mes por bloque de hasta 3 sucursales habilitadas</strong> (1 a 3 sucursales = US$99/mes · 4 a 6 sucursales = US$198/mes · 7 a 9 sucursales = US$297/mes). La implementación y pasarela B2C se cotizan por separado.
+              {addonBranchesPerBlock === 1 ? (
+                <>
+                  <strong>Tarifa por sucursal:</strong>{' '}
+                  <strong>US${addonBlockUnitUsd}/mes por cada sucursal habilitada</strong> (1 sucursal = US${addonBlockUnitUsd}/mes · 2 sucursales = US${addonBlockUnitUsd * 2}/mes · 3 sucursales = US${addonBlockUnitUsd * 3}/mes). La implementación y pasarela B2C se cotizan por separado.
+                </>
+              ) : (
+                <>
+                  <strong>Regla de bloques de capacidad:</strong>{' '}
+                  <strong>US${addonBlockUnitUsd}/mes por bloque de hasta {addonBranchesPerBlock} sucursales habilitadas</strong>. La implementación y pasarela B2C se cotizan por separado.
+                </>
+              )}
             </div>
 
             <form onSubmit={handleRequestAddon}>
@@ -1592,7 +1608,7 @@ export default function SaasBillingModule() {
 
               {addonQuoteLoading ? (
                 <div style={{ padding: '14px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
-                  Calculando bloques de capacidad y cotización...
+                  Calculando cotización...
                 </div>
               ) : addonQuote ? (
                 <div
@@ -1638,12 +1654,18 @@ export default function SaasBillingModule() {
 
                   {addonQuote.withinAcquiredCapacity ? (
                     <div style={{ marginTop: '8px', padding: '8px 10px', borderRadius: '8px', background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', fontWeight: 700, fontSize: '12.5px' }}>
-                      ✓ Cubierto por tu capacidad ya adquirida ({addonQuote.currentAcquiredBlocks} {addonQuote.currentAcquiredBlocks === 1 ? 'bloque' : 'bloques'} = hasta {addonQuote.currentAcquiredCapacity} sucursales). Costo adicional hoy: US$0.00.
+                      {(addonQuote.branchesPerBlock || addonBranchesPerBlock) === 1
+                        ? `✓ Cubierto por tu capacidad ya adquirida (${addonQuote.currentAcquiredCapacity} ${addonQuote.currentAcquiredCapacity === 1 ? 'sucursal' : 'sucursales'}). Costo adicional hoy: US$0.00.`
+                        : `✓ Cubierto por tu capacidad ya adquirida (${addonQuote.currentAcquiredBlocks} ${addonQuote.currentAcquiredBlocks === 1 ? 'bloque' : 'bloques'} = hasta ${addonQuote.currentAcquiredCapacity} sucursales). Costo adicional hoy: US$0.00.`}
                     </div>
                   ) : (
                     <>
                       <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '6px', borderTop: '1px solid #e2e8f0', marginTop: '6px', color: '#0f172a' }}>
-                        <span>Bloques adicionales a contratar hoy (+{addonQuote.additionalBlocksToBuy} {addonQuote.additionalBlocksToBuy === 1 ? 'bloque' : 'bloques'}, prorrateo {addonQuote.remainingDays} días)</span>
+                        <span>
+                          {(addonQuote.branchesPerBlock || addonBranchesPerBlock) === 1
+                            ? `Sucursales adicionales a contratar hoy (+${addonQuote.additionalBlocksToBuy} ${addonQuote.additionalBlocksToBuy === 1 ? 'sucursal' : 'sucursales'}, prorrateo ${addonQuote.remainingDays} días)`
+                            : `Bloques adicionales a contratar hoy (+${addonQuote.additionalBlocksToBuy} ${addonQuote.additionalBlocksToBuy === 1 ? 'bloque' : 'bloques'}, prorrateo ${addonQuote.remainingDays} días)`}
+                        </span>
                         <strong>{formatMinor(addonQuote.totalUsdMinor, 'USD')}</strong>
                       </div>
 
