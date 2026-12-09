@@ -422,6 +422,129 @@ function createPayrollRouter(pool) {
         detalles_json: typeof item.detalles_json === 'string' ? JSON.parse(item.detalles_json || '{}') : (item.detalles_json || {})
       }));
 
+      // Hidratar desglose_descuentos para items que tengan montos de descuento sin detalle poblado (ej. borradores ya generados)
+      if (parsedItems.length > 0 && startDate && endDate) {
+        try {
+          const [allPeriodDiscounts] = await pool.query(`
+            SELECT id, employee_id, employee_name, type, amount, notes, status, TO_CHAR(date, 'YYYY-MM-DD') AS d_date
+            FROM employee_discounts
+            WHERE tenant_id = ?
+              AND date BETWEEN ? AND ?
+              AND COALESCE(status, 'Pendiente') NOT IN ('Anulado', 'Saldado')
+            ORDER BY date ASC, id ASC
+          `, [tenantId, startDate, endDate]);
+
+          for (const it of parsedItems) {
+            const det = it.detalles_json && typeof it.detalles_json === 'object' ? it.detalles_json : {};
+            const existingDesglose = det.desglose_descuentos && typeof det.desglose_descuentos === 'object'
+              ? det.desglose_descuentos
+              : {};
+            const waivedIds = new Set(
+              (Array.isArray(det.waived_discount_ids) ? det.waived_discount_ids : []).map((v) => String(v))
+            );
+
+            const hasAnyExistingItems =
+              (existingDesglose.servicios?.items?.length || 0) > 0 ||
+              (existingDesglose.prestamos?.items?.length || 0) > 0 ||
+              (existingDesglose.ausencias?.items?.length || 0) > 0 ||
+              (existingDesglose.tardanzas?.items?.length || 0) > 0 ||
+              (existingDesglose.otros_descuentos?.items?.length || 0) > 0;
+
+            const hasDiscountAmounts =
+              Number(it.servicios || 0) > 0 ||
+              Number(it.prestamos || 0) > 0 ||
+              Number(it.ausencias || 0) > 0 ||
+              Number(it.tardanzas || 0) > 0 ||
+              Number(it.otros_descuentos || 0) > 0;
+
+            if (!hasAnyExistingItems && hasDiscountAmounts && Array.isArray(allPeriodDiscounts)) {
+              const empIdStr = String(it.employee_id || '');
+              const empNameNorm = String(it.employee_name || '').trim().toLowerCase();
+              const matched = allPeriodDiscounts.filter((d) => {
+                if (waivedIds.has(String(d.id)) || waivedIds.has(`d_db_${d.id}`)) return false;
+                const dEmpId = String(d.employee_id || '');
+                const dEmpName = String(d.employee_name || '').trim().toLowerCase();
+                return dEmpId === empIdStr || dEmpId === `EMP-${empIdStr}` || (empNameNorm && dEmpName === empNameNorm);
+              });
+
+              const hydrated = {
+                servicios: { items: [], total_monto: Number(it.servicios || 0) },
+                prestamos: { items: [], total_monto: Number(it.prestamos || 0) },
+                ausencias: { items: [], total_monto: Number(it.ausencias || 0) },
+                tardanzas: { items: [], total_monto: Number(it.tardanzas || 0), total_minutos: 0 },
+                otros_descuentos: { items: [], total_monto: Number(it.otros_descuentos || 0) },
+              };
+
+              for (const d of matched) {
+                const amt = Number(parseFloat(d.amount || 0).toFixed(2));
+                const typeLower = String(d.type || '').toLowerCase();
+                if (typeLower.includes('servicio')) {
+                  hydrated.servicios.items.push({
+                    id: `d_db_${d.id}`,
+                    db_id: d.id,
+                    fecha: d.d_date || '',
+                    tipo: d.type || 'Servicios de empresa',
+                    servicio_producto: d.notes || d.type || 'Servicio consumido',
+                    descripcion: d.notes || d.type || 'Servicio consumido',
+                    monto: amt,
+                  });
+                } else if (typeLower.includes('prestamo') || typeLower.includes('préstamo') || typeLower.includes('adelanto') || typeLower.includes('anticipo')) {
+                  hydrated.prestamos.items.push({
+                    id: `d_db_${d.id}`,
+                    db_id: d.id,
+                    prestamo_id: d.id,
+                    fecha: d.d_date || '',
+                    tipo: d.type || 'Préstamo / Anticipo',
+                    concepto: d.notes || d.type || 'Préstamo / Anticipo',
+                    cuota_descontada: amt,
+                    monto: amt,
+                    saldo_pendiente: 0,
+                  });
+                } else if (typeLower.includes('ausencia')) {
+                  hydrated.ausencias.items.push({
+                    id: `d_db_${d.id}`,
+                    db_id: d.id,
+                    fecha: d.d_date || '',
+                    tipo: d.notes || d.type || 'Ausencia',
+                    monto: amt,
+                  });
+                } else if (typeLower.includes('tardanza')) {
+                  hydrated.tardanzas.items.push({
+                    id: `d_db_${d.id}`,
+                    db_id: d.id,
+                    fecha: d.d_date || '',
+                    tipo: d.notes || d.type || 'Tardanza',
+                    minutos_descontados: 0,
+                    monto: amt,
+                  });
+                } else {
+                  hydrated.otros_descuentos.items.push({
+                    id: `d_db_${d.id}`,
+                    db_id: d.id,
+                    fecha: d.d_date || '',
+                    tipo: d.type || 'Otro descuento',
+                    descripcion: d.notes || d.type || 'Descuento',
+                    monto: amt,
+                  });
+                }
+              }
+
+              det.desglose_descuentos = {
+                ...existingDesglose,
+                servicios: hydrated.servicios.items.length > 0 ? hydrated.servicios : (existingDesglose.servicios || hydrated.servicios),
+                prestamos: hydrated.prestamos.items.length > 0 ? hydrated.prestamos : (existingDesglose.prestamos || hydrated.prestamos),
+                ausencias: hydrated.ausencias.items.length > 0 ? hydrated.ausencias : (existingDesglose.ausencias || hydrated.ausencias),
+                tardanzas: hydrated.tardanzas.items.length > 0 ? hydrated.tardanzas : (existingDesglose.tardanzas || hydrated.tardanzas),
+                otros_descuentos: hydrated.otros_descuentos.items.length > 0 ? hydrated.otros_descuentos : (existingDesglose.otros_descuentos || hydrated.otros_descuentos),
+              };
+              it.detalles_json = det;
+            }
+          }
+        } catch (hydrateErr) {
+          console.warn('[PAYROLL DISCOUNTS HYDRATE WARN]:', hydrateErr.message);
+        }
+      }
+
       return res.json({
         period: periods[0],
         items: parsedItems,
@@ -832,6 +955,13 @@ function createPayrollRouter(pool) {
     let tardanzasMonto = 0.00;
     let otrosDescuentos = 0.00;
     const descuentosItemsList = [];
+    const desgloseDescuentos = {
+      servicios: { items: [], total_monto: 0 },
+      prestamos: { items: [], total_monto: 0 },
+      ausencias: { items: [], total_monto: 0 },
+      tardanzas: { items: [], total_monto: 0, total_minutos: 0 },
+      otros_descuentos: { items: [], total_monto: 0 },
+    };
 
     try {
       const [discountRows] = await pool.query(`
@@ -848,21 +978,65 @@ function createPayrollRouter(pool) {
         const typeLower = (d.type || '').toLowerCase();
         if (typeLower.includes('servicio')) {
           serviciosConsumo += amt;
-        } else if (typeLower.includes('prestamo') || typeLower.includes('préstamo') || typeLower.includes('adelanto')) {
+          desgloseDescuentos.servicios.items.push({
+            id: `d_db_${d.id}`,
+            db_id: d.id,
+            fecha: d.d_date || '',
+            tipo: d.type || 'Servicios de empresa',
+            servicio_producto: d.notes || d.type || 'Servicio consumido',
+            descripcion: d.notes || d.type || 'Servicio consumido',
+            monto: amt,
+          });
+        } else if (typeLower.includes('prestamo') || typeLower.includes('préstamo') || typeLower.includes('adelanto') || typeLower.includes('anticipo')) {
           prestamosMonto += amt;
+          desgloseDescuentos.prestamos.items.push({
+            id: `d_db_${d.id}`,
+            db_id: d.id,
+            prestamo_id: d.id,
+            fecha: d.d_date || '',
+            tipo: d.type || 'Préstamo / Anticipo',
+            concepto: d.notes || d.type || 'Préstamo / Anticipo',
+            cuota_descontada: amt,
+            monto: amt,
+            saldo_pendiente: 0,
+          });
         } else if (typeLower.includes('ausencia')) {
           ausenciasMonto += amt;
+          desgloseDescuentos.ausencias.items.push({
+            id: `d_db_${d.id}`,
+            db_id: d.id,
+            fecha: d.d_date || '',
+            tipo: d.notes || d.type || 'Ausencia',
+            monto: amt,
+          });
         } else if (typeLower.includes('tardanza')) {
           tardanzasMonto += amt;
+          desgloseDescuentos.tardanzas.items.push({
+            id: `d_db_${d.id}`,
+            db_id: d.id,
+            fecha: d.d_date || '',
+            tipo: d.notes || d.type || 'Tardanza',
+            minutos_descontados: 0,
+            monto: amt,
+          });
         } else {
           otrosDescuentos += amt;
+          desgloseDescuentos.otros_descuentos.items.push({
+            id: `d_db_${d.id}`,
+            db_id: d.id,
+            fecha: d.d_date || '',
+            tipo: d.type || 'Otro descuento',
+            descripcion: d.notes || d.type || 'Descuento',
+            monto: amt,
+          });
         }
 
         descuentosItemsList.push({
           id: `d_db_${d.id}`,
           label: `${d.type || 'Descuento'}${d.notes ? ' - ' + d.notes : ''}`,
           monto: amt,
-          db_id: d.id
+          db_id: d.id,
+          fecha: d.d_date || '',
         });
       }
     } catch (e) {
@@ -1249,6 +1423,13 @@ function createPayrollRouter(pool) {
           manual_absence_override: hasManualAbsenceDiscount,
           manual_lateness_override: hasManualLatenessDiscount,
           events: attendanceBreakdown,
+        },
+        desglose_descuentos: {
+          servicios: { ...desgloseDescuentos.servicios, total_monto: serviciosConsumo },
+          prestamos: { ...desgloseDescuentos.prestamos, total_monto: prestamosMonto },
+          ausencias: { ...desgloseDescuentos.ausencias, total_monto: ausenciasMonto },
+          tardanzas: { ...desgloseDescuentos.tardanzas, total_monto: tardanzasMonto },
+          otros_descuentos: { ...desgloseDescuentos.otros_descuentos, total_monto: otrosDescuentos },
         },
         minor_units_cents: {
           currency: 'DOP',

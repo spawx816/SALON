@@ -886,6 +886,69 @@ export default function PayrollModule({ initialTab }) {
     );
   };
 
+  // Eliminar / exonerar un descuento individual (servicios, préstamos, ausencias, tardanzas, otros) desde el detalle del volante
+  const handleRemoveDiscountBreakdownItem = (categoryKey, rowIndex) => {
+    if (!editingItem) return;
+    if (currentPeriod?.status === 'Aprobada' || currentPeriod?.status === 'Pagada') {
+      showNotification('Esta nómina ya está aprobada o pagada y no puede modificarse.', 'warning');
+      return;
+    }
+
+    const copy = JSON.parse(JSON.stringify(editingItem));
+    let det = copy.detalles_json || {};
+    if (typeof det === 'string') {
+      try { det = JSON.parse(det); } catch { det = {}; }
+    }
+
+    const bucket = det.desglose_descuentos?.[categoryKey];
+    if (!bucket || !Array.isArray(bucket.items) || rowIndex < 0 || rowIndex >= bucket.items.length) return;
+
+    const [removed] = bucket.items.splice(rowIndex, 1);
+    if (!removed) return;
+
+    det.waived_discount_ids = Array.isArray(det.waived_discount_ids) ? det.waived_discount_ids : [];
+    if (removed.db_id !== undefined && removed.db_id !== null) {
+      det.waived_discount_ids.push(String(removed.db_id));
+    }
+    if (removed.id) {
+      det.waived_discount_ids.push(String(removed.id));
+    }
+
+    const amt = Number(parseFloat(removed.cuota_descontada ?? removed.monto ?? 0).toFixed(2));
+    copy[categoryKey] = Number(Math.max(0, parseFloat(copy[categoryKey] || 0) - amt).toFixed(2));
+    bucket.total_monto = copy[categoryKey];
+
+    const totalIng = (
+      parseFloat(copy.salario_fijo || 0) +
+      parseFloat(copy.comisiones || 0) +
+      parseFloat(copy.feriados || 0) +
+      parseFloat(copy.horas_extras || 0) +
+      parseFloat(copy.descanso || 0) +
+      parseFloat(copy.otros_ingresos || 0)
+    );
+    const totalDesc = (
+      parseFloat(copy.tss || 0) +
+      parseFloat(copy.servicios || 0) +
+      parseFloat(copy.prestamos || 0) +
+      parseFloat(copy.ausencias || 0) +
+      parseFloat(copy.tardanzas || 0) +
+      parseFloat(copy.otros_descuentos || 0)
+    );
+
+    copy.total_ingresos = Number(totalIng.toFixed(2));
+    copy.total_descuentos = Number(totalDesc.toFixed(2));
+    copy.neto_pagar = Number((totalIng - totalDesc).toFixed(2));
+    copy.detalles_json = det;
+
+    syncItemDetalles(copy);
+    setEditingItem(copy);
+    const label = removed.servicio_producto || removed.concepto || removed.descripcion || removed.tipo || categoryKey;
+    showNotification(
+      `Descuento "${label}" (RD$ ${amt.toLocaleString('en-US', { minimumFractionDigits: 2 })}) eliminado. Guarda los cambios del volante para confirmar.`,
+      'success'
+    );
+  };
+
   // Eliminar un concepto personalizado de un empleado
   const handleDeleteCustomConcept = (conceptId, type) => {
     if (!editingItem) return;
@@ -3175,6 +3238,98 @@ export default function PayrollModule({ initialTab }) {
                       </div>
                     )}
 
+                    {(() => {
+                      const categoryMeta = [
+                        { key: 'servicios', label: 'Servicios de empresa' },
+                        { key: 'prestamos', label: 'Préstamos y Anticipos' },
+                        { key: 'ausencias', label: 'Ausencias' },
+                        { key: 'tardanzas', label: 'Tardanzas' },
+                        { key: 'otros_descuentos', label: 'Otros descuentos' },
+                      ];
+                      const flatDiscounts = [];
+                      for (const cat of categoryMeta) {
+                        const list = desglose?.[cat.key]?.items || [];
+                        list.forEach((row, idx) => {
+                          flatDiscounts.push({
+                            categoryKey: cat.key,
+                            categoryLabel: cat.label,
+                            rowIndex: idx,
+                            fecha: row.fecha || '—',
+                            concepto: row.servicio_producto || row.concepto || row.descripcion || row.tipo || cat.label,
+                            monto: Number(row.cuota_descontada ?? row.monto ?? 0),
+                          });
+                        });
+                      }
+                      if (flatDiscounts.length === 0) return null;
+                      const isEditable = currentPeriod?.status !== 'Aprobada' && currentPeriod?.status !== 'Pagada';
+
+                      return (
+                        <div style={{ background: '#fff7f7', border: '1px solid #fecaca', borderRadius: '14px', padding: '0.9rem 1.1rem', marginBottom: '1rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                            <span style={{ fontWeight: 800, fontSize: '0.82rem', color: '#991b1b' }}>
+                              Detalle de descuentos aplicados ({flatDiscounts.length})
+                            </span>
+                            {isEditable && (
+                              <span style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                                Haz clic en × para exonerar o eliminar un descuento del volante
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ overflowX: 'auto' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
+                              <thead>
+                                <tr style={{ background: '#fee2e2', color: '#7f1d1d', textAlign: 'left' }}>
+                                  <th style={{ padding: '6px 8px' }}>Fecha</th>
+                                  <th style={{ padding: '6px 8px' }}>Categoría</th>
+                                  <th style={{ padding: '6px 8px' }}>Detalle / Concepto</th>
+                                  <th style={{ padding: '6px 8px', textAlign: 'right' }}>Monto</th>
+                                  {isEditable && (
+                                    <th style={{ padding: '6px 8px', textAlign: 'center', width: '54px' }}>Quitar</th>
+                                  )}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {flatDiscounts.map((d) => (
+                                  <tr key={`${d.categoryKey}-${d.rowIndex}`} style={{ borderTop: '1px solid #fecaca', background: '#ffffff' }}>
+                                    <td style={{ padding: '6px 8px', color: '#475569', whiteSpace: 'nowrap' }}>{d.fecha}</td>
+                                    <td style={{ padding: '6px 8px', fontWeight: 700, color: '#0f172a' }}>{d.categoryLabel}</td>
+                                    <td style={{ padding: '6px 8px', color: '#334155' }}>{d.concepto}</td>
+                                    <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: 800, color: '#dc2626', fontVariantNumeric: 'tabular-nums' }}>
+                                      RD$ {d.monto.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                    </td>
+                                    {isEditable && (
+                                      <td style={{ padding: '6px 8px', textAlign: 'center' }}>
+                                        <button
+                                          type="button"
+                                          title="Eliminar este descuento del volante"
+                                          onClick={() => handleRemoveDiscountBreakdownItem(d.categoryKey, d.rowIndex)}
+                                          style={{
+                                            background: '#fef2f2',
+                                            border: '1px solid #fca5a5',
+                                            color: '#dc2626',
+                                            width: '24px',
+                                            height: '24px',
+                                            borderRadius: '6px',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            padding: 0,
+                                          }}
+                                        >
+                                          <X size={13} strokeWidth={2.5} />
+                                        </button>
+                                      </td>
+                                    )}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem', marginBottom: '1.5rem' }}>
 
                       {/* COLUMNA 1: INGRESOS (VERDE) */}
@@ -3351,7 +3506,7 @@ export default function PayrollModule({ initialTab }) {
                             { label: 'Tardanzas', key: 'tardanzas' },
                             { label: 'Otros descuentos', key: 'otros_descuentos' }
                           ].map(field => {
-                            const hasBreakdown = ['servicios', 'prestamos', 'ausencias', 'tardanzas'].includes(field.key);
+                            const hasBreakdown = ['servicios', 'prestamos', 'ausencias', 'tardanzas', 'otros_descuentos'].includes(field.key);
                             const breakdownItems = desglose[field.key]?.items || [];
                             const isExpanded = modalExpandedDiscount === field.key;
 
@@ -3578,7 +3733,19 @@ export default function PayrollModule({ initialTab }) {
                                                   <td style={{ padding: '0.25rem 0.3rem', color: '#1e293b' }}>{s.fecha}</td>
                                                   <td style={{ padding: '0.25rem 0.3rem', color: '#64748b' }}>{s.servicio_producto || s.descripcion}</td>
                                                   <td style={{ padding: '0.25rem 0.3rem', textAlign: 'right', fontWeight: 700, color: '#dc2626' }}>
-                                                    RD$ {Number(s.monto || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                      <span>RD$ {Number(s.monto || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                                                      {currentPeriod?.status !== 'Aprobada' && currentPeriod?.status !== 'Pagada' && (
+                                                        <button
+                                                          type="button"
+                                                          title="Eliminar este descuento"
+                                                          onClick={() => handleRemoveDiscountBreakdownItem('servicios', idx)}
+                                                          style={{ background: '#fef2f2', border: '1px solid #fca5a5', color: '#dc2626', width: '18px', height: '18px', borderRadius: '4px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}
+                                                        >
+                                                          <X size={11} strokeWidth={2.5} />
+                                                        </button>
+                                                      )}
+                                                    </span>
                                                   </td>
                                                 </tr>
                                               ))}
@@ -3623,7 +3790,19 @@ export default function PayrollModule({ initialTab }) {
                                                     RD$ {Number(p.cuota_descontada || p.monto || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                                                   </td>
                                                   <td style={{ padding: '0.25rem 0.3rem', textAlign: 'right', color: '#d97706', fontWeight: 700 }}>
-                                                    RD$ {Number(p.saldo_pendiente || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                      <span>RD$ {Number(p.saldo_pendiente || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                                                      {currentPeriod?.status !== 'Aprobada' && currentPeriod?.status !== 'Pagada' && (
+                                                        <button
+                                                          type="button"
+                                                          title="Eliminar este descuento"
+                                                          onClick={() => handleRemoveDiscountBreakdownItem('prestamos', idx)}
+                                                          style={{ background: '#fef2f2', border: '1px solid #fca5a5', color: '#dc2626', width: '18px', height: '18px', borderRadius: '4px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}
+                                                        >
+                                                          <X size={11} strokeWidth={2.5} />
+                                                        </button>
+                                                      )}
+                                                    </span>
                                                   </td>
                                                 </tr>
                                               ))}
@@ -3640,6 +3819,49 @@ export default function PayrollModule({ initialTab }) {
                                           </table>
                                         ) : (
                                           <div style={{ color: '#94a3b8', fontStyle: 'italic' }}>Sin cuotas ni préstamos pendientes en este período.</div>
+                                        )}
+                                      </div>
+                                    )}
+                                    {field.key === 'otros_descuentos' && (
+                                      <div>
+                                        <div style={{ fontWeight: 800, color: '#991b1b', marginBottom: '0.35rem' }}>
+                                          Desglose de otros descuentos:
+                                        </div>
+                                        {breakdownItems.length > 0 ? (
+                                          <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                                            <thead>
+                                              <tr style={{ color: '#64748b', borderBottom: '1px solid #f1f5f9', fontSize: '0.7rem' }}>
+                                                <th style={{ padding: '0.2rem 0.3rem' }}>Fecha</th>
+                                                <th style={{ padding: '0.2rem 0.3rem' }}>Concepto</th>
+                                                <th style={{ padding: '0.2rem 0.3rem', textAlign: 'right' }}>Monto</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody>
+                                              {breakdownItems.map((o, idx) => (
+                                                <tr key={idx} style={{ borderBottom: '1px solid #f8fafc' }}>
+                                                  <td style={{ padding: '0.25rem 0.3rem', color: '#1e293b' }}>{o.fecha || '—'}</td>
+                                                  <td style={{ padding: '0.25rem 0.3rem', color: '#64748b' }}>{o.descripcion || o.tipo || 'Descuento'}</td>
+                                                  <td style={{ padding: '0.25rem 0.3rem', textAlign: 'right', fontWeight: 700, color: '#dc2626' }}>
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+                                                      <span>RD$ {Number(o.monto || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+                                                      {currentPeriod?.status !== 'Aprobada' && currentPeriod?.status !== 'Pagada' && (
+                                                        <button
+                                                          type="button"
+                                                          title="Eliminar este descuento"
+                                                          onClick={() => handleRemoveDiscountBreakdownItem('otros_descuentos', idx)}
+                                                          style={{ background: '#fef2f2', border: '1px solid #fca5a5', color: '#dc2626', width: '18px', height: '18px', borderRadius: '4px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}
+                                                        >
+                                                          <X size={11} strokeWidth={2.5} />
+                                                        </button>
+                                                      )}
+                                                    </span>
+                                                  </td>
+                                                </tr>
+                                              ))}
+                                            </tbody>
+                                          </table>
+                                        ) : (
+                                          <div style={{ color: '#94a3b8', fontStyle: 'italic' }}>Sin otros descuentos registrados en este período.</div>
                                         )}
                                       </div>
                                     )}
