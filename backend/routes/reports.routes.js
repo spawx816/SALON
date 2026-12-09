@@ -86,12 +86,27 @@ function createReportsRouter(pool) {
         ? String(endDate)
         : new Date().toISOString().split('T')[0];
 
+      const startTz = `${start} 00:00:00-04:00`;
+      const endTz = `${end} 23:59:59.999-04:00`;
       const salonFilterV = effectiveBranchIds
         ? ` AND v.salon_id::text IN (${effectiveBranchIds.map(() => '?').join(', ')})`
         : '';
       const vParams = effectiveBranchIds
-        ? [tenantId, start, end + ' 23:59:59', ...effectiveBranchIds]
-        : [tenantId, start, end + ' 23:59:59'];
+        ? [tenantId, startTz, endTz, ...effectiveBranchIds]
+        : [tenantId, startTz, endTz];
+
+      // Sucursales activas del tenant dentro del alcance autorizado (para que el consolidado muestre todas las sucursales, incluso con 0 ventas)
+      const branchScopeFilter = effectiveBranchIds
+        ? ` AND b.id::text IN (${effectiveBranchIds.map(() => '?').join(', ')})`
+        : '';
+      const branchScopeParams = effectiveBranchIds ? [tenantId, ...effectiveBranchIds] : [tenantId];
+      const [tenantBranches] = await pool.query(
+        `SELECT b.id::text AS id, b.name
+         FROM branches b
+         WHERE b.tenant_id = ? AND COALESCE(b.is_active, TRUE) = TRUE ${branchScopeFilter}
+         ORDER BY b.is_main DESC, b.name ASC`,
+        branchScopeParams
+      ).catch(() => [[]]);
 
       // Fetch all visits in period for this tenant & branch scope (single canonical dataset)
       const [allVisits] = await pool.query(`
@@ -924,6 +939,18 @@ function createReportsRouter(pool) {
       // Default / 11. Resumen de ventas y cobros (sales_summary)
       const byDayBranchMap = new Map();
       const byBranchSummaryMap = new Map();
+      for (const br of (tenantBranches || [])) {
+        const brName = String(br.name || 'Principal').trim();
+        if (!byBranchSummaryMap.has(brName)) {
+          byBranchSummaryMap.set(brName, {
+            sucursal: brName,
+            facturas: 0,
+            facturacion: 0,
+            cobrado: 0,
+            anuladas: 0,
+          });
+        }
+      }
       const chartMap = new Map();
 
       for (const v of invoicedVisits) {

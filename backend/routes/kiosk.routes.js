@@ -77,7 +77,7 @@ async function verifyFacesWithCompreFaceStrict(webCamBuffer, refPhotoBuffer, thr
         ...form.getHeaders(),
         'x-api-key': apiKey,
       },
-      timeout: 8000,
+      timeout: 15000,
     });
 
     const data = response.data;
@@ -94,6 +94,21 @@ async function verifyFacesWithCompreFaceStrict(webCamBuffer, refPhotoBuffer, thr
     return { isIdentical: false, confidence: 0 };
   } catch (e) {
     if (e.statusCode) throw e;
+    const httpStatus = e?.response?.status;
+    const remoteMsg = e?.response?.data?.message || e?.message || '';
+    // CompreFace devuelve HTTP 400 (ej. code 28 "No face is found in the given image") cuando la foto no contiene un rostro claro;
+    // el servicio SÍ está disponible, por lo que NO debe reportarse como HTTP 503.
+    if (httpStatus === 400) {
+      const err = new Error('No se detectó un rostro claro en la foto. Acércate a la cámara con buena iluminación e intenta nuevamente.');
+      err.statusCode = 422;
+      err.code = 'FACE_NOT_DETECTED';
+      throw err;
+    }
+    console.error('[KIOSK COMPREFACE ERROR]:', {
+      status: httpStatus || null,
+      code: e?.code || null,
+      message: remoteMsg,
+    });
     const err = new Error('Servicio de reconocimiento facial no disponible o agotó el tiempo de espera.');
     err.statusCode = 503;
     err.code = 'BIOMETRIC_PROVIDER_UNAVAILABLE';
