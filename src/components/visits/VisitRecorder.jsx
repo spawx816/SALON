@@ -1480,9 +1480,10 @@ const VisitRecorder = () => {
 
       // Trigger Physical Ticket Print Layout (solo tras persistencia confirmada en backend)
       const persistedTicketNumber = res.ticket_number || res.ticketNumber;
+      const activeBranchName = salonsList.find((s) => String(s.id) === String(salonId))?.name || 'Sucursal Principal';
       setPrintableTicketData({
         ticketNumber: persistedTicketNumber,
-        salonName: res.salonName || 'Sucursal San Vicente de Paúl',
+        salonName: res.salonName || res.salon_name || activeBranchName,
         clientName: finalName,
         receptionistName: currentUser?.nombre || currentUser?.name || 'Staff Recepción',
         isPlanBeauty: isPlanActive,
@@ -2196,10 +2197,11 @@ const VisitRecorder = () => {
         salon_id: salonId
       });
 
+      const activeBranchName = salonsList.find((s) => String(s.id) === String(salonId))?.name || 'Sucursal Principal';
       const newTicketObj = {
         id: res.id,
         ticket_number: res.ticketNumber || `#${Math.floor(100000 + Math.random() * 900000)}`,
-        salon_name: res.salonName || 'Sucursal San Vicente de Paúl',
+        salon_name: res.salonName || res.salon_name || activeBranchName,
         client_id: clientObj.id,
         client_name: clientObj.nombre || clientObj.name,
         visited_at: new Date().toISOString(),
@@ -2236,7 +2238,7 @@ const VisitRecorder = () => {
 
       setPrintableTicketData({
         ticketNumber: res.ticketNumber || `#${Math.floor(100000 + Math.random() * 900000)}`,
-        salonName: res.salonName || 'Sucursal San Vicente de Paúl',
+        salonName: res.salonName || res.salon_name || activeBranchName,
         clientName: clientObj.nombre || clientObj.name,
         receptionistName: currentUser?.nombre || currentUser?.name || 'Staff Recepción',
         isPlanBeauty: isPlanActive,
@@ -3023,9 +3025,10 @@ const VisitRecorder = () => {
       return;
     }
     const cName = clientFound?.nombre || clientFound?.name || selectedTicket?.client_name || 'Cliente General';
+    const activeBranchName = salonsList.find((s) => String(s.id) === String(salonId))?.name || 'Sucursal Principal';
     setPrintableTicketData({
       ticketNumber: selectedTicket?.ticket_number || `COT-${Date.now().toString().slice(-4)}`,
-      salonName: 'Sucursal San Vicente de Paúl',
+      salonName: selectedTicket?.salon_name || selectedTicket?.salon_nombre || activeBranchName,
       clientName: cName,
       isProforma: true,
       totalAmount: finalTotalAmount,
@@ -5314,7 +5317,7 @@ const VisitRecorder = () => {
               if (selectedTicket || clientFound || clientVisitsHistory.length > 0) {
                 setPrintableTicketData({
                   ticketNumber: selectedTicket?.ticket_number || clientVisitsHistory[0]?.ticket_number || 'SD-0290',
-                  salonName: 'Sucursal San Vicente de Paúl',
+                  salonName: selectedTicket?.salon_name || selectedTicket?.salon_nombre || salonsList.find((s) => String(s.id) === String(salonId))?.name || 'Sucursal Principal',
                   clientName: clientFound?.nombre || selectedTicket?.client_name || 'Cliente General',
                   createdAt: new Date().toLocaleDateString('es-DO') + ' ' + new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' })
                 });
@@ -6285,7 +6288,7 @@ const VisitRecorder = () => {
                               <span>•</span>
                               <span>⌚ {formattedTime}</span>
                               <span>•</span>
-                              <span>🏬 {visit.salon_nombre || 'Sucursal San Vicente'}</span>
+                              <span>🏬 {visit.salon_name || visit.salon_nombre || salonsList.find((s) => String(s.id) === String(visit.salon_id))?.name || 'Principal'}</span>
                             </span>
                           </div>
 

@@ -1452,11 +1452,47 @@ export default function PayrollModule({ initialTab }) {
   // Imprimir Volante de Pago individual
   const handlePrintSlip = (item) => {
     const printWin = window.open('', '_blank');
+    const escapeSlipHtml = (str) =>
+      String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    let detObj = item?.detalles_json || {};
+    if (typeof detObj === 'string') {
+      try { detObj = JSON.parse(detObj); } catch { detObj = {}; }
+    }
+    const desglose = detObj?.desglose_descuentos || {};
+    const customIngresosSlip = (Array.isArray(detObj?.conceptos_ingresos) ? detObj.conceptos_ingresos : []).filter((c) => c && c.custom);
+    const customDescuentosSlip = (Array.isArray(detObj?.conceptos_descuentos) ? detObj.conceptos_descuentos : []).filter((d) => d && d.custom);
+
+    const renderBreakdownSubRows = (categoryKey) => {
+      const list = Array.isArray(desglose?.[categoryKey]?.items) ? desglose[categoryKey].items : [];
+      if (list.length === 0) return '';
+      return list
+        .map((row) => {
+          const label = row.servicio_producto || row.concepto || row.descripcion || row.tipo || 'Detalle';
+          const datePart = row.fecha ? `${escapeSlipHtml(row.fecha)} · ` : '';
+          const amt = Number(row.cuota_descontada ?? row.monto ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2 });
+          return `<tr style="background:#fffafa;"><td style="padding:4px 8px 4px 20px; font-size:11px; color:#64748b; border-bottom:1px dashed #f1f5f9;">↳ ${datePart}${escapeSlipHtml(label)}</td><td style="padding:4px 8px; text-align:right; font-size:11px; color:#b91c1c; border-bottom:1px dashed #f1f5f9;">-${amt}</td></tr>`;
+        })
+        .join('');
+    };
+
+    const customIngresosRowsHtml = customIngresosSlip
+      .map((c) => `<tr style="background:#f8fff9;"><td style="padding:4px 8px 4px 20px; font-size:11px; color:#166534; border-bottom:1px dashed #f1f5f9;">↳ ${escapeSlipHtml(c.label)}</td><td style="padding:4px 8px; text-align:right; font-size:11px; color:#15803d; border-bottom:1px dashed #f1f5f9;">+${Number(c.monto || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>`)
+      .join('');
+
+    const customDescuentosRowsHtml = customDescuentosSlip
+      .map((d) => `<tr style="background:#fffafa;"><td style="padding:4px 8px 4px 20px; font-size:11px; color:#64748b; border-bottom:1px dashed #f1f5f9;">↳ ${escapeSlipHtml(d.label)}</td><td style="padding:4px 8px; text-align:right; font-size:11px; color:#b91c1c; border-bottom:1px dashed #f1f5f9;">-${Number(d.monto || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>`)
+      .join('');
+
     const content = `
       <!DOCTYPE html>
       <html>
       <head>
-        <title>Volante de Pago - ${item.employee_name}</title>
+        <title>Volante de Pago - ${escapeSlipHtml(item.employee_name)}</title>
         <style>
           body { font-family: 'Helvetica Neue', Arial, sans-serif; padding: 30px; color: #1e293b; max-width: 800px; margin: 0 auto; }
           .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 15px; margin-bottom: 20px; }
@@ -1478,15 +1514,15 @@ export default function PayrollModule({ initialTab }) {
       <body>
         <div class="header">
           <h1 class="title">VOLANTE OFICIAL DE PAGO DE NÓMINA</h1>
-          <p class="subtitle">COMPROBANTE DE PAGO · ${currentPeriod?.period_name || 'Octubre 2026'}</p>
+          <p class="subtitle">COMPROBANTE DE PAGO · ${escapeSlipHtml(currentPeriod?.period_name || '')}</p>
           ${currentPeriod?.status === 'Aprobada' ? '<div class="stamp-approved">✓ NÓMINA APROBADA E INMUTABLE</div>' : '<div style="color:#d97706; font-size:11px; font-weight:bold;">● DOCUMENTO EN BORRADOR</div>'}
         </div>
 
         <div class="meta-grid">
-          <div><strong>Colaborador:</strong> ${item.employee_name}</div>
-          <div><strong>ID / Cédula:</strong> ${item.employee_id}</div>
-          <div><strong>Posición:</strong> ${item.posicion}</div>
-          <div><strong>Sucursal:</strong> ${item.sucursal}</div>
+          <div><strong>Colaborador:</strong> ${escapeSlipHtml(item.employee_name)}</div>
+          <div><strong>ID / Cédula:</strong> ${escapeSlipHtml(item.employee_id)}</div>
+          <div><strong>Posición:</strong> ${escapeSlipHtml(item.posicion)}</div>
+          <div><strong>Localidad:</strong> ${escapeSlipHtml(item.sucursal || 'Principal')}</div>
           <div><strong>Período:</strong> ${formatDateDisplay(currentPeriod?.start_date)} al ${formatDateDisplay(currentPeriod?.end_date)}</div>
           <div><strong>Fecha Emisión:</strong> ${new Date().toLocaleDateString('es-DO')}</div>
         </div>
@@ -1496,13 +1532,14 @@ export default function PayrollModule({ initialTab }) {
             <table>
               <thead><tr><th>INGRESOS</th><th style="text-align: right;">MONTO (RD$)</th></tr></thead>
               <tbody>
-                <tr><td>Salario Fijo (Quincenal)</td><td style="text-align: right;">${parseFloat(item.salario_fijo).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Comisiones por Servicios</td><td style="text-align: right;">${parseFloat(item.comisiones).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Horas Extras</td><td style="text-align: right;">${parseFloat(item.horas_extras).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                <tr><td>Salario Fijo (Quincenal)</td><td style="text-align: right;">${parseFloat(item.salario_fijo || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                <tr><td>Comisiones por Servicios</td><td style="text-align: right;">${parseFloat(item.comisiones || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                <tr><td>Horas Extras</td><td style="text-align: right;">${parseFloat(item.horas_extras || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
                 <tr><td>Día de Descanso Laborado</td><td style="text-align: right;">${parseFloat(item.descanso || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Feriados Trabajados</td><td style="text-align: right;">${parseFloat(item.feriados).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Otros Ingresos / Bonos</td><td style="text-align: right;">${parseFloat(item.otros_ingresos).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr style="font-weight: bold; background: #f0fdf4;"><td>TOTAL INGRESOS</td><td style="text-align: right; color: #16a34a;">RD$ ${parseFloat(item.total_ingresos).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                <tr><td>Feriados Trabajados</td><td style="text-align: right;">${parseFloat(item.feriados || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                <tr><td>Otros Ingresos / Bonos</td><td style="text-align: right;">${parseFloat(item.otros_ingresos || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                ${customIngresosRowsHtml}
+                <tr style="font-weight: bold; background: #f0fdf4;"><td>TOTAL INGRESOS</td><td style="text-align: right; color: #16a34a;">RD$ ${parseFloat(item.total_ingresos || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
               </tbody>
             </table>
           </div>
@@ -1511,13 +1548,19 @@ export default function PayrollModule({ initialTab }) {
             <table>
               <thead><tr><th>DESCUENTOS</th><th style="text-align: right;">MONTO (RD$)</th></tr></thead>
               <tbody>
-                <tr><td>TSS (AFP 2.87% + SFS 3.04%)</td><td style="text-align: right;">${parseFloat(item.tss).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Servicios / Consumos Empresa</td><td style="text-align: right;">${parseFloat(item.servicios).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Préstamos y Anticipos</td><td style="text-align: right;">${parseFloat(item.prestamos).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Ausencias</td><td style="text-align: right;">${parseFloat(item.ausencias).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Tardanzas</td><td style="text-align: right;">${parseFloat(item.tardanzas).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr><td>Otros Descuentos</td><td style="text-align: right;">${parseFloat(item.otros_descuentos).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
-                <tr style="font-weight: bold; background: #fef2f2;"><td>TOTAL DESCUENTOS</td><td style="text-align: right; color: #dc2626;">RD$ ${parseFloat(item.total_descuentos).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                <tr><td>TSS (AFP 2.87% + SFS 3.04%)</td><td style="text-align: right;">${parseFloat(item.tss || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                <tr><td>Servicios / Consumos Empresa</td><td style="text-align: right;">${parseFloat(item.servicios || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                ${renderBreakdownSubRows('servicios')}
+                <tr><td>Préstamos y Anticipos</td><td style="text-align: right;">${parseFloat(item.prestamos || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                ${renderBreakdownSubRows('prestamos')}
+                <tr><td>Ausencias</td><td style="text-align: right;">${parseFloat(item.ausencias || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                ${renderBreakdownSubRows('ausencias')}
+                <tr><td>Tardanzas</td><td style="text-align: right;">${parseFloat(item.tardanzas || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                ${renderBreakdownSubRows('tardanzas')}
+                <tr><td>Otros Descuentos</td><td style="text-align: right;">${parseFloat(item.otros_descuentos || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
+                ${renderBreakdownSubRows('otros_descuentos')}
+                ${customDescuentosRowsHtml}
+                <tr style="font-weight: bold; background: #fef2f2;"><td>TOTAL DESCUENTOS</td><td style="text-align: right; color: #dc2626;">RD$ ${parseFloat(item.total_descuentos || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td></tr>
               </tbody>
             </table>
           </div>

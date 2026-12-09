@@ -1281,7 +1281,9 @@ const AttendanceKiosk = () => {
                       onClick={async () => {
                         setSelectedEmployee(emp);
                         setCommissionMode(false);
-                        const empPunches = todayPunches.filter(p => String(p.employee_id) === String(emp.id));
+                        const empPunches = todayPunches
+                          .filter(p => String(p.employee_id) === String(emp.id) && (p.type === 'Check-In' || p.type === 'Check-Out'))
+                          .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
                         const lastPunch = empPunches[empPunches.length - 1];
                         
                         let nextType = 'Check-In';
@@ -1527,37 +1529,44 @@ const AttendanceKiosk = () => {
               <span style={{ fontSize: '1rem', fontWeight: 900, color: '#fff', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{selectedEmployee.nombre}</span>
             </div>
 
-            {/* Selector interactivo de Entrada / Salida ante ambigüedades */}
-            <div style={{
-              display: 'flex', gap: '0.35rem',
-              background: 'rgba(0,0,0,0.5)', padding: '4px',
-              borderRadius: '50px', border: '1px solid rgba(255,255,255,0.12)',
-              flexShrink: 0
-            }}>
+            {/* Indicador de secuencia protegida Entrada -> Salida (impide ponches invertidos) */}
+            <div
+              title="La secuencia de ponche es automática (Entrada → Salida) para evitar registros invertidos"
+              style={{
+                display: 'flex', gap: '0.35rem',
+                background: 'rgba(0,0,0,0.5)', padding: '4px',
+                borderRadius: '50px', border: '1px solid rgba(255,255,255,0.12)',
+                flexShrink: 0
+              }}
+            >
               <button
                 type="button"
-                onClick={() => setPunchType('Check-In')}
+                disabled={punchType !== 'Check-In'}
                 style={{
                   background: punchType === 'Check-In' ? '#10b981' : 'transparent',
-                  color: punchType === 'Check-In' ? '#ffffff' : '#94a3b8',
+                  color: punchType === 'Check-In' ? '#ffffff' : '#52525b',
                   border: 'none', borderRadius: '50px',
                   padding: '0.4rem 0.85rem',
                   fontSize: '0.75rem', fontWeight: 900,
-                  cursor: 'pointer', transition: 'all 0.15s ease'
+                  cursor: punchType === 'Check-In' ? 'default' : 'not-allowed',
+                  opacity: punchType === 'Check-In' ? 1 : 0.45,
+                  transition: 'all 0.15s ease'
                 }}
               >
                 ✅ Entrada
               </button>
               <button
                 type="button"
-                onClick={() => setPunchType('Check-Out')}
+                disabled={punchType !== 'Check-Out'}
                 style={{
                   background: punchType === 'Check-Out' ? '#f59e0b' : 'transparent',
-                  color: punchType === 'Check-Out' ? '#ffffff' : '#94a3b8',
+                  color: punchType === 'Check-Out' ? '#ffffff' : '#52525b',
                   border: 'none', borderRadius: '50px',
                   padding: '0.4rem 0.85rem',
                   fontSize: '0.75rem', fontWeight: 900,
-                  cursor: 'pointer', transition: 'all 0.15s ease'
+                  cursor: punchType === 'Check-Out' ? 'default' : 'not-allowed',
+                  opacity: punchType === 'Check-Out' ? 1 : 0.45,
+                  transition: 'all 0.15s ease'
                 }}
               >
                 🚪 Salida

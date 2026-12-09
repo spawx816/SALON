@@ -79,12 +79,19 @@ function createReportsRouter(pool) {
         effectiveBranchIds = [String(salonId)];
       }
 
+      const toRDDateKey = (val) => {
+        if (!val) return '';
+        const d = val instanceof Date ? val : new Date(val);
+        if (Number.isNaN(d.getTime())) return String(val).slice(0, 10);
+        return d.toLocaleDateString('en-CA', { timeZone: 'America/Santo_Domingo' });
+      };
+
       const start = startDate && /^\d{4}-\d{2}-\d{2}$/.test(String(startDate))
         ? String(startDate)
-        : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+        : toRDDateKey(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000));
       const end = endDate && /^\d{4}-\d{2}-\d{2}$/.test(String(endDate))
         ? String(endDate)
-        : new Date().toISOString().split('T')[0];
+        : toRDDateKey(new Date());
 
       const startTz = `${start} 00:00:00-04:00`;
       const endTz = `${end} 23:59:59.999-04:00`;
@@ -200,6 +207,68 @@ function createReportsRouter(pool) {
       const totalFacturas = invoicedVisits.length;
       const ticketPromedio = totalFacturas > 0 ? round2(totalFacturacion / totalFacturas) : 0;
 
+      // Consolidado canónico por Localidad / Sucursal (incluye todas las localidades activas de la licencia)
+      const buildLocalitySummaryTable = () => {
+        const map = new Map();
+        for (const br of (tenantBranches || [])) {
+          const brName = String(br.name || 'Principal').trim();
+          if (!map.has(brName)) {
+            map.set(brName, {
+              sucursal: brName,
+              facturas: 0,
+              facturacion: 0,
+              cobrado: 0,
+              anuladas: 0,
+            });
+          }
+        }
+        for (const v of invoicedVisits) {
+          const cur = map.get(v.sucursal_nombre) || {
+            sucursal: v.sucursal_nombre,
+            facturas: 0,
+            facturacion: 0,
+            cobrado: 0,
+            anuladas: 0,
+          };
+          cur.facturas += 1;
+          cur.facturacion = round2(cur.facturacion + v._total);
+          cur.cobrado = round2(cur.cobrado + v._collected);
+          map.set(v.sucursal_nombre, cur);
+        }
+        for (const v of voidedInvoices) {
+          const cur = map.get(v.sucursal_nombre) || {
+            sucursal: v.sucursal_nombre,
+            facturas: 0,
+            facturacion: 0,
+            cobrado: 0,
+            anuladas: 0,
+          };
+          cur.anuladas += 1;
+          map.set(v.sucursal_nombre, cur);
+        }
+        const rows = Array.from(map.values())
+          .sort((a, b) => b.facturacion - a.facturacion || a.sucursal.localeCompare(b.sucursal))
+          .map((b) => ({
+            ...b,
+            participacion: totalFacturacion > 0 ? `${round2((b.facturacion / totalFacturacion) * 100)}%` : '0%',
+            ticket_promedio: b.facturas > 0 ? round2(b.facturacion / b.facturas) : 0,
+          }));
+        return {
+          title: 'Consolidado de ventas y cobros por localidad',
+          badgeText: `${rows.length} ${rows.length === 1 ? 'localidad' : 'localidades'}`,
+          columns: [
+            { key: 'sucursal', label: 'Localidad' },
+            { key: 'facturas', label: 'Facturas', align: 'center' },
+            { key: 'facturacion', label: 'Facturación', isCurrency: true },
+            { key: 'cobrado', label: 'Total cobrado', isCurrency: true },
+            { key: 'participacion', label: 'Participación', align: 'center' },
+            { key: 'ticket_promedio', label: 'Ticket promedio', isCurrency: true },
+            { key: 'anuladas', label: 'Anuladas', align: 'center' }
+          ],
+          rows,
+        };
+      };
+
       // 0. Flujo de caja operativo (cash_flow)
       if (reportId === 'cash_flow') {
         const expPlaceholders = effectiveBranchIds ? effectiveBranchIds.map(() => '?').join(', ') : '';
@@ -242,7 +311,7 @@ function createReportsRouter(pool) {
               { key: 'cobrado', label: 'Cobrado', isCurrency: true }
             ],
             rows: invoicedVisits.map((v) => ({
-              fecha: v.visited_at ? new Date(v.visited_at).toISOString().slice(0, 10) : '',
+              fecha: toRDDateKey(v.visited_at),
               sucursal: v.sucursal_nombre,
               facturacion: v._total,
               cobrado: v._collected,
@@ -306,6 +375,7 @@ function createReportsRouter(pool) {
               isCurrency: true,
             })),
           },
+          summaryTable: buildLocalitySummaryTable(),
           table: {
             title: 'Detalle por producto o servicio',
             badgeText: `${rows.length} ítems`,
@@ -406,7 +476,7 @@ function createReportsRouter(pool) {
               totalsByBucket[key].count += 1;
               totalsByBucket[key].cents += cents;
               detailRows.push({
-                fecha: v.visited_at ? new Date(v.visited_at).toISOString().slice(0, 10) : '',
+                fecha: toRDDateKey(v.visited_at),
                 ticket: v.ticket_number || v.id,
                 ncf: v.ncf || '—',
                 cliente: v.cliente_resuelto,
@@ -445,6 +515,7 @@ function createReportsRouter(pool) {
             type: 'donut',
             data: chartData,
           },
+          summaryTable: buildLocalitySummaryTable(),
           table: {
             title: 'Detalle de cobros por método (pagos mixtos distribuidos)',
             badgeText: `${detailRows.length} registros`,
@@ -465,7 +536,7 @@ function createReportsRouter(pool) {
       // 4. Cuentas por cobrar (accounts_receivable)
       if (reportId === 'accounts_receivable') {
         const rows = receivableVisits.map((v) => ({
-          fecha: v.visited_at ? new Date(v.visited_at).toISOString().slice(0, 10) : '',
+          fecha: toRDDateKey(v.visited_at),
           documento: v.ncf || v.ticket_number || v.id,
           cliente: v.cliente_resuelto,
           sucursal: v.sucursal_nombre,
@@ -518,7 +589,7 @@ function createReportsRouter(pool) {
       // 5. Tickets cancelados (cancelled_tickets)
       if (reportId === 'cancelled_tickets') {
         const rows = cancelledTickets.map((v) => ({
-          fecha: v.visited_at ? new Date(v.visited_at).toISOString().slice(0, 10) : '',
+          fecha: toRDDateKey(v.visited_at),
           ticket: v.ticket_number || v.id,
           cliente: v.cliente_resuelto,
           sucursal: v.sucursal_nombre,
@@ -579,7 +650,7 @@ function createReportsRouter(pool) {
       // 6. Facturas anuladas (voided_invoices)
       if (reportId === 'voided_invoices') {
         const rows = voidedInvoices.map((v) => ({
-          fecha: (v.voided_at || v.visited_at) ? new Date(v.voided_at || v.visited_at).toISOString().slice(0, 10) : '',
+          fecha: toRDDateKey(v.voided_at || v.visited_at),
           ticket: v.ticket_number || v.id,
           ncf: v.ncf || 'Sin NCF',
           cliente: v.cliente_resuelto,
@@ -630,7 +701,7 @@ function createReportsRouter(pool) {
           if (disc <= 0) continue;
           const base = round2(Number(v.subtotal || 0) > 0 ? Number(v.subtotal) : (v._total + disc));
           rows.push({
-            fecha: v.visited_at ? new Date(v.visited_at).toISOString().slice(0, 10) : '',
+            fecha: toRDDateKey(v.visited_at),
             ticket: v.ticket_number || v.id,
             cliente: v.cliente_resuelto,
             sucursal: v.sucursal_nombre,
@@ -694,7 +765,7 @@ function createReportsRouter(pool) {
           const cashCents = v._parsedPay.efectivo_cents;
           if (cashCents > 0) {
             rows.push({
-              fecha: v.visited_at ? new Date(v.visited_at).toISOString().slice(0, 10) : '',
+              fecha: toRDDateKey(v.visited_at),
               referencia: v.ticket_number || v.id,
               cliente: v.cliente_resuelto,
               concepto: v.ncf ? `Venta POS (${v.ncf})` : 'Venta POS',
@@ -739,6 +810,19 @@ function createReportsRouter(pool) {
       if (reportId === 'sales_itbis') {
         const rows = [];
         const byBranch = new Map();
+        for (const br of (tenantBranches || [])) {
+          const brName = String(br.name || 'Principal').trim();
+          if (!byBranch.has(brName)) {
+            byBranch.set(brName, {
+              sucursal: brName,
+              facturas: 0,
+              ventas_gravadas: 0,
+              ventas_exentas: 0,
+              itbis_facturado: 0,
+              total_facturado: 0,
+            });
+          }
+        }
 
         for (const v of invoicedVisits) {
           const items = parseVisitItems(v);
@@ -774,7 +858,7 @@ function createReportsRouter(pool) {
           }
 
           rows.push({
-            fecha: v.visited_at ? new Date(v.visited_at).toISOString().slice(0, 10) : '',
+            fecha: toRDDateKey(v.visited_at),
             ticket: v.ticket_number || v.id,
             ncf: v.ncf || 'Sin NCF',
             cliente: v.cliente_resuelto,
@@ -938,23 +1022,10 @@ function createReportsRouter(pool) {
 
       // Default / 11. Resumen de ventas y cobros (sales_summary)
       const byDayBranchMap = new Map();
-      const byBranchSummaryMap = new Map();
-      for (const br of (tenantBranches || [])) {
-        const brName = String(br.name || 'Principal').trim();
-        if (!byBranchSummaryMap.has(brName)) {
-          byBranchSummaryMap.set(brName, {
-            sucursal: brName,
-            facturas: 0,
-            facturacion: 0,
-            cobrado: 0,
-            anuladas: 0,
-          });
-        }
-      }
       const chartMap = new Map();
 
       for (const v of invoicedVisits) {
-        const fechaKey = v.visited_at ? new Date(v.visited_at).toISOString().slice(0, 10) : '';
+        const fechaKey = toRDDateKey(v.visited_at);
         const dbKey = `${fechaKey}__${v.sucursal_nombre}`;
         const curDay = byDayBranchMap.get(dbKey) || {
           fecha: fechaKey,
@@ -969,42 +1040,13 @@ function createReportsRouter(pool) {
         byDayBranchMap.set(dbKey, curDay);
 
         chartMap.set(fechaKey, round2((chartMap.get(fechaKey) || 0) + v._total));
-
-        const curBranch = byBranchSummaryMap.get(v.sucursal_nombre) || {
-          sucursal: v.sucursal_nombre,
-          facturas: 0,
-          facturacion: 0,
-          cobrado: 0,
-          anuladas: 0,
-        };
-        curBranch.facturas += 1;
-        curBranch.facturacion = round2(curBranch.facturacion + v._total);
-        curBranch.cobrado = round2(curBranch.cobrado + v._collected);
-        byBranchSummaryMap.set(v.sucursal_nombre, curBranch);
-      }
-
-      for (const v of voidedInvoices) {
-        const curBranch = byBranchSummaryMap.get(v.sucursal_nombre) || {
-          sucursal: v.sucursal_nombre,
-          facturas: 0,
-          facturacion: 0,
-          cobrado: 0,
-          anuladas: 0,
-        };
-        curBranch.anuladas += 1;
-        byBranchSummaryMap.set(v.sucursal_nombre, curBranch);
       }
 
       const chartData = Array.from(chartMap.entries())
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([label, total]) => ({ label, total }));
 
-      const summaryRows = Array.from(byBranchSummaryMap.values()).map((b) => ({
-        ...b,
-        participacion: totalFacturacion > 0 ? `${round2((b.facturacion / totalFacturacion) * 100)}%` : '0%',
-        ticket_promedio: b.facturas > 0 ? round2(b.facturacion / b.facturas) : 0,
-      }));
-
+      const localitySummaryTable = buildLocalitySummaryTable();
       const detailRows = Array.from(byDayBranchMap.values()).sort((a, b) => b.fecha.localeCompare(a.fecha));
 
       return res.json({
@@ -1019,32 +1061,19 @@ function createReportsRouter(pool) {
           { label: 'Ticket promedio', value: fmtCurrency(ticketPromedio), subtext: 'Por factura', icon: 'tag', color: 'amber' }
         ],
         chart: { type: 'sales_evolution', data: chartData },
-        summaryTable: {
-          title: 'Consolidado por sucursal',
-          badgeText: `${summaryRows.length} sucursales`,
-          columns: [
-            { key: 'sucursal', label: 'Sucursal' },
-            { key: 'facturas', label: 'Facturas', align: 'center' },
-            { key: 'facturacion', label: 'Facturación', isCurrency: true },
-            { key: 'cobrado', label: 'Total cobrado', isCurrency: true },
-            { key: 'participacion', label: 'Participación', align: 'center' },
-            { key: 'ticket_promedio', label: 'Ticket promedio', isCurrency: true },
-            { key: 'anuladas', label: 'Anuladas', align: 'center' }
-          ],
-          rows: summaryRows,
-        },
+        summaryTable: localitySummaryTable,
         table: {
-          title: 'Detalle de ventas',
+          title: 'Detalle diario de ventas y cobros por localidad',
           badgeText: `${detailRows.length} registros`,
           columns: [
             { key: 'fecha', label: 'Fecha' },
-            { key: 'sucursal', label: 'Sucursal' },
+            { key: 'sucursal', label: 'Localidad' },
             { key: 'facturas', label: 'Facturas', align: 'center' },
             { key: 'facturacion', label: 'Facturación', isCurrency: true },
             { key: 'cobrado', label: 'Total cobrado', isCurrency: true }
           ],
           rows: detailRows,
-          footerNote: 'Facturación y cobros corresponden a conceptos distintos. Excluye facturas anuladas.'
+          footerNote: 'Facturación y cobros desglosados por localidad en horario RD (-04:00). Excluye facturas anuladas.'
         }
       });
     } catch (err) {

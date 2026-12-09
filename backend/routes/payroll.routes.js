@@ -921,7 +921,7 @@ function createPayrollRouter(pool) {
     const empId = String(emp.id);
     const empName = emp.nombre || 'Colaborador';
     const posicion = emp.posicion || 'General';
-    const sucursalEmp = emp.localidad || (emp.salon_id == 2 ? 'Villa Mella' : 'San Vicente');
+    const sucursalEmp = emp.localidad || emp.branch_name || emp.salon_ref_name || 'Principal';
 
     let salarioFijo = parseFloat(emp.salario_base || 0.00);
     if (salarioFijo > 0) {

@@ -496,7 +496,7 @@ function createKioskRouter(pool, { authenticate }) {
       const { device, branch } = req.kiosk;
       const { dateStr } = getDatePartsInTimezone(branch.timezone);
       const [rows] = await pool.query(
-        `SELECT employee_id, type, timestamp, status, lateness_minutes, extra_minutes
+        `SELECT employee_id, type, TO_CHAR(timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"-04:00"') AS timestamp, status, lateness_minutes, extra_minutes
          FROM attendance
          WHERE tenant_id = ? AND DATE(timestamp) = ? AND type != 'Ausencia'
          ORDER BY timestamp DESC`,
@@ -695,6 +695,32 @@ function createKioskRouter(pool, { authenticate }) {
         return res.status(403).json({ error: authCheck.reason || 'Empleado no autorizado en esta sucursal.' });
       }
       const emp = authCheck.employee;
+
+      // 2b. Blindaje estricto contra ponches invertidos o duplicados fuera de secuencia en la jornada actual
+      const { dateStr: guardTodayDateStr } = getDatePartsInTimezone(branch.timezone);
+      const [todaySeqRows] = await pool.query(
+        `SELECT id, type, TO_CHAR(timestamp, 'HH24:MI:SS') AS time_only
+         FROM attendance
+         WHERE tenant_id = ? AND employee_id = ? AND DATE(timestamp) = ? AND type IN ('Check-In', 'Check-Out')
+         ORDER BY timestamp DESC, id DESC
+         LIMIT 1`,
+        [device.tenant_id, String(employeeId), guardTodayDateStr]
+      );
+      const latestTodayPunch = todaySeqRows && todaySeqRows.length > 0 ? todaySeqRows[0] : null;
+      if (type === 'Check-Out' && (!latestTodayPunch || latestTodayPunch.type !== 'Check-In')) {
+        return res.status(409).json({
+          error: 'Secuencia inválida: no puedes registrar una Salida sin tener una Entrada abierta hoy.',
+          code: 'PUNCH_SEQUENCE_INVERTED',
+          expected_next_type: 'Check-In',
+        });
+      }
+      if (type === 'Check-In' && latestTodayPunch && latestTodayPunch.type === 'Check-In') {
+        return res.status(409).json({
+          error: `Secuencia inválida: ya tienes una Entrada activa hoy (${latestTodayPunch.time_only || ''}) sin Salida registrada. El siguiente ponche válido es Salida.`,
+          code: 'PUNCH_SEQUENCE_INVERTED',
+          expected_next_type: 'Check-Out',
+        });
+      }
 
       const webCamBuffer = base64ToBuffer(photo);
       if (!webCamBuffer) {

@@ -126,11 +126,12 @@ function createAttendanceRouter(pool) {
     try {
       const { employeeId } = req.params;
       const tenantId = req.verifiedTenantId;
+      const todayStr = getDRDateString();
       const [rows] = await pool.query(`
-        SELECT id, type, timestamp FROM attendance 
-        WHERE employee_id = ? AND tenant_id = ? AND DATE(timestamp) = DATE(NOW())
+        SELECT id, type, TO_CHAR(timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"-04:00"') AS timestamp FROM attendance 
+        WHERE employee_id = ? AND tenant_id = ? AND DATE(timestamp) = ?
         ORDER BY timestamp DESC
-      `, [String(employeeId), tenantId]);
+      `, [String(employeeId), tenantId, todayStr]);
       res.json(rows);
     } catch (err) {
       console.error('[ATTENDANCE ERROR]:', err.message);
@@ -609,6 +610,36 @@ function createAttendanceRouter(pool) {
         return res.status(400).json({ error: 'Faltan datos obligatorios (empleado, tipo o foto).' });
       }
 
+      if (!['Check-In', 'Check-Out'].includes(type)) {
+        return res.status(400).json({ error: 'Tipo de ponche inválido.' });
+      }
+
+      // Blindaje estricto contra ponches invertidos o fuera de secuencia en el día actual (zona horaria RD)
+      const guardTodayStr = getDRDateString();
+      const [todaySeqRows] = await pool.query(
+        `SELECT id, type, TO_CHAR(timestamp, 'HH24:MI:SS') AS time_only
+         FROM attendance
+         WHERE tenant_id = ? AND employee_id = ? AND DATE(timestamp) = ? AND type IN ('Check-In', 'Check-Out')
+         ORDER BY timestamp DESC, id DESC
+         LIMIT 1`,
+        [tenantId, String(employeeId), guardTodayStr]
+      );
+      const latestTodayPunch = todaySeqRows && todaySeqRows.length > 0 ? todaySeqRows[0] : null;
+      if (type === 'Check-Out' && (!latestTodayPunch || latestTodayPunch.type !== 'Check-In')) {
+        return res.status(409).json({
+          error: 'Secuencia inválida: no puedes registrar Salida sin tener una Entrada abierta hoy.',
+          code: 'PUNCH_SEQUENCE_INVERTED',
+          expected_next_type: 'Check-In',
+        });
+      }
+      if (type === 'Check-In' && latestTodayPunch && latestTodayPunch.type === 'Check-In') {
+        return res.status(409).json({
+          error: `Secuencia inválida: ya existe una Entrada abierta hoy (${latestTodayPunch.time_only || ''}) sin Salida. Debes registrar Salida primero.`,
+          code: 'PUNCH_SEQUENCE_INVERTED',
+          expected_next_type: 'Check-Out',
+        });
+      }
+
       let [employees] = await pool.query(
         'SELECT id, nombre, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, profile_photo, profile_photo_file_id FROM staff_records WHERE id::text = ? AND tenant_id = ?',
         [String(employeeId), tenantId]
@@ -779,7 +810,7 @@ function createAttendanceRouter(pool) {
       const { salonId } = req.query;
       const todayStr = getDRDateString();
       let query = `
-        SELECT a.id, a.employee_id, a.type, a.status, a.timestamp, a.lateness_minutes, a.extra_minutes
+        SELECT a.id, a.employee_id, a.type, a.status, TO_CHAR(a.timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"-04:00"') AS timestamp, a.lateness_minutes, a.extra_minutes
         FROM attendance a
         LEFT JOIN staff_records s ON a.employee_id = s.id::text AND s.tenant_id = a.tenant_id
         LEFT JOIN users u ON a.employee_id = u.id::text AND u.tenant_id = a.tenant_id
@@ -948,7 +979,7 @@ function createAttendanceRouter(pool) {
           a.id, a.employee_id, 
           COALESCE(s.nombre, u.nombre, u.name) AS "employeeName",
           COALESCE(s.salon_id, u.salon_id) AS salon_id,
-          a.type, a.status, a.timestamp,
+          a.type, a.status, TO_CHAR(a.timestamp, 'YYYY-MM-DD"T"HH24:MI:SS"-04:00"') AS timestamp,
           a.lateness_minutes, a.extra_minutes,
           a.photo, a.photo_file_id, a.geolocation, a.device_info,
           a.is_manual, a.modified_by, a.modified_at, a.modification_reason
@@ -1156,6 +1187,38 @@ function createAttendanceRouter(pool) {
 
       if (!employeeId || !date || !reason || !modifiedBy) {
         return res.status(400).json({ error: 'Faltan datos obligatorios (empleado, fecha, motivo o administrador).' });
+      }
+
+      // Blindaje contra ponches invertidos en ajustes manuales (Salida <= Entrada o Salida sin Entrada)
+      const parseHmToMinutes = (hm) => {
+        if (!hm) return null;
+        const parts = String(hm).trim().split(':').map(Number);
+        if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return null;
+        return parts[0] * 60 + parts[1];
+      };
+      const [existingDayPunches] = await pool.query(
+        `SELECT type, TO_CHAR(timestamp, 'HH24:MI') AS hm
+         FROM attendance
+         WHERE tenant_id = ? AND employee_id = ? AND DATE(timestamp) = ? AND type IN ('Check-In', 'Check-Out')
+         ORDER BY timestamp ASC`,
+        [tenantId, String(employeeId), date]
+      );
+      const prevInHm = (existingDayPunches || []).find((p) => p.type === 'Check-In')?.hm || null;
+      const prevOutHm = (existingDayPunches || []).find((p) => p.type === 'Check-Out')?.hm || null;
+      const effectiveInMin = parseHmToMinutes(checkInTime || prevInHm);
+      const effectiveOutMin = parseHmToMinutes(checkOutTime || prevOutHm);
+
+      if (checkOutTime && effectiveInMin === null) {
+        return res.status(400).json({
+          error: 'No se puede registrar una hora de Salida sin una hora de Entrada registrada para ese día.',
+          code: 'PUNCH_SEQUENCE_INVERTED',
+        });
+      }
+      if (effectiveInMin !== null && effectiveOutMin !== null && effectiveOutMin <= effectiveInMin) {
+        return res.status(400).json({
+          error: 'Ponches invertidos no permitidos: la hora de Salida debe ser posterior a la hora de Entrada.',
+          code: 'PUNCH_SEQUENCE_INVERTED',
+        });
       }
 
       await pool.query(

@@ -655,6 +655,34 @@ function createDgiiRouter(pool) {
     await pool.query('UPDATE tenants SET modules_config = ?::jsonb WHERE id = ?', [JSON.stringify(nextCfg), tenantId]);
   };
 
+  function normalizeIt1Periodo(raw) {
+    const clean = String(raw || '').trim();
+    if (/^\d{6}$/.test(clean)) {
+      return {
+        periodoKey: clean,
+        year: parseInt(clean.slice(0, 4), 10),
+        month: parseInt(clean.slice(4, 6), 10),
+      };
+    }
+    const match = clean.match(/^(\d{4})-(\d{1,2})$/);
+    if (match) {
+      const y = parseInt(match[1], 10);
+      const m = parseInt(match[2], 10);
+      return {
+        periodoKey: `${y}${String(m).padStart(2, '0')}`,
+        year: y,
+        month: m,
+      };
+    }
+    const nowRd = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Santo_Domingo' });
+    const [ny, nm] = nowRd.split('-').map((x) => parseInt(x, 10));
+    return {
+      periodoKey: `${ny}${String(nm).padStart(2, '0')}`,
+      year: ny,
+      month: nm,
+    };
+  }
+
   router.get('/it1', requirePermission('accounting.view'), async (req, res) => {
     try {
       const tenantId = req.tenantId;
@@ -662,33 +690,34 @@ function createDgiiRouter(pool) {
         return res.status(403).json({ error: 'Contexto de empresa requerido.' });
       }
       const scope = getBranchScope(req);
-      const periodo = String(req.query.periodo || new Date().toISOString().slice(0, 7)).trim();
+      const { periodoKey: periodo, year, month } = normalizeIt1Periodo(req.query.periodo);
+      const hyphenPeriodo = `${year}-${String(month).padStart(2, '0')}`;
       const salonId = req.query.salonId || req.query.salon_id || 'all';
       if (!scope.allBranches && scope.branchIds.length > 0 && salonId !== 'all' && salonId !== 'Todas' && !scope.branchIds.includes(String(salonId))) {
         return res.status(403).json({ error: 'Acceso denegado: sucursal fuera de tu alcance autorizado.', code: 'FORBIDDEN_BRANCH_SCOPE' });
       }
-      const [yearStr, monthStr] = periodo.split('-');
-      const year = parseInt(yearStr, 10) || new Date().getFullYear();
-      const month = parseInt(monthStr, 10) || (new Date().getMonth() + 1);
       const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
       const lastDay = new Date(year, month, 0).getDate();
       const endDate = `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
 
       const store = await getTenantIt1Store(tenantId);
-      const savedDecl = store.it1Declarations[periodo] || {};
+      const savedDecl = store.it1Declarations[periodo] || store.it1Declarations[hyphenPeriodo] || {};
       const settings = store.it1Settings || {};
 
-      // 1. Ventas facturadas y anuladas en visits durante el período
+      // 1. Ventas facturadas y anuladas en visits durante el período (en zona horaria RD -04:00)
       let visitQuery = `
-        SELECT id, ticket_number, client_name, total, subtotal, descuento, itbis, status, ncf, ncf_type, items_detail, metodo_pago, visited_at, salon_id
+        SELECT id, ticket_number, client_name, total, total_cents, subtotal, descuento, itbis, itbis_cents, status, ncf, ncf_type, items_detail, metodo_pago, visited_at, salon_id
         FROM visits
         WHERE tenant_id = ?
           AND visited_at >= ? AND visited_at <= ?
       `;
-      const visitParams = [tenantId, `${startDate} 00:00:00`, `${endDate} 23:59:59`];
+      const visitParams = [tenantId, `${startDate} 00:00:00-04:00`, `${endDate} 23:59:59.999-04:00`];
       if (salonId && salonId !== 'all' && salonId !== 'Todas') {
         visitQuery += ' AND salon_id::text = ?';
         visitParams.push(String(salonId));
+      } else if (!scope.allBranches && scope.branchIds.length > 0) {
+        visitQuery += ` AND salon_id::text IN (${scope.branchIds.map(() => '?').join(', ')})`;
+        visitParams.push(...scope.branchIds.map(String));
       }
       const [visitRows] = await pool.query(visitQuery, visitParams);
 
@@ -699,6 +728,8 @@ function createDgiiRouter(pool) {
       let cantidadFacturasValidas = 0;
       let cantidadFacturasAnuladas = 0;
       let montoFacturasAnuladas = 0;
+      const porNcf = { B01: { count: 0, monto: 0, itbis: 0 }, B02: { count: 0, monto: 0, itbis: 0 }, B04: { count: 0, monto: 0, itbis: 0 }, B14: { count: 0, monto: 0, itbis: 0 }, B15: { count: 0, monto: 0, itbis: 0 }, SIN_NCF: { count: 0, monto: 0, itbis: 0 } };
+      const porTipoVenta = { efectivo: 0, tarjeta: 0, transferencia: 0, credito: 0, mixto: 0, otros: 0 };
 
       for (const v of (visitRows || [])) {
         if (v.status === 'Anulado' || v.status === 'Anulada') {
@@ -709,9 +740,27 @@ function createDgiiRouter(pool) {
         if (v.status !== 'Facturado') continue;
 
         cantidadFacturasValidas += 1;
-        const vItbis = Number(v.itbis || 0);
-        const vTotal = Number(v.total || 0);
+        const vItbis = Number(v.itbis_cents) > 0
+          ? Number(v.itbis_cents) / 100
+          : Number(v.itbis || 0);
+        const vTotal = Number(v.total_cents) > 0
+          ? Number(v.total_cents) / 100
+          : Number(v.total || 0);
         const vSubtotalNeto = Math.max(0, vTotal - vItbis);
+
+        const ncfPrefix = v.ncf ? String(v.ncf).trim().toUpperCase().slice(0, 3) : 'SIN_NCF';
+        const ncfKey = porNcf[ncfPrefix] ? ncfPrefix : 'SIN_NCF';
+        porNcf[ncfKey].count += 1;
+        porNcf[ncfKey].monto = Number((porNcf[ncfKey].monto + vSubtotalNeto).toFixed(2));
+        porNcf[ncfKey].itbis = Number((porNcf[ncfKey].itbis + vItbis).toFixed(2));
+
+        const mLow = String(v.metodo_pago || 'efectivo').toLowerCase();
+        if (mLow.includes('mixto')) porTipoVenta.mixto = Number((porTipoVenta.mixto + vSubtotalNeto).toFixed(2));
+        else if (mLow.includes('tarjeta')) porTipoVenta.tarjeta = Number((porTipoVenta.tarjeta + vSubtotalNeto).toFixed(2));
+        else if (mLow.includes('transfer')) porTipoVenta.transferencia = Number((porTipoVenta.transferencia + vSubtotalNeto).toFixed(2));
+        else if (mLow.includes('crédito') || mLow.includes('credito') || mLow.includes('por cobrar')) porTipoVenta.credito = Number((porTipoVenta.credito + vSubtotalNeto).toFixed(2));
+        else if (mLow.includes('efectivo')) porTipoVenta.efectivo = Number((porTipoVenta.efectivo + vSubtotalNeto).toFixed(2));
+        else porTipoVenta.otros = Number((porTipoVenta.otros + vSubtotalNeto).toFixed(2));
 
         let lineTaxedBase = 0;
         let lineExemptBase = 0;
@@ -722,21 +771,47 @@ function createDgiiRouter(pool) {
           parsedItems = [];
         }
 
-        if (parsedItems.length > 0) {
+        if (vItbis > 0) {
+          // Si la factura tiene ITBIS cobrado a nivel cabecera o líneas, desglosar con exactitud
+          if (parsedItems.length > 0) {
+            let explicitTaxFound = false;
+            for (const it of parsedItems) {
+              const qty = Math.max(1, Number(it.cantidad || it.qty || 1));
+              const unitP = Number(it.precioAplicado ?? it.precio ?? it.precioBase ?? 0);
+              const disc = Number(it.descuento || 0);
+              const netLine = Math.max(0, (unitP * qty) - disc);
+              const applies = it.aplica_itbis === 1 || it.aplica_itbis === true || String(it.aplica_itbis) === '1' || Number(it.itbis_amount || it.itbis || 0) > 0 || Number(it.tax_rate || 0) > 0;
+              if (applies) {
+                explicitTaxFound = true;
+                lineTaxedBase += Number(it.taxable_base !== undefined ? it.taxable_base : netLine);
+              } else {
+                lineExemptBase += netLine;
+              }
+            }
+            if (!explicitTaxFound) {
+              lineTaxedBase = vSubtotalNeto;
+              lineExemptBase = 0;
+            }
+          } else {
+            lineTaxedBase = vSubtotalNeto;
+          }
+        } else if (parsedItems.length > 0) {
           for (const it of parsedItems) {
-            const qty = Math.max(1, Number(it.cantidad || 1));
-            const unitP = Number(it.precioAplicado !== undefined ? it.precioAplicado : (it.precio !== undefined ? it.precio : (it.precioBase || 0)));
+            const qty = Math.max(1, Number(it.cantidad || it.qty || 1));
+            const unitP = Number(it.precioAplicado ?? it.precio ?? it.precioBase ?? 0);
             const disc = Number(it.descuento || 0);
             const netLine = Math.max(0, (unitP * qty) - disc);
-            const applies = it.aplica_itbis === 1 || it.aplica_itbis === true || String(it.aplica_itbis) === '1' || Number(it.itbis_amount || 0) > 0;
+            const applies = it.aplica_itbis === 1 || it.aplica_itbis === true || String(it.aplica_itbis) === '1' || Number(it.itbis_amount || it.itbis || 0) > 0;
             if (applies) {
               lineTaxedBase += Number(it.taxable_base !== undefined ? it.taxable_base : netLine);
             } else {
               lineExemptBase += netLine;
             }
           }
-        } else if (vItbis > 0) {
-          lineTaxedBase = vSubtotalNeto;
+          // Si las líneas estaban vacías o con monto 0 pero la factura tiene total > 0, usar subtotal neto de cabecera
+          if (lineTaxedBase + lineExemptBase === 0 && vSubtotalNeto > 0) {
+            lineExemptBase = vSubtotalNeto;
+          }
         } else {
           lineExemptBase = vSubtotalNeto;
         }
@@ -754,19 +829,35 @@ function createDgiiRouter(pool) {
 
       // 2. Compras 606 y Gastos del período
       let comprasItbisAdelantado = 0;
+      let comprasItbisRetenido = 0;
+      let comprasItbisCosto = 0;
+      let comprasMontoServicios = 0;
+      let comprasMontoBienes = 0;
       let totalCompras606 = 0;
       let cantidadCompras606 = 0;
       try {
-        const [compRows] = await pool.query(
-          `SELECT monto_facturado, itbis_facturado
-           FROM dgii_606_purchases
-           WHERE tenant_id = ? AND fecha_comprobante >= ? AND fecha_comprobante <= ? AND COALESCE(status, 'Activo') != 'Anulado'`,
-          [tenantId, startDate, endDate]
-        );
+        let compQuery = `
+          SELECT monto_facturado, monto_servicios, monto_bienes, itbis_facturado, itbis_retenido, itbis_llevado_al_costo
+          FROM dgii_606_purchases
+          WHERE tenant_id = ? AND fecha_comprobante >= ? AND fecha_comprobante <= ? AND COALESCE(status, 'Activo') != 'Anulado'
+        `;
+        const compParams = [tenantId, startDate, endDate];
+        if (salonId && salonId !== 'all' && salonId !== 'Todas') {
+          compQuery += ' AND salon_id::text = ?';
+          compParams.push(String(salonId));
+        }
+        const [compRows] = await pool.query(compQuery, compParams);
         for (const c of (compRows || [])) {
           cantidadCompras606 += 1;
-          totalCompras606 += Number(c.monto_facturado || 0);
+          const mServ = Number(c.monto_servicios || 0);
+          const mBien = Number(c.monto_bienes || 0);
+          const mTot = Number(c.monto_facturado || (mServ + mBien) || 0);
+          comprasMontoServicios += mServ;
+          comprasMontoBienes += mBien > 0 || mServ > 0 ? mBien : mTot;
+          totalCompras606 += mTot;
           comprasItbisAdelantado += Number(c.itbis_facturado || 0);
+          comprasItbisRetenido += Number(c.itbis_retenido || 0);
+          comprasItbisCosto += Number(c.itbis_llevado_al_costo || 0);
         }
       } catch (_) {}
 
@@ -778,7 +869,7 @@ function createDgiiRouter(pool) {
            FROM expenses
            WHERE tenant_id = ?
              AND COALESCE(payment_date, date, expense_date) BETWEEN ? AND ?
-             AND COALESCE(status, 'Registrado') != 'Anulado'`,
+             AND COALESCE(status, 'Activo') != 'Anulado'`,
           [tenantId, startDate, endDate]
         );
         for (const ex of (expRows || [])) {
@@ -787,14 +878,57 @@ function createDgiiRouter(pool) {
         }
       } catch (_) {}
 
+      const requestedRegimen = req.query.regimen ? String(req.query.regimen).toLowerCase() : null;
+      const savedRegimenRaw = String(settings.regimen_activo || settings.regimen || '').toLowerCase();
+      const normalizedSavedRegimen =
+        savedRegimenRaw === 'gravado' || savedRegimenRaw === 'ordinario'
+          ? 'gravado'
+          : (savedRegimenRaw === 'exento' ? 'exento' : '');
+      // Si el usuario aún no ha elegido régimen pero ya tiene facturas gravadas con ITBIS > 0, usar 'gravado' automáticamente
+      const activeRegimen = requestedRegimen || normalizedSavedRegimen || (totalItbisCobrado18 > 0 || totalBaseGravada18 > 0 ? 'gravado' : 'exento');
+      const isExento = activeRegimen === 'exento';
+
       const saldoFavorAnterior = Number(savedDecl.saldo_favor_anterior ?? settings.saldo_favor_anterior ?? 0);
       const retencionesTarjetas = Number(savedDecl.retenciones_tarjetas ?? settings.retenciones_tarjetas ?? 0);
-      const pagosComputables = Number(savedDecl.pagos_computables ?? 0);
+      const retencionesTerceros = Number(savedDecl.retenciones_terceros ?? 0);
+      const pagosComputables = Number(savedDecl.pagos_computables_importaciones ?? savedDecl.pagos_computables ?? 0);
+      const otrosAjustes = Number(savedDecl.otros_ajustes ?? 0);
+      const totalRetencionesYAjustes = Number((retencionesTarjetas + retencionesTerceros + pagosComputables + otrosAjustes).toFixed(2));
 
-      const itbisPorPagarBruto = Math.max(0, Number((totalItbisCobrado18 - comprasItbisAdelantado).toFixed(2)));
-      const totalCreditos = Number((comprasItbisAdelantado + saldoFavorAnterior + retencionesTarjetas + pagosComputables).toFixed(2));
-      const impuestoPagarFinal = Math.max(0, Number((totalItbisCobrado18 - totalCreditos).toFixed(2)));
-      const nuevoSaldoFavor = Math.max(0, Number((totalCreditos - totalItbisCobrado18).toFixed(2)));
+      const calcVentasTotales = totalFacturadoBruto;
+      const calcVentasExentas = isExento ? totalFacturadoBruto : totalIngresosExentos;
+      const calcVentasGravadas = isExento ? 0 : totalBaseGravada18;
+      const calcItbisGenerado = isExento ? 0 : totalItbisCobrado18;
+      const calcItbisPagadoCompras = Number(comprasItbisAdelantado.toFixed(2));
+      const calcItbisAlCosto = isExento ? calcItbisPagadoCompras : Number(comprasItbisCosto.toFixed(2));
+      const calcItbisDeducible = isExento ? 0 : Math.max(0, Number((calcItbisPagadoCompras - comprasItbisCosto).toFixed(2)));
+      const calcItbisRetenidoCompras = Number(comprasItbisRetenido.toFixed(2));
+
+      let resultadoAPagar = 0;
+      let nuevoSaldoFavor = 0;
+      let tipoResultado = 'exento';
+
+      if (isExento) {
+        resultadoAPagar = Math.max(0, Number((calcItbisRetenidoCompras - saldoFavorAnterior - totalRetencionesYAjustes).toFixed(2)));
+        nuevoSaldoFavor = Math.max(0, Number((saldoFavorAnterior + totalRetencionesYAjustes - calcItbisRetenidoCompras).toFixed(2)));
+        tipoResultado = resultadoAPagar > 0 ? 'a_pagar' : (nuevoSaldoFavor > 0 ? 'a_favor' : 'exento');
+      } else {
+        const diff = Number((calcItbisGenerado - calcItbisDeducible - saldoFavorAnterior - totalRetencionesYAjustes).toFixed(2));
+        if (diff > 0) {
+          resultadoAPagar = diff;
+          tipoResultado = 'a_pagar';
+        } else if (diff < 0) {
+          nuevoSaldoFavor = Math.abs(diff);
+          tipoResultado = 'a_favor';
+        } else {
+          tipoResultado = 'cero';
+        }
+      }
+
+      const itbisPorPagarBruto = Math.max(0, Number((calcItbisGenerado - calcItbisDeducible).toFixed(2)));
+      const savedPeriods = Object.values(store.it1Declarations || {})
+        .filter((d) => d && d.periodo)
+        .sort((a, b) => String(b.periodo).localeCompare(String(a.periodo)));
 
       return res.json({
         success: true,
@@ -807,16 +941,73 @@ function createDgiiRouter(pool) {
           rnc: store.tenantRnc,
         },
         settings: {
-          regimen: settings.regimen || 'RST',
-          porcentaje_itbis: 18,
           ...settings,
+          regimen: activeRegimen,
+          regimen_activo: activeRegimen,
+          empresa_nombre: settings.empresa_nombre || store.tenantName || 'Empresa',
+          rnc: settings.rnc || store.tenantRnc || '',
+          tasa_itbis: Number(settings.tasa_itbis || 18),
+          porcentaje_itbis: Number(settings.tasa_itbis || 18),
         },
+        source606: {
+          loaded: true,
+          cantidad_registros: cantidadCompras606,
+          monto_servicios: Number(comprasMontoServicios.toFixed(2)),
+          monto_bienes: Number(comprasMontoBienes.toFixed(2)),
+          total_facturado: Number(totalCompras606.toFixed(2)),
+          itbis_facturado: calcItbisPagadoCompras,
+          itbis_retenido: calcItbisRetenidoCompras,
+          itbis_costo: calcItbisAlCosto,
+          itbis_adelantar: calcItbisDeducible,
+          por_categoria: [],
+        },
+        source607: {
+          loaded: true,
+          cantidad_registros: cantidadFacturasValidas,
+          cantidad_anuladas: cantidadFacturasAnuladas,
+          monto_anuladas: Number(montoFacturasAnuladas.toFixed(2)),
+          monto_total: calcVentasTotales,
+          ventas_gravadas: calcVentasGravadas,
+          ventas_exentas: calcVentasExentas,
+          itbis_facturado: calcItbisGenerado,
+          por_ncf: porNcf,
+          por_tipo_venta: porTipoVenta,
+        },
+        calculation: {
+          regimen: activeRegimen,
+          ventas_totales: calcVentasTotales,
+          ventas_exentas: calcVentasExentas,
+          ventas_gravadas: calcVentasGravadas,
+          itbis_generado_ventas: calcItbisGenerado,
+          itbis_pagado_compras: calcItbisPagadoCompras,
+          itbis_al_costo_gasto: calcItbisAlCosto,
+          itbis_deducible: calcItbisDeducible,
+          itbis_acreditable: calcItbisDeducible,
+          itbis_retenido_compras: calcItbisRetenidoCompras,
+          saldo_favor_anterior: saldoFavorAnterior,
+          retenciones_y_ajustes: totalRetencionesYAjustes,
+          resultado_a_pagar: resultadoAPagar,
+          saldo_a_favor: nuevoSaldoFavor,
+          tipo_resultado: tipoResultado,
+        },
+        declaration: {
+          estado: savedDecl.estado || 'Borrador',
+          datos_complementarios_revisados: savedDecl.datos_complementarios_revisados ? 1 : 0,
+          saldo_favor_anterior: saldoFavorAnterior,
+          retenciones_tarjetas: retencionesTarjetas,
+          retenciones_terceros: retencionesTerceros,
+          pagos_computables_importaciones: pagosComputables,
+          otros_ajustes: otrosAjustes,
+          notas: savedDecl.notas || '',
+          saved_at: savedDecl.saved_at || null,
+        },
+        savedPeriods,
         resumen: {
-          total_operaciones_periodo: totalFacturadoBruto,
-          ingresos_exentos: totalIngresosExentos,
-          base_gravada_18: totalBaseGravada18,
-          itbis_cobrado_18: totalItbisCobrado18,
-          itbis_adelantado_606: Number(comprasItbisAdelantado.toFixed(2)),
+          total_operaciones_periodo: calcVentasTotales,
+          ingresos_exentos: calcVentasExentas,
+          base_gravada_18: calcVentasGravadas,
+          itbis_cobrado_18: calcItbisGenerado,
+          itbis_adelantado_606: calcItbisDeducible,
           total_compras_606: Number(totalCompras606.toFixed(2)),
           cantidad_compras_606: cantidadCompras606,
           total_gastos_operativos: Number(totalGastosOperativos.toFixed(2)),
@@ -825,22 +1016,22 @@ function createDgiiRouter(pool) {
           retenciones_tarjetas: retencionesTarjetas,
           pagos_computables: pagosComputables,
           itbis_por_pagar_bruto: itbisPorPagarBruto,
-          impuesto_a_pagar: impuestoPagarFinal,
+          impuesto_a_pagar: resultadoAPagar,
           nuevo_saldo_a_favor: nuevoSaldoFavor,
           cantidad_facturas_validas: cantidadFacturasValidas,
           cantidad_facturas_anuladas: cantidadFacturasAnuladas,
           monto_facturas_anuladas: Number(montoFacturasAnuladas.toFixed(2)),
         },
         casillas: {
-          casilla_1_total_operaciones: totalFacturadoBruto,
-          casilla_2_no_gravadas: totalIngresosExentos,
-          casilla_11_gravadas_18: totalBaseGravada18,
-          casilla_16_itbis_cobrado_18: totalItbisCobrado18,
-          casilla_21_itbis_compras_locales: Number(comprasItbisAdelantado.toFixed(2)),
+          casilla_1_total_operaciones: calcVentasTotales,
+          casilla_2_no_gravadas: calcVentasExentas,
+          casilla_11_gravadas_18: calcVentasGravadas,
+          casilla_16_itbis_cobrado_18: calcItbisGenerado,
+          casilla_21_itbis_compras_locales: calcItbisDeducible,
           casilla_26_impuesto_a_pagar: itbisPorPagarBruto,
           casilla_28_saldo_favor_anterior: saldoFavorAnterior,
-          casilla_29_retenciones_computables: retencionesTarjetas,
-          casilla_33_total_a_pagar: impuestoPagarFinal,
+          casilla_29_retenciones_computables: totalRetencionesYAjustes,
+          casilla_33_total_a_pagar: resultadoAPagar,
           casilla_34_nuevo_saldo_favor: nuevoSaldoFavor,
         },
         savedDeclaration: savedDecl,
@@ -856,9 +1047,11 @@ function createDgiiRouter(pool) {
       const tenantId = req.tenantId;
       if (!tenantId) return res.status(403).json({ error: 'Contexto de empresa requerido.' });
       const store = await getTenantIt1Store(tenantId);
+      const incomingRegimen = req.body?.regimen_activo || req.body?.regimen;
       const nextSettings = {
         ...(store.it1Settings || {}),
         ...(req.body || {}),
+        ...(incomingRegimen ? { regimen: incomingRegimen, regimen_activo: incomingRegimen } : {}),
         updated_at: new Date().toISOString(),
       };
       const nextCfg = {
@@ -878,7 +1071,7 @@ function createDgiiRouter(pool) {
       const tenantId = req.tenantId;
       if (!tenantId) return res.status(403).json({ error: 'Contexto de empresa requerido.' });
       const body = req.body || {};
-      const periodo = String(body.periodo || new Date().toISOString().slice(0, 7)).trim();
+      const { periodoKey: periodo } = normalizeIt1Periodo(body.periodo);
       const store = await getTenantIt1Store(tenantId);
       const nextDeclarations = {
         ...(store.it1Declarations || {}),

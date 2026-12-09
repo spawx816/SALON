@@ -1243,7 +1243,7 @@ export default function InvoiceHistory() {
                           </span>
                         )}
                         <span style={{ display: 'block', fontSize: '0.625rem', color: '#64748b', whiteSpace: 'nowrap' }}>
-                          {visit.salon_nombre || 'San Vicente'}
+                          {visit.salon_name || visit.salon_nombre || (Array.isArray(salons) ? salons.find((s) => String(s.id) === String(visit.salon_id))?.name : null) || 'Principal'}
                         </span>
                       </td>
 

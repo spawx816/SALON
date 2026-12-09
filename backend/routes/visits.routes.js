@@ -772,7 +772,8 @@ function createVisitsRouter(pool, helpers = {}) {
         SELECT v.*,
                COALESCE(v.client_name, c.nombre, 'Cliente General') as resolved_client_name,
                COALESCE(c.cedula, v.rnc_cliente) as client_cedula,
-               COALESCE(b.name, s.name, 'Sucursal Principal') as salon_name
+               COALESCE(b.name, s.name, 'Principal') as salon_name,
+               COALESCE(b.name, s.name, 'Principal') as salon_nombre
         FROM visits v
         LEFT JOIN clients c ON v.client_id = c.id AND c.tenant_id = v.tenant_id
         LEFT JOIN branches b ON v.salon_id::text = b.id::text AND b.tenant_id = v.tenant_id
@@ -831,9 +832,13 @@ function createVisitsRouter(pool, helpers = {}) {
         SELECT v.*,
                COALESCE(v.client_name, c.nombre, 'Cliente General') as client_name,
                c.cedula as client_cedula,
-               c.telefono as client_phone
+               c.telefono as client_phone,
+               COALESCE(b.name, s.name, 'Principal') as salon_name,
+               COALESCE(b.name, s.name, 'Principal') as salon_nombre
         FROM visits v
         LEFT JOIN clients c ON v.client_id::text = c.id::text AND c.tenant_id = v.tenant_id
+        LEFT JOIN branches b ON v.salon_id::text = b.id::text AND b.tenant_id = v.tenant_id
+        LEFT JOIN salons s ON v.salon_id::text = s.id::text AND s.tenant_id = v.tenant_id
         WHERE v.tenant_id = ? AND v.status IN ('Pendiente', 'Abierto', 'En Proceso', 'Pre-cuenta')
       `;
       const params = [tenantId];
@@ -862,7 +867,9 @@ function createVisitsRouter(pool, helpers = {}) {
       const { clientId } = req.params;
       const cleanCedula = String(clientId).replace(/\D/g, '');
       const [rows] = await pool.query(`
-        SELECT v.*, COALESCE(b.name, s.name, 'Sucursal Principal') as salon_name
+        SELECT v.*,
+               COALESCE(b.name, s.name, 'Principal') as salon_name,
+               COALESCE(b.name, s.name, 'Principal') as salon_nombre
         FROM visits v
         LEFT JOIN clients c ON v.client_id = c.id AND c.tenant_id = v.tenant_id
         LEFT JOIN branches b ON v.salon_id::text = b.id::text AND b.tenant_id = v.tenant_id

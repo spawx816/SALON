@@ -1055,10 +1055,10 @@ export const BusinessIntelligence = ({ standalone = true, onOpenClassicView = nu
             />
           </div>
 
-          {/* Selector 3: Sucursal */}
+          {/* Selector 3: Localidad / Sucursal */}
           <div>
             <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#475569', marginBottom: '0.4rem' }}>
-              Sucursal
+              Localidad
             </label>
             <div style={{ position: 'relative' }}>
               <select
@@ -1077,7 +1077,7 @@ export const BusinessIntelligence = ({ standalone = true, onOpenClassicView = nu
                   cursor: 'pointer'
                 }}
               >
-                <option value="all">Todas las sucursales</option>
+                <option value="all">Todas las localidades</option>
                 {salons.map(s => (
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
@@ -3510,6 +3510,20 @@ export const BusinessIntelligence = ({ standalone = true, onOpenClassicView = nu
       {/* 6. KPI Metric Cards */}
       <BIKpiCards kpis={effectiveReportData?.kpis || reportData?.kpis || []} />
 
+      {/* 6.5 Consolidado por Localidad / Sucursal (visible arriba del gráfico para lectura inmediata) */}
+      {reportData?.summaryTable && (
+        <div style={{ marginBottom: '1.5rem' }}>
+          <BIDetailTable
+            title={reportData.summaryTable.title || 'Consolidado por localidad'}
+            badgeText={reportData.summaryTable.badgeText}
+            columns={reportData.summaryTable.columns || []}
+            rows={reportData.summaryTable.rows || []}
+            footerNote={reportData.summaryTable.footerNote}
+            pageSize={10}
+          />
+        </div>
+      )}
+
       {/* 7. Interactive Chart (2x2 Grid para cohortes de recuperación o individual) */}
       <BIChart
         chartConfig={effectiveReportData?.chart || reportData?.chart || { type: currentReportConfig.chartType }}
@@ -3596,20 +3610,6 @@ export const BusinessIntelligence = ({ standalone = true, onOpenClassicView = nu
               Pendiente de conciliación
             </span>
           </div>
-        </div>
-      )}
-
-      {/* 7.5 Summary / Totals Table (e.g. Totalized by Branch) */}
-      {reportData?.summaryTable && (
-        <div style={{ marginBottom: '1.5rem' }}>
-          <BIDetailTable
-            title={reportData.summaryTable.title || 'Resumen consolidado por sucursal'}
-            badgeText={reportData.summaryTable.badgeText}
-            columns={reportData.summaryTable.columns || []}
-            rows={reportData.summaryTable.rows || []}
-            footerNote={reportData.summaryTable.footerNote}
-            pageSize={10}
-          />
         </div>
       )}
 
