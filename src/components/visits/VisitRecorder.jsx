@@ -3831,10 +3831,10 @@ const VisitRecorder = () => {
             gap: '0.5rem',
             boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
           }}
-          title="Ver tickets pendientes en atención"
+          title="Ver Lobby de Clientes en atención"
         >
           <span style={{ fontSize: '1rem' }}>🎫</span>
-          <span>Tickets Pendientes</span>
+          <span>Lobby de Clientes</span>
           <span style={{
             background: pendingTickets.length > 0 ? '#be185d' : '#94a3b8',
             color: '#ffffff',
@@ -7370,7 +7370,7 @@ const VisitRecorder = () => {
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 900, color: '#0f172a' }}>
-                      Tickets Pendientes en Atención
+                      Lobby de Clientes
                     </h3>
                     <span style={{ background: '#be185d', color: '#ffffff', fontSize: '0.725rem', fontWeight: 900, padding: '2px 8px', borderRadius: '20px' }}>
                       {pendingTickets.length} {pendingTickets.length === 1 ? 'ticket' : 'tickets'}
