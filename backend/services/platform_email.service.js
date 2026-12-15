@@ -210,6 +210,69 @@ async function getGlobalSmtpConfig(pool) {
   };
 }
 
+function buildTransportOptions({ host, port, secure, user, pass }) {
+  return {
+    host,
+    port,
+    secure,
+    auth: { user, pass },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+    tls: { rejectUnauthorized: false },
+  };
+}
+
+function isTransientSmtpError(err) {
+  const code = String(err?.code || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    code === 'ECONNECTION' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ESOCKET' ||
+    msg.includes('connection closed unexpectedly') ||
+    msg.includes('greeting never received') ||
+    msg.includes('timeout')
+  );
+}
+
+async function sendMailWithRetry(pool, tenantId, defaultFromName, mailOptions) {
+  const resolved = await resolveTransporterForTenant(pool, tenantId, defaultFromName);
+  if (!resolved?.transporter || !resolved?.fromAddress) {
+    const err = new Error('No hay servidor SMTP configurado para enviar el correo.');
+    err.code = 'SMTP_NOT_CONFIGURED';
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const finalMail = {
+    from: resolved.fromAddress,
+    ...mailOptions,
+  };
+
+  try {
+    return await resolved.transporter.sendMail(finalMail);
+  } catch (firstErr) {
+    if (!isTransientSmtpError(firstErr)) throw firstErr;
+
+    // Reintento inmediato con conexión fresca (y si falló en puerto 465 SSL, probar 587 STARTTLS)
+    const opts = resolved.transporter.options || {};
+    const retryPort = Number(opts.port) === 465 ? 587 : Number(opts.port || 587);
+    const retrySecure = retryPort === 465;
+    const retryTransporter = nodemailer.createTransport(
+      buildTransportOptions({
+        host: opts.host,
+        port: retryPort,
+        secure: retrySecure,
+        user: opts.auth?.user,
+        pass: opts.auth?.pass,
+      })
+    );
+    return await retryTransporter.sendMail(finalMail);
+  }
+}
+
 async function resolveTransporterForTenant(pool, tenantId, defaultFromName = 'Etereas') {
   // 1. Tenant-owned SMTP has priority when configured
   if (tenantId) {
@@ -223,13 +286,15 @@ async function resolveTransporterForTenant(pool, tenantId, defaultFromName = 'Et
       return {
         source: 'tenant',
         fromAddress: `"${s.smtp_from || defaultFromName}" <${s.smtp_user}>`,
-        transporter: nodemailer.createTransport({
-          host: s.smtp_host,
-          port,
-          secure: port === 465 || s.smtp_secure === 1 || s.smtp_secure === true,
-          auth: { user: s.smtp_user, pass: s.smtp_pass },
-          tls: { rejectUnauthorized: false },
-        }),
+        transporter: nodemailer.createTransport(
+          buildTransportOptions({
+            host: s.smtp_host,
+            port,
+            secure: port === 465 || s.smtp_secure === 1 || s.smtp_secure === true,
+            user: s.smtp_user,
+            pass: s.smtp_pass,
+          })
+        ),
       };
     }
   }
@@ -240,13 +305,15 @@ async function resolveTransporterForTenant(pool, tenantId, defaultFromName = 'Et
     return {
       source: 'platform',
       fromAddress: `"${globalCfg.fromName || defaultFromName}" <${globalCfg.user}>`,
-      transporter: nodemailer.createTransport({
-        host: globalCfg.host,
-        port: globalCfg.port,
-        secure: globalCfg.secure,
-        auth: { user: globalCfg.user, pass: globalCfg.pass },
-        tls: { rejectUnauthorized: false },
-      }),
+      transporter: nodemailer.createTransport(
+        buildTransportOptions({
+          host: globalCfg.host,
+          port: globalCfg.port,
+          secure: globalCfg.secure,
+          user: globalCfg.user,
+          pass: globalCfg.pass,
+        })
+      ),
     };
   }
 
@@ -256,13 +323,15 @@ async function resolveTransporterForTenant(pool, tenantId, defaultFromName = 'Et
     return {
       source: 'env',
       fromAddress: process.env.SMTP_FROM || `"${defaultFromName}" <notificaciones@etereas.com>`,
-      transporter: nodemailer.createTransport({
-        host: process.env.SMTP_HOST,
-        port,
-        secure: process.env.SMTP_SECURE === 'true' || port === 465,
-        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-        tls: { rejectUnauthorized: false },
-      }),
+      transporter: nodemailer.createTransport(
+        buildTransportOptions({
+          host: process.env.SMTP_HOST,
+          port,
+          secure: process.env.SMTP_SECURE === 'true' || port === 465,
+          user: process.env.SMTP_USER,
+          pass: process.env.SMTP_PASS,
+        })
+      ),
     };
   }
 
@@ -277,4 +346,5 @@ module.exports = {
   upsertGlobalEmailSettings,
   getGlobalSmtpConfig,
   resolveTransporterForTenant,
+  sendMailWithRetry,
 };

@@ -223,7 +223,7 @@ function createEmployeeSecurityRouter(pool) {
   });
 
   // === EMPLOYEE OTP AUTHORIZATION ===
-  const { resolveTransporterForTenant } = require('../services/platform_email.service');
+  const { resolveTransporterForTenant, sendMailWithRetry } = require('../services/platform_email.service');
   const { verifyPin } = require('../services/pin_security.service');
 
   const getTenantBrandName = async (tenantId) => {
@@ -351,17 +351,8 @@ function createEmployeeSecurityRouter(pool) {
         [tenantId, clientIdKey, code, expiresAt]
       );
 
-      const { transporter, fromAddress } = await resolveTransporterForTenant(pool, tenantId, brandName);
-      if (!transporter || !fromAddress) {
-        return res.status(503).json({
-          error: 'No hay servidor SMTP configurado para enviar el código OTP por correo.',
-          code: 'SMTP_NOT_CONFIGURED',
-        });
-      }
-
       const formattedAmount = Number(amount || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 });
-      await transporter.sendMail({
-        from: fromAddress,
+      await sendMailWithRetry(pool, tenantId, brandName, {
         to: targetEmail,
         subject: `🔐 Código de Autorización Nómina (${code}) — ${brandName}`,
         text: `Hola ${empName}, tu código de autorización para el cargo a nómina por RD$ ${formattedAmount} en ${brandName} es: ${code}`,
@@ -392,7 +383,13 @@ function createEmployeeSecurityRouter(pool) {
       });
     } catch (err) {
       console.error('[NOMINA OTP ERROR]:', err);
-      res.status(500).json({ error: 'No se pudo enviar el código de autorización al correo del colaborador.' });
+      const status = err.statusCode || (err.code === 'ECONNECTION' || err.code === 'ETIMEDOUT' ? 503 : 500);
+      res.status(status).json({
+        error: status === 503
+          ? 'El servidor de correo cerró la conexión temporalmente. Intenta enviar el código nuevamente.'
+          : 'No se pudo enviar el código de autorización al correo del colaborador.',
+        code: err.code || 'NOMINA_OTP_EMAIL_ERROR',
+      });
     }
   };
 
