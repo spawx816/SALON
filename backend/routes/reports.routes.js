@@ -1020,6 +1020,243 @@ function createReportsRouter(pool) {
         });
       }
 
+      // 10b. Productividad del equipo (employee_productivity)
+      if (reportId === 'employee_productivity') {
+        const serviceFilterRaw = String(req.query.serviceFilter || req.query.service || '').trim().toLowerCase();
+        const hasServiceFilter = Boolean(serviceFilterRaw && serviceFilterRaw !== 'all' && serviceFilterRaw !== 'todos');
+
+        const startDateObj = new Date(`${start}T00:00:00-04:00`);
+        const endDateObj = new Date(`${end}T23:59:59.999-04:00`);
+        const periodDays = Math.max(1, Math.round((endDateObj.getTime() - startDateObj.getTime()) / (24 * 60 * 60 * 1000)));
+        const prevEndObj = new Date(startDateObj.getTime() - 1);
+        const prevStartObj = new Date(prevEndObj.getTime() - (periodDays * 24 * 60 * 60 * 1000) + 1);
+        const prevStart = toRDDateKey(prevStartObj);
+        const prevEnd = toRDDateKey(prevEndObj);
+        const prevStartTz = `${prevStart} 00:00:00-04:00`;
+        const prevEndTz = `${prevEnd} 23:59:59.999-04:00`;
+
+        const prevParams = effectiveBranchIds
+          ? [tenantId, prevStartTz, prevEndTz, ...effectiveBranchIds]
+          : [tenantId, prevStartTz, prevEndTz];
+        const [prevVisitsRows] = await pool.query(
+          `SELECT v.id, v.total, v.total_cents, v.metodo_pago, v.items_detail, v.empleado_peluquera, v.empleado_manicurista, v.visited_at
+           FROM visits v
+           WHERE v.tenant_id = ? AND v.status = 'Facturado' AND v.visited_at >= ? AND v.visited_at <= ? ${salonFilterV}`,
+          prevParams
+        ).catch(() => [[]]);
+
+        // Días trabajados por empleado en el período (desde control de asistencia)
+        const [attDaysRows] = await pool.query(
+          `SELECT a.employee_id::text AS employee_id,
+                  COALESCE(s.nombre, u.nombre, u.name, '') AS employee_name,
+                  COUNT(DISTINCT DATE(a.timestamp))::int AS worked_days
+           FROM attendance a
+           LEFT JOIN staff_records s ON a.employee_id::text = s.id::text AND s.tenant_id = a.tenant_id
+           LEFT JOIN users u ON a.employee_id::text = u.id::text AND u.tenant_id = a.tenant_id
+           WHERE a.tenant_id = ?
+             AND a.type = 'Check-In'
+             AND DATE(a.timestamp) >= ? AND DATE(a.timestamp) <= ?
+           GROUP BY a.employee_id, COALESCE(s.nombre, u.nombre, u.name, '')`,
+          [tenantId, start, end]
+        ).catch(() => [[]]);
+
+        const workedDaysById = new Map();
+        const workedDaysByName = new Map();
+        for (const r of (attDaysRows || [])) {
+          const days = Math.max(0, Number(r.worked_days || 0));
+          if (r.employee_id) workedDaysById.set(String(r.employee_id), days);
+          const nm = String(r.employee_name || '').trim().toLowerCase();
+          if (nm) workedDaysByName.set(nm, days);
+        }
+
+        const isIgnoredEmployee = (name) => {
+          const low = String(name || '').trim().toLowerCase();
+          return !low || low === 'n/a' || low === 'no asignada' || low === 'no asignado' || low === 'sin asignar';
+        };
+
+        const aggregateProductivity = (visitList) => {
+          const map = new Map();
+          for (const v of (visitList || [])) {
+            const items = parseVisitItems(v);
+            const methodLower = String(v.metodo_pago || '').toLowerCase();
+            const isMembershipVisit = methodLower.includes('plan') || methodLower.includes('membres');
+            const visitDateKey = toRDDateKey(v.visited_at);
+
+            if (items.length > 0) {
+              for (const it of items) {
+                const itemName = String(it.nombre || it.service_name || it.name || '').trim();
+                if (hasServiceFilter && !itemName.toLowerCase().includes(serviceFilterRaw)) continue;
+
+                const isProduct = String(it.item_type || it.tipo_item || '').toUpperCase() === 'PRODUCTO' || Boolean(it.is_product) || Boolean(it.product_id);
+                if (isProduct) continue;
+
+                let empName = String(it.empleado_nombre || it.empleado || it.employee_name || '').trim();
+                let empId = String(it.empleado_id || it.employee_id || '').trim();
+                if (isIgnoredEmployee(empName)) {
+                  if (!isIgnoredEmployee(v.empleado_peluquera)) empName = String(v.empleado_peluquera).trim();
+                  else if (!isIgnoredEmployee(v.empleado_manicurista)) empName = String(v.empleado_manicurista).trim();
+                }
+                if (isIgnoredEmployee(empName)) continue;
+
+                const key = empName.toLowerCase();
+                const cur = map.get(key) || {
+                  employee_id: empId || key,
+                  empleado: empName,
+                  servicios_facturados: 0,
+                  lavados_membresia: 0,
+                  monto_generado: 0,
+                  activeDates: new Set(),
+                };
+                if (empId && cur.employee_id === key) cur.employee_id = empId;
+
+                const qty = Math.max(1, Number(it.cantidad || it.qty || 1));
+                const unitP = Number(it.precioAplicado ?? it.precio ?? it.precioBase ?? 0);
+                const disc = Number(it.descuento || 0);
+                const lineAmt = Math.max(0, round2((unitP * qty) - disc));
+                const isWash = Boolean(it.isPlanWash) || (isMembershipVisit && lineAmt === 0);
+
+                if (isWash) {
+                  cur.lavados_membresia += qty;
+                } else {
+                  cur.servicios_facturados += qty;
+                  cur.monto_generado = round2(cur.monto_generado + lineAmt);
+                }
+                if (visitDateKey) cur.activeDates.add(visitDateKey);
+                map.set(key, cur);
+              }
+            } else {
+              // Fallback cuando la visita no tiene items_detail
+              const fallbackNames = [];
+              if (!isIgnoredEmployee(v.empleado_peluquera)) fallbackNames.push(String(v.empleado_peluquera).trim());
+              if (!isIgnoredEmployee(v.empleado_manicurista)) fallbackNames.push(String(v.empleado_manicurista).trim());
+              if (fallbackNames.length === 0) continue;
+
+              const vTotal = v._total !== undefined ? v._total : round2(Number(v.total || 0));
+              const shareAmt = round2(vTotal / fallbackNames.length);
+              for (const empName of fallbackNames) {
+                const key = empName.toLowerCase();
+                const cur = map.get(key) || {
+                  employee_id: key,
+                  empleado: empName,
+                  servicios_facturados: 0,
+                  lavados_membresia: 0,
+                  monto_generado: 0,
+                  activeDates: new Set(),
+                };
+                if (isMembershipVisit && shareAmt === 0) {
+                  cur.lavados_membresia += 1;
+                } else {
+                  cur.servicios_facturados += 1;
+                  cur.monto_generado = round2(cur.monto_generado + shareAmt);
+                }
+                if (visitDateKey) cur.activeDates.add(visitDateKey);
+                map.set(key, cur);
+              }
+            }
+          }
+          return map;
+        };
+
+        const currentMap = aggregateProductivity(invoicedVisits);
+        const prevMap = aggregateProductivity(prevVisitsRows || []);
+
+        const totalTeamServices = Array.from(currentMap.values()).reduce(
+          (s, r) => s + r.servicios_facturados + r.lavados_membresia,
+          0
+        );
+        const prevTeamServices = Array.from(prevMap.values()).reduce(
+          (s, r) => s + r.servicios_facturados + r.lavados_membresia,
+          0
+        );
+
+        const rankingRows = Array.from(currentMap.entries())
+          .map(([key, r]) => {
+            const totalRealizados = r.servicios_facturados + r.lavados_membresia;
+            const prevRec = prevMap.get(key);
+            const prevTotal = prevRec ? (prevRec.servicios_facturados + prevRec.lavados_membresia) : 0;
+            const variacionPct = prevTotal > 0
+              ? round2(((totalRealizados - prevTotal) / prevTotal) * 100)
+              : (totalRealizados > 0 ? 100 : 0);
+
+            const attDays = workedDaysById.get(String(r.employee_id)) || workedDaysByName.get(key) || 0;
+            const effectiveDays = Math.max(1, attDays || r.activeDates.size || 1);
+
+            return {
+              employee_id: r.employee_id,
+              empleado: r.empleado,
+              colaborador: r.empleado,
+              servicios_facturados: r.servicios_facturados,
+              lavados_membresia: r.lavados_membresia,
+              total_realizados: totalRealizados,
+              participacion_pct: totalTeamServices > 0 ? round2((totalRealizados / totalTeamServices) * 100) : 0,
+              servicios_por_dia: round2(totalRealizados / effectiveDays),
+              monto_generado: round2(r.monto_generado),
+              variacion_pct: variacionPct,
+            };
+          })
+          .sort((a, b) => b.total_realizados - a.total_realizados || b.monto_generado - a.monto_generado)
+          .map((r, idx) => ({ ...r, rank: idx + 1 }));
+
+        const totalFacturados = rankingRows.reduce((s, r) => s + r.servicios_facturados, 0);
+        const totalLavados = rankingRows.reduce((s, r) => s + r.lavados_membresia, 0);
+        const totalMonto = round2(rankingRows.reduce((s, r) => s + r.monto_generado, 0));
+        const teamAvgPerDay = rankingRows.length > 0
+          ? round2(rankingRows.reduce((s, r) => s + r.servicios_por_dia, 0) / rankingRows.length)
+          : 0;
+        const teamVarPct = prevTeamServices > 0
+          ? round2(((totalTeamServices - prevTeamServices) / prevTeamServices) * 100)
+          : (totalTeamServices > 0 ? 100 : 0);
+
+        return res.json({
+          success: true,
+          reportId,
+          title: 'Productividad del equipo',
+          periodText: `${start} al ${end}`,
+          kpis: [
+            { label: 'Total servicios realizados', value: String(totalTeamServices), subtext: 'Facturados + membresía', icon: 'receipt', color: 'emerald' },
+            { label: 'Servicios facturados', value: String(totalFacturados), subtext: 'Con cobro directo', icon: 'trending', color: 'blue' },
+            { label: 'Lavados de membresía', value: String(totalLavados), subtext: 'Canjes sin cargo adicional', icon: 'users', color: 'purple' },
+            { label: 'Monto generado', value: fmtCurrency(totalMonto), subtext: rankingRows[0] ? `Top: ${rankingRows[0].empleado}` : 'Sin actividad', icon: 'dollar', color: 'amber' }
+          ],
+          chart: {
+            type: 'bar',
+            title: 'Servicios realizados por colaborador',
+            data: rankingRows.slice(0, 12).map((r) => ({
+              label: r.empleado,
+              value: r.total_realizados,
+              count: r.total_realizados,
+              percentage: r.participacion_pct,
+            })),
+          },
+          ranking_rows: rankingRows,
+          team_totals: {
+            servicios_facturados: totalFacturados,
+            lavados_membresia: totalLavados,
+            total_realizados: totalTeamServices,
+            participacion_pct: totalTeamServices > 0 ? 100 : 0,
+            servicios_por_dia: teamAvgPerDay,
+            monto_generado: totalMonto,
+            variacion_pct: teamVarPct,
+          },
+          table: {
+            title: 'Ranking del equipo',
+            badgeText: `${rankingRows.length} colaboradores`,
+            columns: [
+              { key: 'rank', label: '#', align: 'center' },
+              { key: 'empleado', label: 'Empleado' },
+              { key: 'servicios_facturados', label: 'Servicios facturados', align: 'center' },
+              { key: 'lavados_membresia', label: 'Lavados de membresía', align: 'center' },
+              { key: 'total_realizados', label: 'Total realizados', align: 'center' },
+              { key: 'participacion_pct', label: 'Participación %', align: 'center' },
+              { key: 'servicios_por_dia', label: 'Servicios por día', align: 'center' },
+              { key: 'monto_generado', label: 'Monto generado', isCurrency: true },
+              { key: 'variacion_pct', label: 'Variación %', align: 'center' }
+            ],
+            rows: rankingRows,
+          }
+        });
+      }
+
       // Default / 11. Resumen de ventas y cobros (sales_summary)
       const byDayBranchMap = new Map();
       const chartMap = new Map();
