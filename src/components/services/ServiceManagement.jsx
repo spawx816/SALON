@@ -57,6 +57,7 @@ const ServiceManagement = () => {
   const [bulkLoading, setBulkLoading] = useState(false);
   const [excelBusy, setExcelBusy] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState('');
+  const [bulkResult, setBulkResult] = useState(null);
 
   const [categoriesList, setCategoriesList] = useState([]);
   const [commissionCategories, setCommissionCategories] = useState([]);
@@ -354,6 +355,7 @@ const ServiceManagement = () => {
       try {
         const buffer = await file.arrayBuffer();
         const items = await parseServicesExcelFile(buffer, activeCommissionCategories);
+        setBulkResult(null);
         if (!items.length) {
           alert('No se encontraron filas válidas en el archivo Excel. Asegúrate de completar la columna "Nombre *".');
           setParsedItems([]);
@@ -375,6 +377,7 @@ const ServiceManagement = () => {
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target.result;
+      setBulkResult(null);
       setUploadedFileName(fileName);
       handleParseBulkText(content);
     };
@@ -401,15 +404,35 @@ Shampoo Hidratante 500ml,${cat3},1450,Producto,Si`;
     }
 
     setBulkLoading(true);
+    setBulkResult(null);
     try {
       const res = await dataService.bulkImportServices(parsedItems);
-      alert(`🎉 ${res.message || 'Carga masiva completada exitosamente.'}`);
-      setShowBulkModal(false);
-      setBulkText('');
-      setParsedItems([]);
       await loadServices();
+      const rowErrors = Array.isArray(res?.errors) ? res.errors : [];
+      if (rowErrors.length > 0) {
+        setBulkResult({
+          message: res.message || `Se encontraron ${rowErrors.length} errores durante la importación.`,
+          imported: Number(res.imported || 0),
+          updated: Number(res.updated || 0),
+          skipped: Number(res.skipped || rowErrors.length),
+          errors: rowErrors,
+        });
+      } else {
+        alert(`🎉 ${res.message || 'Carga masiva completada exitosamente.'}`);
+        setShowBulkModal(false);
+        setBulkText('');
+        setParsedItems([]);
+        setUploadedFileName('');
+        setBulkResult(null);
+      }
     } catch (err) {
-      alert('Error ejecutando carga masiva: ' + err.message);
+      setBulkResult({
+        message: 'Error ejecutando carga masiva: ' + (err?.message || 'Error desconocido'),
+        imported: 0,
+        updated: 0,
+        skipped: parsedItems.length,
+        errors: [],
+      });
     } finally {
       setBulkLoading(false);
     }
@@ -1305,8 +1328,24 @@ Shampoo Hidratante 500ml,${cat3},1450,Producto,Si`;
               </button>
             </div>
 
+            {activeCommissionCategories.length === 0 && (
+              <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '12px', padding: '0.85rem 1rem', marginBottom: '1rem', fontSize: '0.82rem', color: '#92400e', lineHeight: 1.45, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <div>
+                  <strong>⚠️ Antes de importar, crea al menos una categoría de comisión activa.</strong><br />
+                  Actualmente tu empresa no tiene categorías configuradas. Sin una categoría activa (por ejemplo <code>General</code>, <code>Peluquería</code> o <code>Uñas</code>), el sistema rechazará todas las filas al importar.
+                </div>
+                <Link
+                  to="/comisiones"
+                  onClick={() => setShowBulkModal(false)}
+                  style={{ background: '#d97706', color: '#ffffff', padding: '0.45rem 0.85rem', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 800, textDecoration: 'none', whiteSpace: 'nowrap', alignSelf: 'center' }}
+                >
+                  Ir a Comisiones →
+                </Link>
+              </div>
+            )}
+
             <div style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: '12px', padding: '0.875rem 1rem', marginBottom: '1.25rem', fontSize: '0.8rem', color: '#0369a1', lineHeight: 1.45 }}>
-              <strong>💡 Recomendado — Plantilla Visual en Excel (.xlsx):</strong> Descarga la plantilla con columnas detalladas, ejemplos, pestaña de <strong>Instrucciones</strong> y menús desplegables (Categoría, Tipo e ITBIS) para evitar errores. También puedes pegar texto desde Excel o subir CSV.
+              <strong>Flujo recomendado:</strong> <strong>1)</strong> Asegúrate de tener al menos una categoría activa en <em>Comisiones</em> → <strong>2)</strong> Descarga la <strong>Plantilla Visual Excel (.xlsx)</strong> → <strong>3)</strong> Llena tus filas usando los desplegables y sube el archivo.
               <div style={{ marginTop: '0.35rem', fontSize: '0.75rem', color: '#0c4a6e' }}>
                 <strong>Obligatorias:</strong> Nombre, Categoría, Precio Venta · <strong>Opcionales:</strong> Tipo, Aplica ITBIS, Costo, Duración, SKU, Subcategoría
               </div>
@@ -1419,11 +1458,28 @@ Shampoo Hidratante 500ml,${cat3},1450,Producto,Si`;
               </div>
             )}
 
+            {bulkResult && (
+              <div style={{ marginBottom: '1.25rem', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '12px', padding: '0.85rem 1rem', fontSize: '0.8rem', color: '#991b1b' }}>
+                <div style={{ fontWeight: 800, marginBottom: bulkResult.errors?.length ? '0.5rem' : 0 }}>
+                  ⚠️ {bulkResult.message}
+                </div>
+                {bulkResult.errors && bulkResult.errors.length > 0 && (
+                  <div style={{ maxHeight: '160px', overflowY: 'auto', background: '#ffffff', border: '1px solid #fee2e2', borderRadius: '8px', padding: '0.5rem 0.75rem' }}>
+                    {bulkResult.errors.map((errItem, i) => (
+                      <div key={i} style={{ padding: '0.3rem 0', borderBottom: i < bulkResult.errors.length - 1 ? '1px solid #fef2f2' : 'none', lineHeight: 1.35 }}>
+                        <strong>Fila {errItem.row}{errItem.nombre ? ` (${errItem.nombre})` : ''}:</strong> {errItem.error}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* MODAL ACTION BUTTONS */}
             <div style={{ display: 'flex', gap: '0.75rem' }}>
               <button
                 type="button"
-                onClick={() => setShowBulkModal(false)}
+                onClick={() => { setShowBulkModal(false); setBulkResult(null); }}
                 style={{ flex: 1, padding: '0.75rem', borderRadius: '10px', border: '1px solid #cbd5e1', background: '#ffffff', fontWeight: 700, cursor: 'pointer', color: '#475569' }}
               >
                 Cancelar
