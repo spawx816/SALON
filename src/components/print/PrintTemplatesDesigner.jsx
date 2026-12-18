@@ -4,7 +4,7 @@ import DocumentPrintRenderer from './DocumentPrintRenderer';
 import { useTenantBranding } from '../../context/TenantBrandingContext';
 
 const DOC_TYPE_LABELS = {
-  ticket_turno: 'Ticket de turno (Car Wash)',
+  ticket_turno: 'Ticket de turno',
   ticket_venta: 'Ticket de Servicio / Pre-Cuenta (Hoja de trabajo)',
   factura_comercial: 'Factura comercial',
   comanda_restaurante: 'Comanda de restaurante',
@@ -106,7 +106,11 @@ export default function PrintTemplatesDesigner() {
       );
       setRecentTurns(Array.isArray(turnsJson.tickets) ? turnsJson.tickets : []);
       const rawCatalog = Array.isArray(servicesJson) ? servicesJson : (servicesJson.services || []);
-      setCatalogItems(rawCatalog.filter((it) => it && it.activo !== false && it.is_active !== false));
+      setCatalogItems(
+        rawCatalog.filter(
+          (it) => it && it.activo !== 0 && it.activo !== false && it.is_active !== 0 && it.is_active !== false
+        )
+      );
     } catch (err) {
       setError(err.message || 'No se pudieron cargar las plantillas de impresión.');
     } finally {
@@ -121,27 +125,62 @@ export default function PrintTemplatesDesigner() {
   // Sync editor state when document type, branch, or loaded templates change
   useEffect(() => {
     if (!availability) return;
-    const match = templates.find(
+    setIssuedTurn(null);
+
+    const exactMatch = templates.find(
       (t) =>
         t.document_type === selectedDocType &&
         String(t.branch_id || '') === String(selectedBranchId || '')
-    ) || templates.find((t) => t.document_type === selectedDocType && !t.branch_id);
+    );
+    const fallbackGlobal = selectedBranchId
+      ? templates.find((t) => t.document_type === selectedDocType && !t.branch_id)
+      : null;
 
     const def = availability?.defaults?.[selectedDocType] || availability?.defaults?.ticket_turno;
-    if (match) {
-      setEditingTemplateId(match.id);
-      setName(match.name);
-      setPaperWidth(match.paper_width || '80mm');
-      setNumberingMode(match.numbering_mode || 'daily_reset');
-      setTimezone(match.timezone || 'America/Santo_Domingo');
-      setConfig(match.config_json || def?.config_json);
+    const sourceTpl = exactMatch || fallbackGlobal;
+
+    const reconcileConfig = (rawCfg) => {
+      const cloned = JSON.parse(JSON.stringify(rawCfg || def?.config_json || {}));
+      const blocks = Array.isArray(cloned.blocks) ? cloned.blocks : [];
+      const alignBlockFlag = (blockId, flagKey) => {
+        const blk = blocks.find((b) => b.id === blockId);
+        if (!blk) return;
+        // Si en datos previos el flag raíz estaba explícitamente en false y el bloque en true, alinear ambos
+        if (cloned[flagKey] === false && blk.visible !== false) {
+          blk.visible = false;
+        } else {
+          cloned[flagKey] = blk.visible !== false;
+        }
+      };
+      alignBlockFlag('logo', 'show_logo');
+      alignBlockFlag('totals', 'show_total_box');
+      alignBlockFlag('qr', 'show_qr_menu');
+      cloned.blocks = blocks;
+      return cloned;
+    };
+
+    if (exactMatch) {
+      setEditingTemplateId(exactMatch.id);
+      setName(exactMatch.name);
+      setPaperWidth(exactMatch.paper_width || '80mm');
+      setNumberingMode(exactMatch.numbering_mode || 'daily_reset');
+      setTimezone(exactMatch.timezone || 'America/Santo_Domingo');
+      setConfig(reconcileConfig(exactMatch.config_json || def?.config_json));
+    } else if (sourceTpl) {
+      // Sin plantilla propia para esta sucursal: crear una nueva (POST) pre-llenada con la global sin sobrescribirla
+      setEditingTemplateId(null);
+      setName(sourceTpl.name);
+      setPaperWidth(sourceTpl.paper_width || '80mm');
+      setNumberingMode(sourceTpl.numbering_mode || 'daily_reset');
+      setTimezone(sourceTpl.timezone || 'America/Santo_Domingo');
+      setConfig(reconcileConfig(sourceTpl.config_json || def?.config_json));
     } else if (def) {
       setEditingTemplateId(null);
       setName(def.name);
       setPaperWidth(def.paper_width);
       setNumberingMode(def.numbering_mode || 'daily_reset');
       setTimezone(def.timezone || 'America/Santo_Domingo');
-      setConfig(JSON.parse(JSON.stringify(def.config_json)));
+      setConfig(reconcileConfig(def.config_json));
     }
   }, [selectedDocType, selectedBranchId, templates, availability]);
 
@@ -156,8 +195,15 @@ export default function PrintTemplatesDesigner() {
 
   const updateBlock = (index, patch) => {
     const next = [...(config?.blocks || [])];
-    next[index] = { ...next[index], ...patch };
-    setConfig({ ...config, blocks: next });
+    const updatedBlock = { ...next[index], ...patch };
+    next[index] = updatedBlock;
+    const nextConfig = { ...config, blocks: next };
+    if (patch.visible !== undefined) {
+      if (updatedBlock.id === 'logo') nextConfig.show_logo = Boolean(patch.visible);
+      if (updatedBlock.id === 'totals') nextConfig.show_total_box = Boolean(patch.visible);
+      if (updatedBlock.id === 'qr') nextConfig.show_qr_menu = Boolean(patch.visible);
+    }
+    setConfig(nextConfig);
   };
 
   const handleSave = async ({ publish = false, setAsDefault = false } = {}) => {
@@ -390,11 +436,6 @@ export default function PrintTemplatesDesigner() {
             )}
           </div>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.88rem', fontWeight: 600 }}>
-            <input type="checkbox" checked={config.show_logo !== false} onChange={(e) => setConfig({ ...config, show_logo: e.target.checked })} />
-            Mostrar logo de la empresa
-          </label>
-
           {selectedDocType === 'ticket_venta' && (
             <div style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
               <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0f172a' }}>
@@ -430,26 +471,42 @@ export default function PrintTemplatesDesigner() {
                   <option value="cart_items">Solo ítems cobrados en la venta</option>
                 </select>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', fontWeight: 600 }}>
-                  <input type="checkbox" checked={config.show_benefits_box !== false} onChange={(e) => setConfig({ ...config, show_benefits_box: e.target.checked })} />
+                  <input type="checkbox" checked={config.show_benefits_box === true} onChange={(e) => setConfig({ ...config, show_benefits_box: e.target.checked })} />
                   Caja de beneficios
                 </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', fontWeight: 600 }}>
-                  <input type="checkbox" checked={config.show_total_box !== false} onChange={(e) => setConfig({ ...config, show_total_box: e.target.checked })} />
-                  Caja TOTAL RD$
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', fontWeight: 600 }}>
-                  <input type="checkbox" checked={config.show_qr_menu !== false} onChange={(e) => setConfig({ ...config, show_qr_menu: e.target.checked })} />
-                  Código QR Menú
-                </label>
               </div>
+
+              {(config.blocks || []).some((b) => b.id === 'qr' && b.visible !== false) && (
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginBottom: '0.2rem' }}>
+                    URL del Código QR (opcional)
+                  </label>
+                  <input
+                    type="url"
+                    placeholder="https://tu-negocio.com/menu"
+                    value={config.qr_url || ''}
+                    onChange={(e) => setConfig({ ...config, qr_url: e.target.value })}
+                    style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.83rem' }}
+                  />
+                </div>
+              )}
 
               {(config.checklist_mode || 'catalog_checklist') === 'catalog_checklist' && (
                 <>
                   {/* Productos / servicios seleccionados con ordenamiento */}
-                  {Array.isArray(config.checklist_items) && config.checklist_items.length > 0 && (
+                  {Array.isArray(config.checklist_items) && config.checklist_items.length > 0 ? (
                     <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.6rem' }}>
-                      <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '0.4rem' }}>
-                        Orden en el ticket ({config.checklist_items.length} seleccionados):
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>
+                        <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155' }}>
+                          Orden en el ticket ({config.checklist_items.length} seleccionados):
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfig({ ...config, checklist_items: [] })}
+                          style={{ padding: '0.2rem 0.55rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: '0.73rem', fontWeight: 700, color: '#334155', cursor: 'pointer' }}
+                        >
+                          Usar todo el catálogo
+                        </button>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', maxHeight: '170px', overflowY: 'auto' }}>
                         {config.checklist_items.map((item, idx) => (
@@ -483,6 +540,10 @@ export default function PrintTemplatesDesigner() {
                           </div>
                         ))}
                       </div>
+                    </div>
+                  ) : (
+                    <div style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: '8px', padding: '0.55rem 0.75rem', fontSize: '0.78rem', color: '#0369a1' }}>
+                      Sin selección manual: se mostrarán automáticamente los <strong>{catalogItems.length}</strong> servicios/productos activos de tu catálogo. Marca ítems abajo solo si deseas una lista personalizada.
                     </div>
                   )}
 
@@ -559,10 +620,23 @@ export default function PrintTemplatesDesigner() {
           <div>
             <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155', marginBottom: '0.5rem' }}>Orden, visibilidad, alineación y tamaño de bloques</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-              {(config.blocks || []).map((b, idx) => (
+              {(config.blocks || []).map((b, idx) => {
+                const blockDisplayLabel =
+                  selectedDocType === 'ticket_venta' && b.id === 'customer'
+                    ? `Cliente y ${(config.staff_label || 'Personal').replace(/:$/, '')}`
+                    : b.label;
+                const missingLogoHint = b.id === 'logo' && b.visible !== false && !config.logo_url && !branding?.logo_url;
+                return (
                 <div key={b.id} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 0.65rem', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc', flexWrap: 'wrap' }}>
                   <input type="checkbox" checked={b.visible !== false} onChange={(e) => updateBlock(idx, { visible: e.target.checked })} />
-                  <span style={{ flex: '1 1 130px', fontSize: '0.85rem', fontWeight: 600 }}>{b.label}</span>
+                  <span style={{ flex: '1 1 130px', fontSize: '0.85rem', fontWeight: 600 }}>
+                    {blockDisplayLabel}
+                    {missingLogoHint && (
+                      <span style={{ display: 'block', fontSize: '0.72rem', fontWeight: 500, color: '#b45309' }}>
+                        Tu empresa aún no tiene logo cargado en Personalización.
+                      </span>
+                    )}
+                  </span>
                   <select value={b.align || 'center'} onChange={(e) => updateBlock(idx, { align: e.target.value })} style={{ padding: '0.25rem 0.4rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.8rem' }}>
                     <option value="left">Izquierda</option>
                     <option value="center">Centro</option>
@@ -577,7 +651,8 @@ export default function PrintTemplatesDesigner() {
                   <button type="button" onClick={() => moveBlock(idx, -1)} disabled={idx === 0} aria-label="Subir" style={{ padding: '0.25rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}><ArrowUp size={14} /></button>
                   <button type="button" onClick={() => moveBlock(idx, 1)} disabled={idx === config.blocks.length - 1} aria-label="Bajar" style={{ padding: '0.25rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}><ArrowDown size={14} /></button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
@@ -591,14 +666,14 @@ export default function PrintTemplatesDesigner() {
             template={issuedTurn ? issuedTurn.template_snapshot : activeTemplateForPreview}
             data={issuedTurn || {
               ...(SAMPLE_DATA_BY_TYPE[selectedDocType] || SAMPLE_DATA_BY_TYPE.ticket_turno),
-              catalog_items: catalogItems.map((it) => it.name),
+              catalog_items: catalogItems.map((it) => it.nombre || it.name).filter(Boolean),
             }}
             branding={branding}
             isPreview={!issuedTurn}
             printableId="etereas-designer-print-doc"
           />
           <p style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.75rem', textAlign: 'center' }}>
-            La impresión utiliza el diálogo estándar del navegador (`window.print()`). Para impresión silenciosa directa sin diálogo se requiere configurar el navegador en modo kiosco o un agente local de impresora térmica.
+            La impresión utiliza el diálogo estándar del navegador. Para impresión silenciosa directa sin diálogo se requiere configurar el navegador en modo kiosco o un agente local de impresora térmica.
           </p>
         </div>
       </div>

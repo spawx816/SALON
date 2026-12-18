@@ -285,15 +285,8 @@ const VisitRecorder = () => {
     }
   };
 
-  // Auto-disparo automático de impresión al abrir el ticket térmico
-  useEffect(() => {
-    if (showPrintModal && printableTicketData) {
-      const timer = setTimeout(() => {
-        window.print();
-      }, 250);
-      return () => clearTimeout(timer);
-    }
-  }, [showPrintModal, printableTicketData]);
+  // Nota: El disparo automático de window.print() vive exclusivamente en ThermalTicketModal
+  // para esperar a que carguen la plantilla activa y el catálogo antes de imprimir.
 
   // Pricing & Admin Auth
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);

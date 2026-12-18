@@ -90,8 +90,8 @@ function createPrintTemplatesRouter(pool) {
           AND is_default = TRUE
       `;
       if (branch_id && branch_id !== 'default') {
-        modeSql += ' AND (branch_id = ? OR branch_id IS NULL) ORDER BY updated_at DESC LIMIT 1';
-        modeParams.push(String(branch_id));
+        modeSql += ' AND (branch_id = ? OR branch_id IS NULL) ORDER BY CASE WHEN branch_id = ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1';
+        modeParams.push(String(branch_id), String(branch_id));
       } else {
         modeSql += ' ORDER BY CASE WHEN branch_id IS NULL THEN 0 ELSE 1 END, updated_at DESC LIMIT 1';
       }
@@ -351,30 +351,76 @@ function createPrintTemplatesRouter(pool) {
         );
       }
 
-      const id = crypto.randomUUID();
-      const [inserted] = await pool.query(
-        `INSERT INTO print_templates (
-           id, tenant_id, branch_id, document_type, name, paper_width, numbering_mode, timezone,
-           status, is_default, version, config_json, published_config_json, published_version,
-           updated_by_user_id, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'published', TRUE, 1, ?, ?, 1, ?, NOW(), NOW())
-         RETURNING *`,
-        [
-          id,
-          tenantId,
-          branchId,
-          documentType,
-          def.name,
-          def.paper_width,
-          def.numbering_mode,
-          def.timezone,
-          JSON.stringify(def.config_json),
-          JSON.stringify(def.config_json),
-          req.auth?.userId ? String(req.auth.userId) : null,
-        ]
+      const [existingRows] = await pool.query(
+        `SELECT id, version FROM print_templates
+         WHERE tenant_id = ? AND document_type = ? AND (branch_id IS NOT DISTINCT FROM ?)
+         ORDER BY is_default DESC, updated_at DESC
+         LIMIT 1`,
+        [tenantId, documentType, branchId]
       );
 
-      res.json({ template: inserted?.[0] || { id, ...def } });
+      let restoredTemplate;
+      if (existingRows && existingRows.length > 0) {
+        const existingId = existingRows[0].id;
+        const nextVersion = Number(existingRows[0].version || 1) + 1;
+        const [updatedRows] = await pool.query(
+          `UPDATE print_templates SET
+             name = ?,
+             paper_width = ?,
+             numbering_mode = ?,
+             timezone = ?,
+             status = 'published',
+             is_default = TRUE,
+             version = ?,
+             config_json = ?,
+             published_config_json = ?,
+             published_version = ?,
+             updated_by_user_id = ?,
+             updated_at = NOW()
+           WHERE id = ? AND tenant_id = ?
+           RETURNING *`,
+          [
+            def.name,
+            def.paper_width,
+            def.numbering_mode,
+            def.timezone,
+            nextVersion,
+            JSON.stringify(def.config_json),
+            JSON.stringify(def.config_json),
+            nextVersion,
+            req.auth?.userId ? String(req.auth.userId) : null,
+            existingId,
+            tenantId,
+          ]
+        );
+        restoredTemplate = updatedRows?.[0] || { id: existingId, ...def };
+      } else {
+        const id = crypto.randomUUID();
+        const [inserted] = await pool.query(
+          `INSERT INTO print_templates (
+             id, tenant_id, branch_id, document_type, name, paper_width, numbering_mode, timezone,
+             status, is_default, version, config_json, published_config_json, published_version,
+             updated_by_user_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'published', TRUE, 1, ?, ?, 1, ?, NOW(), NOW())
+           RETURNING *`,
+          [
+            id,
+            tenantId,
+            branchId,
+            documentType,
+            def.name,
+            def.paper_width,
+            def.numbering_mode,
+            def.timezone,
+            JSON.stringify(def.config_json),
+            JSON.stringify(def.config_json),
+            req.auth?.userId ? String(req.auth.userId) : null,
+          ]
+        );
+        restoredTemplate = inserted?.[0] || { id, ...def };
+      }
+
+      res.json({ template: restoredTemplate });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }

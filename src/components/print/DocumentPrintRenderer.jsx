@@ -1,4 +1,5 @@
 import React from 'react';
+import { QRCodeSVG } from '../../utils/qrCodeGenerator';
 
 const SIZE_MAP = {
   sm: { fontSize: '10px', heading: '12px', turnNum: '32px' },
@@ -88,6 +89,9 @@ export function DocumentPrintRenderer({
             }}
           >
             {businessName}
+            {docType === 'ticket_venta' && cfg.title_text && (
+              <div style={{ fontSize: '11px', fontWeight: 800, marginTop: '2px', letterSpacing: '0.06em' }}>{cfg.title_text}</div>
+            )}
             {cfg.subtitle_text && (
               <div style={{ fontSize: '10px', fontWeight: 700, marginTop: '2px', letterSpacing: '0.08em' }}>{cfg.subtitle_text}</div>
             )}
@@ -140,18 +144,18 @@ export function DocumentPrintRenderer({
         if (docType === 'ticket_venta') {
           const [datePart, timePart] = formattedDate.split(',').map((s) => s.trim());
           return (
-            <div key="datetime" style={{ textAlign: 'left', fontSize: sizes.fontSize, lineHeight: 1.35, marginBottom: '2px', color: '#000000', borderTop: '1.5px dotted #000000', paddingTop: '5px' }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 800, minWidth: '72px' }}>TICKET No.:</span>
+            <div key="datetime" style={{ textAlign: align, fontSize: sizes.fontSize, lineHeight: 1.35, marginBottom: '2px', color: '#000000', borderTop: '1.5px dotted #000000', paddingTop: '5px' }}>
+              <div style={{ display: 'flex', justifyContent: align === 'center' ? 'center' : (align === 'right' ? 'flex-end' : 'flex-start'), alignItems: 'baseline', marginBottom: '2px', gap: '4px' }}>
+                <span style={{ fontWeight: 800, minWidth: align === 'left' ? '72px' : undefined }}>TICKET No.:</span>
                 <span style={{ fontWeight: 900, fontSize: sizes.heading }}>{data.ticket_number || 'SD-0251'}</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 800, minWidth: '48px' }}>FECHA:</span>
-                <span style={{ borderBottom: '1px solid #000000', flex: 1, paddingLeft: '3px', fontWeight: 600 }}>{datePart || formattedDate}</span>
+              <div style={{ display: 'flex', justifyContent: align === 'center' ? 'center' : (align === 'right' ? 'flex-end' : 'flex-start'), alignItems: 'baseline', marginBottom: '2px', gap: '4px' }}>
+                <span style={{ fontWeight: 800, minWidth: align === 'left' ? '48px' : undefined }}>FECHA:</span>
+                <span style={{ borderBottom: '1px solid #000000', flex: align === 'left' ? 1 : undefined, paddingLeft: '3px', paddingRight: '3px', fontWeight: 600 }}>{datePart || formattedDate}</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 800, minWidth: '48px' }}>HORA:</span>
-                <span style={{ borderBottom: '1px solid #000000', flex: 1, paddingLeft: '3px', fontWeight: 600 }}>{timePart || '08:28 p. m.'}</span>
+              <div style={{ display: 'flex', justifyContent: align === 'center' ? 'center' : (align === 'right' ? 'flex-end' : 'flex-start'), alignItems: 'baseline', marginBottom: '2px', gap: '4px' }}>
+                <span style={{ fontWeight: 800, minWidth: align === 'left' ? '48px' : undefined }}>HORA:</span>
+                <span style={{ borderBottom: '1px solid #000000', flex: align === 'left' ? 1 : undefined, paddingLeft: '3px', paddingRight: '3px', fontWeight: 600 }}>{timePart || '08:28 p. m.'}</span>
               </div>
             </div>
           );
@@ -182,17 +186,18 @@ export function DocumentPrintRenderer({
       case 'customer':
         if (!data.customer_name && !isPreview && docType !== 'ticket_venta') return null;
         if (docType === 'ticket_venta') {
+          const rowJustify = align === 'center' ? 'center' : (align === 'right' ? 'flex-end' : 'flex-start');
           return (
-            <div key="customer" style={{ textAlign: 'left', fontSize: sizes.fontSize, lineHeight: 1.35, marginBottom: '6px', color: '#000000' }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 800, minWidth: '52px' }}>CLIENTE:</span>
-                <span style={{ borderBottom: '1px solid #000000', flex: 1, paddingLeft: '3px', fontWeight: 800, textTransform: 'uppercase' }}>
+            <div key="customer" style={{ textAlign: align, fontSize: sizes.fontSize, lineHeight: 1.35, marginBottom: '6px', color: '#000000' }}>
+              <div style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'baseline', marginBottom: '2px', gap: '4px' }}>
+                <span style={{ fontWeight: 800, minWidth: align === 'left' ? '52px' : undefined }}>CLIENTE:</span>
+                <span style={{ borderBottom: '1px solid #000000', flex: align === 'left' ? 1 : undefined, paddingLeft: '3px', paddingRight: '3px', fontWeight: 800, textTransform: 'uppercase' }}>
                   {data.customer_name || (isPreview ? 'CAE' : '________________')}
                 </span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'baseline' }}>
-                <span style={{ fontWeight: 800, minWidth: '88px' }}>{cfg.staff_label || 'ATENDIDO POR:'}</span>
-                <span style={{ borderBottom: '1px solid #000000', flex: 1, paddingLeft: '3px', fontWeight: 600 }}>
+              <div style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'baseline', gap: '4px' }}>
+                <span style={{ fontWeight: 800, minWidth: align === 'left' ? '88px' : undefined }}>{cfg.staff_label || 'ATENDIDO POR:'}</span>
+                <span style={{ borderBottom: '1px solid #000000', flex: align === 'left' ? 1 : undefined, paddingLeft: '3px', paddingRight: '3px', fontWeight: 600 }}>
                   {data.staff_name || (isPreview ? 'Personal en turno' : '________________')}
                 </span>
               </div>
@@ -228,7 +233,7 @@ export function DocumentPrintRenderer({
               {cfg.show_benefits_box === true && (
                 <div style={{ border: '1.5px solid #000000', borderRadius: '4px', display: 'flex', marginBottom: '6px', padding: '4px 5px', fontSize: '8px' }}>
                   <div style={{ flex: 1, borderRight: '1px solid #000000', paddingRight: '4px', fontWeight: 700 }}>
-                    MEMBRESÍA ACTIVO<br />Lavado disp.
+                    MEMBRESÍA ACTIVA<br />Lavado disp.
                   </div>
                   <div style={{ flex: 1, paddingLeft: '5px', fontWeight: 700 }}>
                     SEMANA CUMPLEAÑOS<br />15% DESC. DISPONIBLE
@@ -298,8 +303,9 @@ export function DocumentPrintRenderer({
       case 'totals':
         if (docType === 'ticket_venta' && cfg.checklist_mode !== 'cart_items') {
           if (cfg.show_total_box === false) return null;
+          const totalJustify = align === 'left' ? 'flex-start' : (align === 'center' ? 'center' : 'space-between');
           return (
-            <div key="totals" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '8px 0', color: '#000000' }}>
+            <div key="totals" style={{ display: 'flex', justifyContent: totalJustify, alignItems: 'center', gap: '8px', margin: '8px 0', color: '#000000', textAlign: align }}>
               <span style={{ fontSize: sizes.heading, fontWeight: 900 }}>TOTAL RD$</span>
               <span style={{ border: '1.5px solid #000000', width: '78px', height: '20px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: sizes.fontSize }}>
                 {data.total || ''}
@@ -317,13 +323,20 @@ export function DocumentPrintRenderer({
           </div>
         );
 
-      case 'qr':
+      case 'qr': {
         if (cfg.show_qr_menu === false) return null;
+        const qrValue = cfg.qr_url || data.qr_url || (typeof window !== 'undefined' ? window.location.origin : 'https://etereasapp.com');
+        const qrJustify = align === 'left' ? 'flex-start' : (align === 'right' ? 'flex-end' : 'center');
         return (
-          <div key="qr" style={{ textAlign: align, fontSize: '9px', margin: '6px 0', color: '#000000', fontWeight: 700 }}>
-            {data.qr_note || '[QR] MENÚ DE SERVICIOS'}
+          <div key="qr" style={{ display: 'flex', justifyContent: qrJustify, alignItems: 'center', gap: '8px', margin: '6px 0', color: '#000000' }}>
+            <QRCodeSVG value={qrValue} size={52} level="L" includeMargin={false} />
+            <div style={{ height: '30px', borderLeft: '1.5px solid #000000' }} />
+            <div style={{ fontSize: '8.5px', fontWeight: 800, lineHeight: 1.25, textAlign: 'left', letterSpacing: '0.06em' }}>
+              {data.qr_note || (<>MENÚ DE<br />SERVICIOS</>)}
+            </div>
           </div>
         );
+      }
 
       case 'footer':
         return (
@@ -375,6 +388,9 @@ export function DocumentPrintRenderer({
             box-shadow: none !important;
             border: none !important;
           }
+          .no-print-preview-badge {
+            display: none !important;
+          }
           @page {
             margin: 0;
           }
@@ -396,6 +412,7 @@ export function DocumentPrintRenderer({
       >
         {isPreview && (
           <div
+            className="no-print-preview-badge"
             style={{
               textAlign: 'center',
               fontSize: '9px',
@@ -407,6 +424,16 @@ export function DocumentPrintRenderer({
             }}
           >
             VISTA PREVIA · DATOS DE EJEMPLO
+          </div>
+        )}
+        {docType === 'ticket_venta' && !blocks.some((b) => b.id === 'business_name' && b.visible !== false) && (cfg.title_text || cfg.subtitle_text) && (
+          <div style={{ textAlign: 'center', marginBottom: '4px', color: '#000000' }}>
+            {cfg.title_text && (
+              <div style={{ fontSize: '12px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em' }}>{cfg.title_text}</div>
+            )}
+            {cfg.subtitle_text && (
+              <div style={{ fontSize: '10px', fontWeight: 700, marginTop: '2px', letterSpacing: '0.08em' }}>{cfg.subtitle_text}</div>
+            )}
           </div>
         )}
         {blocks.map(renderBlock)}

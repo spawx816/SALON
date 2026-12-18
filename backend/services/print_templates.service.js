@@ -196,22 +196,51 @@ function sanitizeTemplateConfig(rawConfig, documentType) {
         }))
     : [];
 
+  const blockVisibleMap = new Map(sanitizedBlocks.map((b) => [b.id, Boolean(b.visible)]));
+  const hasIncomingBlocks = Array.isArray(src.blocks) && src.blocks.length > 0;
+  const resolveFlagWithBlock = (blockId, flagKey, fallbackVal = false) => {
+    if (hasIncomingBlocks && blockVisibleMap.has(blockId)) {
+      return blockVisibleMap.get(blockId);
+    }
+    if (src[flagKey] !== undefined) return Boolean(src[flagKey]);
+    if (baseDefault.config_json[flagKey] !== undefined) return Boolean(baseDefault.config_json[flagKey]);
+    if (blockVisibleMap.has(blockId)) return blockVisibleMap.get(blockId);
+    return Boolean(fallbackVal);
+  };
+
+  const resolvedShowLogo = resolveFlagWithBlock('logo', 'show_logo', true);
+  const resolvedShowTotalBox = resolveFlagWithBlock('totals', 'show_total_box', false);
+  const resolvedShowQrMenu = resolveFlagWithBlock('qr', 'show_qr_menu', false);
+
+  // Mantener consistencia bidireccional entre los flags raíz y la visibilidad de cada bloque
+  const syncedBlocks = sanitizedBlocks.map((b) => {
+    if (b.id === 'logo') return { ...b, visible: resolvedShowLogo };
+    if (b.id === 'totals') return { ...b, visible: resolvedShowTotalBox };
+    if (b.id === 'qr') return { ...b, visible: resolvedShowQrMenu };
+    return b;
+  });
+
+  const defaultStaffLabel = baseDefault.config_json.staff_label || 'ATENDIDO POR:';
+  const defaultChecklistStyle = ['price_line', 'checkbox_price', 'checkbox_only'].includes(baseDefault.config_json.checklist_style)
+    ? baseDefault.config_json.checklist_style
+    : 'price_line';
+
   return {
     monochrome: src.monochrome === undefined ? Boolean(baseDefault.config_json.monochrome) : Boolean(src.monochrome),
-    show_logo: src.show_logo === undefined ? Boolean(baseDefault.config_json.show_logo) : Boolean(src.show_logo),
+    show_logo: resolvedShowLogo,
     logo_url: sanitizeLogoUrl(src.logo_url),
     title_text: stripUnsafeText(src.title_text ?? baseDefault.config_json.title_text, 80),
-    subtitle_text: stripUnsafeText(src.subtitle_text ?? '', 80),
-    staff_label: stripUnsafeText(src.staff_label ?? 'RECEPCIONISTA:', 40) || 'RECEPCIONISTA:',
+    subtitle_text: stripUnsafeText(src.subtitle_text ?? baseDefault.config_json.subtitle_text ?? '', 80),
+    staff_label: stripUnsafeText(src.staff_label ?? defaultStaffLabel, 40) || defaultStaffLabel,
     footer_text: stripUnsafeText(src.footer_text ?? baseDefault.config_json.footer_text, 240),
     checklist_mode: src.checklist_mode === 'cart_items' ? 'cart_items' : 'catalog_checklist',
-    checklist_style: ['price_line', 'checkbox_price', 'checkbox_only'].includes(src.checklist_style) ? src.checklist_style : 'price_line',
-    show_benefits_box: src.show_benefits_box === undefined ? true : Boolean(src.show_benefits_box),
-    show_total_box: src.show_total_box === undefined ? true : Boolean(src.show_total_box),
-    show_qr_menu: src.show_qr_menu === undefined ? true : Boolean(src.show_qr_menu),
+    checklist_style: ['price_line', 'checkbox_price', 'checkbox_only'].includes(src.checklist_style) ? src.checklist_style : defaultChecklistStyle,
+    show_benefits_box: src.show_benefits_box === undefined ? Boolean(baseDefault.config_json.show_benefits_box) : Boolean(src.show_benefits_box),
+    show_total_box: resolvedShowTotalBox,
+    show_qr_menu: resolvedShowQrMenu,
     qr_url: /^https:\/\//i.test(String(src.qr_url || '').trim()) ? String(src.qr_url).trim().slice(0, 300) : '',
     checklist_items: sanitizedChecklist,
-    blocks: sanitizedBlocks,
+    blocks: syncedBlocks,
   };
 }
 

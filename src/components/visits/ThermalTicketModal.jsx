@@ -78,15 +78,37 @@ export const ThermalTicketModal = ({
   const tplCfg = activeTemplate?.config_json || {};
   const paperWidth = activeTemplate?.paper_width || '80mm';
   const printSafeWidth = paperWidth === '58mm' ? '46mm' : '60mm';
+  const SIZE_MAP = {
+    sm: { fontSize: '9px', heading: '11px' },
+    md: { fontSize: '9.5px', heading: '13px' },
+    lg: { fontSize: '10.5px', heading: '16px' },
+    xl: { fontSize: '11.5px', heading: '18px' },
+  };
+  const DEFAULT_BLOCK_ORDER = [
+    { id: 'logo', visible: true, align: 'center', size: 'md' },
+    { id: 'business_name', visible: true, align: 'center', size: 'lg' },
+    { id: 'datetime', visible: true, align: 'left', size: 'sm' },
+    { id: 'customer', visible: true, align: 'left', size: 'sm' },
+    { id: 'items_table', visible: true, align: 'left', size: 'sm' },
+    { id: 'totals', visible: true, align: 'right', size: 'md' },
+    { id: 'qr', visible: true, align: 'center', size: 'sm' },
+    { id: 'footer', visible: true, align: 'center', size: 'sm' },
+  ];
+  const configuredBlocks = Array.isArray(tplCfg.blocks) && tplCfg.blocks.length > 0
+    ? tplCfg.blocks
+    : DEFAULT_BLOCK_ORDER;
   const customChecklist = Array.isArray(tplCfg.checklist_items) && tplCfg.checklist_items.length > 0
     ? tplCfg.checklist_items.map((it) => it.name)
     : null;
+  const isCartItemsMode = tplCfg.checklist_mode === 'cart_items' && !ticket.isHandwrittenWorksheet;
   const checklistStyle = ticket.isHandwrittenWorksheet
     ? 'checkbox_only'
     : (tplCfg.checklist_style || 'price_line');
   const showTotalBox = ticket.isHandwrittenWorksheet
     ? false
     : (tplCfg.show_total_box !== false);
+  const showLogoFlag = tplCfg.show_logo !== false;
+  const titleText = tplCfg.title_text || '';
   const staffLabel = tplCfg.staff_label || 'ATENDIDO POR:';
   const subtitleText = tplCfg.subtitle_text || '';
   const customQrUrl = tplCfg.qr_url || '';
@@ -107,6 +129,353 @@ export const ThermalTicketModal = ({
     ticket.receipt_footer ||
     branding?.receipt_footer ||
     '¡Gracias por preferirnos! ♡';
+
+  const rncEmisor = ticket.rncEmisor || ticket.rnc || branding?.rnc || '';
+  const rawDate = ticket.dateFormatted || new Date().toLocaleDateString('es-DO', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const dgiiFechaEmision = rawDate.replace(/\//g, '-');
+  const dgiiFechaFirma = `${dgiiFechaEmision}%20${encodeURIComponent(
+    new Date().toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  )}`;
+  const qrFallbackUrl = customQrUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+
+  const matchServiceForRow = (srvName) => {
+    const list = Array.isArray(ticket.services) ? ticket.services : [];
+    const target = String(srvName || '').toLowerCase().trim();
+    if (!target || list.length === 0) return null;
+    const exact = list.find((s) => String(s?.nombre || s?.name || '').toLowerCase().trim() === target);
+    if (exact) return exact;
+    const partials = list.filter((s) => {
+      const candidate = String(s?.nombre || s?.name || '').toLowerCase().trim();
+      return candidate && (candidate.includes(target) || target.includes(candidate));
+    });
+    return partials.length === 1 ? partials[0] : null;
+  };
+
+  const hasVisibleBusinessNameBlock = configuredBlocks.some((b) => b.id === 'business_name' && b.visible !== false);
+
+  const renderThermalBlock = (block) => {
+    if (!block) return null;
+    const align = block.align || 'left';
+    const sizes = SIZE_MAP[block.size] || SIZE_MAP.sm;
+    const rowJustify = align === 'center' ? 'center' : (align === 'right' ? 'flex-end' : 'flex-start');
+
+    switch (block.id) {
+      case 'logo':
+        if (block.visible === false || !showLogoFlag || !logoUrl) return null;
+        return (
+          <div key="logo" style={{ textAlign: align, marginBottom: '4px' }}>
+            <img
+              src={logoUrl}
+              alt={businessName}
+              style={{ maxWidth: '140px', maxHeight: '42px', objectFit: 'contain', filter: 'grayscale(100%) contrast(200%)' }}
+            />
+          </div>
+        );
+
+      case 'business_name':
+        if (block.visible === false) return null;
+        return (
+          <div key="business_name" style={{ textAlign: align, marginBottom: '6px' }}>
+            <div style={{
+              fontSize: sizes.heading,
+              fontWeight: 900,
+              letterSpacing: '1.5px',
+              lineHeight: '1.1',
+              textTransform: 'uppercase',
+              fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+            }}>
+              {businessName}
+            </div>
+            {titleText ? (
+              <div style={{ fontSize: '10px', fontWeight: 800, letterSpacing: '0.8px', marginTop: '2px', textTransform: 'uppercase' }}>
+                {titleText}
+              </div>
+            ) : null}
+            {subtitleText ? (
+              <div style={{
+                fontSize: '9.5px',
+                fontWeight: 800,
+                letterSpacing: '1.2px',
+                marginTop: '2px',
+                color: '#000000',
+                textTransform: 'uppercase'
+              }}>
+                {subtitleText}
+              </div>
+            ) : null}
+            {receiptHeader ? (
+              <div style={{
+                fontSize: '9px',
+                fontWeight: 700,
+                letterSpacing: '1px',
+                marginTop: '2px',
+                color: '#000000',
+                textTransform: 'uppercase'
+              }}>
+                {receiptHeader}
+              </div>
+            ) : null}
+          </div>
+        );
+
+      case 'datetime':
+        if (block.visible === false) return null;
+        return (
+          <div key="datetime" style={{ textAlign: align, fontSize: sizes.fontSize, lineHeight: '1.35', marginBottom: '3px', borderTop: '1.5px dotted #000000', paddingTop: '5px' }}>
+            <div style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'baseline', marginBottom: '2px', gap: '4px' }}>
+              <span style={{ fontWeight: 800, minWidth: align === 'left' ? '78px' : undefined }}>TICKET No.:</span>
+              <span style={{ fontWeight: 900, fontSize: '12px', letterSpacing: '0.5px' }}>
+                {ticket.ticketNumber || 'SD-0251'}
+              </span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'baseline', marginBottom: '2px', gap: '4px' }}>
+              <span style={{ fontWeight: 800, minWidth: align === 'left' ? '50px' : undefined }}>FECHA:</span>
+              <span style={{ borderBottom: '1px solid #000000', flex: align === 'left' ? 1 : undefined, paddingLeft: '3px', paddingRight: '3px', fontWeight: 600 }}>
+                {rawDate}
+              </span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'baseline', marginBottom: '2px', gap: '4px' }}>
+              <span style={{ fontWeight: 800, minWidth: align === 'left' ? '50px' : undefined }}>HORA:</span>
+              <span style={{ borderBottom: '1px solid #000000', flex: align === 'left' ? 1 : undefined, paddingLeft: '3px', paddingRight: '3px', fontWeight: 600 }}>
+                {ticket.timeFormatted || new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true })}
+              </span>
+            </div>
+            {ticket.ncf && !ticket.isPrecuenta && (
+              <div style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'baseline', marginBottom: '2px', background: '#f8fafc', border: '1px solid #000000', padding: '1px 3px', borderRadius: '2px', gap: '4px' }}>
+                <span style={{ fontWeight: 900, minWidth: align === 'left' ? '50px' : undefined }}>
+                  {String(ticket.ncf).toUpperCase().startsWith('E') ? 'e-NCF:' : 'NCF:'}
+                </span>
+                <span style={{ fontWeight: 900, fontSize: '11px', letterSpacing: '0.5px' }}>
+                  {ticket.ncf}
+                </span>
+              </div>
+            )}
+          </div>
+        );
+
+      case 'customer':
+        if (block.visible === false) return null;
+        return (
+          <div key="customer" style={{ textAlign: align, fontSize: sizes.fontSize, lineHeight: '1.35', marginBottom: '5px' }}>
+            <div style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'baseline', marginBottom: '2px', gap: '4px' }}>
+              <span style={{ fontWeight: 800, minWidth: align === 'left' ? '55px' : undefined }}>CLIENTE:</span>
+              <span style={{ borderBottom: '1px solid #000000', flex: align === 'left' ? 1 : undefined, paddingLeft: '3px', paddingRight: '3px', fontWeight: 800, textTransform: 'uppercase', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {ticket.clientName || 'CLIENTE GENERAL'}
+              </span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'baseline', gap: '4px' }}>
+              <span style={{ fontWeight: 800, minWidth: align === 'left' ? '90px' : undefined }}>{staffLabel}</span>
+              <span style={{ borderBottom: '1px solid #000000', flex: align === 'left' ? 1 : undefined, paddingLeft: '3px', paddingRight: '3px', fontWeight: 600, textTransform: 'capitalize' }}>
+                {ticket.receptionistName || currentUser?.nombre || currentUser?.name || 'Staff Recepción'}
+              </span>
+            </div>
+          </div>
+        );
+
+      case 'items_table': {
+        if (block.visible === false) return null;
+        const benefitsNode = showBenefitsBox ? (
+          <div style={{
+            border: '1.5px solid #000000',
+            borderRadius: '4px',
+            display: 'flex',
+            margin: '5px 0 7px 0',
+            padding: '4px 5px',
+            alignItems: 'center'
+          }}>
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '4px', borderRight: '1.5px solid #000000', paddingRight: '4px' }}>
+              <span style={{ fontSize: '14px', lineHeight: 1 }}>💎</span>
+              <div style={{ fontSize: '7px', lineHeight: 1.15 }}>
+                <div style={{ fontWeight: 900, textTransform: 'uppercase' }}>MEMBRESÍA ACTIVA</div>
+                <div style={{ fontSize: '9.5px', fontWeight: 900, marginTop: '1px' }}>
+                  {ticket.isPlanBeauty ? (ticket.planWashesAvailable ? `${ticket.planWashesAvailable} disp.` : 'Lavado disp.') : 'Lavado disp.'}
+                </div>
+              </div>
+            </div>
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '4px', paddingLeft: '5px' }}>
+              <span style={{ fontSize: '14px', lineHeight: 1 }}>📅</span>
+              <div style={{ fontSize: '7px', lineHeight: 1.15 }}>
+                <div style={{ fontWeight: 900, textTransform: 'uppercase' }}>SEMANA CUMPLEAÑOS</div>
+                <div style={{ fontSize: '7.5px', fontWeight: 800, marginTop: '1px' }}>
+                  15% DESC. DISPONIBLE
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null;
+
+        if (isCartItemsMode && Array.isArray(ticket.services) && ticket.services.length > 0) {
+          return (
+            <div key="items_table">
+              {benefitsNode}
+              <div style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                fontWeight: 900,
+                fontSize: sizes.fontSize,
+                letterSpacing: '0.6px',
+                borderBottom: '1.5px solid #000000',
+                paddingBottom: '2px',
+                marginBottom: '4px'
+              }}>
+                <span>DETALLE</span>
+                <span>IMPORTE</span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginBottom: '6px' }}>
+                {ticket.services.map((srv, idx) => {
+                  const qty = Number(srv?.cantidad || srv?.qty || 1);
+                  const lineTotal = Number(srv?.subtotal ?? (Number(srv?.precio || srv?.price || 0) * qty));
+                  return (
+                    <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', fontSize: sizes.fontSize, gap: '6px' }}>
+                      <span style={{ fontWeight: 600, color: '#000000', flex: 1 }}>
+                        {qty > 1 ? `${qty}x ` : ''}{srv?.nombre || srv?.name || 'Servicio'}
+                      </span>
+                      <span style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>
+                        RD$ {lineTotal.toLocaleString('es-DO', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        }
+
+        const checklistRows = customChecklist || (tenantServices.length > 0 ? tenantServices : [
+          '________________________',
+          '________________________',
+          '________________________',
+          '________________________',
+          '________________________',
+          '________________________',
+        ]);
+
+        return (
+          <div key="items_table">
+            {benefitsNode}
+            <div style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              fontWeight: 900,
+              fontSize: sizes.fontSize,
+              letterSpacing: '0.8px',
+              borderBottom: '1.5px solid #000000',
+              paddingBottom: '2px',
+              marginBottom: '3px'
+            }}>
+              <span>SERVICIO</span>
+              <span style={{ paddingRight: '4px' }}>
+                {checklistStyle === 'checkbox_only' ? 'MARCAR' : 'PRECIO'}
+              </span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {checklistRows.map((srv, idx) => {
+                const matchedService = matchServiceForRow(srv);
+                return (
+                  <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: sizes.fontSize, padding: '2px 0' }}>
+                    <span style={{ fontWeight: 600, color: '#000000' }}>
+                      {checklistStyle === 'checkbox_price' ? '☐ ' : ''}{srv}
+                    </span>
+                    {checklistStyle === 'checkbox_only' ? (
+                      <span style={{ display: 'inline-block', width: '11px', height: '11px', border: '1.3px solid #000000', marginRight: '10px', flexShrink: 0 }} />
+                    ) : (
+                      <div style={{ display: 'flex', alignItems: 'baseline', minWidth: '74px', justifyContent: 'flex-end', paddingRight: '2px' }}>
+                        <span style={{ fontWeight: 700, marginRight: '3px', fontSize: '8px' }}>RD$</span>
+                        <span style={{ borderBottom: '1px solid #777777', width: '46px', display: 'inline-block', textAlign: 'right', fontWeight: 800, fontSize: '8.5px' }}>
+                          {matchedService?.precio ? Number(matchedService.precio).toLocaleString('es-DO') : ''}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      }
+
+      case 'totals':
+        if (block.visible === false || !showTotalBox) return null;
+        return (
+          <div key="totals" style={{ display: 'flex', justifyContent: align === 'left' ? 'flex-start' : (align === 'center' ? 'center' : 'space-between'), alignItems: 'center', gap: '8px', margin: '7px 0 5px 0', paddingTop: '2px' }}>
+            <span style={{ fontSize: sizes.heading, fontWeight: 900, letterSpacing: '0.5px' }}>
+              TOTAL RD$
+            </span>
+            <div style={{
+              border: '1.5px solid #000000',
+              width: '85px',
+              height: '20px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontWeight: 900,
+              fontSize: sizes.fontSize,
+              marginRight: '2px'
+            }}>
+              {ticket.totalAmount ? `RD$ ${Number(ticket.totalAmount).toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : ''}
+            </div>
+          </div>
+        );
+
+      case 'qr': {
+        const mustShowFiscalQr = Boolean(ticket.ncf || ticket.qrUrl);
+        if (!mustShowFiscalQr && (block.visible === false || !showQrMenu)) return null;
+        const qrValue =
+          (ticket.qrUrl && ticket.qrUrl.replace('https://fc.dgii.gov.do/eCF/ConsultaTimbre?', 'https://ecf.dgii.gov.do/eCF/ConsultaTimbre?')) ||
+          (ticket.ncf
+            ? (ticket.ncf.startsWith('E32') && Number(ticket.totalAmount || 0) < 250000
+                ? `https://fc.dgii.gov.do/eCF/ConsultaTimbreFC?RncEmisor=${rncEmisor}&ENCF=${ticket.ncf}&MontoTotal=${Number(ticket.totalAmount || 0).toFixed(2)}&CodigoSeguridad=${ticket.securityCode || '000000'}`
+                : `https://ecf.dgii.gov.do/eCF/ConsultaTimbre?RncEmisor=${rncEmisor}&RncComprador=${ticket.clientRnc || ''}&ENCF=${ticket.ncf}&MontoTotal=${Number(ticket.totalAmount || 0).toFixed(2)}&FechaEmision=${dgiiFechaEmision}&FechaFirma=${dgiiFechaFirma}&CodigoSeguridad=${ticket.securityCode || '000000'}`)
+            : qrFallbackUrl);
+        if (!qrValue) return null;
+        return (
+          <div key="qr" style={{ display: 'flex', justifyContent: rowJustify, alignItems: 'center', gap: '8px', margin: '6px 0 4px 0' }}>
+            <div style={{ background: '#ffffff', padding: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <QRCodeSVG
+                value={qrValue}
+                size={58}
+                level="L"
+                includeMargin={false}
+              />
+            </div>
+            <div style={{ height: '34px', borderLeft: '1.5px solid #000000' }} />
+            <div style={{
+              fontSize: '8.5px',
+              fontWeight: 900,
+              letterSpacing: '1px',
+              lineHeight: '1.3',
+              textAlign: 'left'
+            }}>
+              {ticket.ncf && !ticket.isPrecuenta ? (
+                <>TIMBRE FISCAL<br />DGII OFICIAL</>
+              ) : (
+                <>MENÚ DE<br />SERVICIOS</>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      case 'footer':
+        if (block.visible === false) return null;
+        return (
+          <div key="footer" style={{
+            textAlign: align,
+            marginTop: '4px',
+            fontFamily: '"Dancing Script", "Brush Script MT", "Caveat", cursive',
+            fontSize: block.size === 'lg' ? '18px' : (block.size === 'xl' ? '20px' : '16px'),
+            fontWeight: 700,
+            color: '#000000',
+            lineHeight: '1.2'
+          }}>
+            {receiptFooter}
+          </div>
+        );
+
+      default:
+        return null;
+    }
+  };
 
   return (
     <div style={{
@@ -207,56 +576,6 @@ export const ThermalTicketModal = ({
               boxSizing: 'border-box'
             }}
           >
-            {/* 1. CABECERA PRINCIPAL (MARCA DEL SALÓN / TENANT DINÁMICO) */}
-            <div style={{ textAlign: 'center', marginBottom: '6px' }}>
-              {logoUrl ? (
-                <div style={{ marginBottom: '4px' }}>
-                  <img
-                    src={logoUrl}
-                    alt={businessName}
-                    style={{ maxWidth: '140px', maxHeight: '42px', objectFit: 'contain', filter: 'grayscale(100%) contrast(200%)' }}
-                  />
-                </div>
-              ) : null}
-              <div style={{
-                fontSize: '16px',
-                fontWeight: 900,
-                letterSpacing: '1.5px',
-                lineHeight: '1.1',
-                textTransform: 'uppercase',
-                fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
-              }}>
-                {businessName}
-              </div>
-              {subtitleText ? (
-                <div style={{
-                  fontSize: '9.5px',
-                  fontWeight: 800,
-                  letterSpacing: '1.2px',
-                  marginTop: '2px',
-                  color: '#000000',
-                  textTransform: 'uppercase'
-                }}>
-                  {subtitleText}
-                </div>
-              ) : null}
-              {receiptHeader ? (
-                <div style={{
-                  fontSize: '9px',
-                  fontWeight: 700,
-                  letterSpacing: '1px',
-                  marginTop: '2px',
-                  color: '#000000',
-                  textTransform: 'uppercase'
-                }}>
-                  {receiptHeader}
-                </div>
-              ) : null}
-            </div>
-
-            {/* LÍNEA SEPARADORA PUNTEADA */}
-            <div style={{ borderBottom: '1.5px dotted #000000', margin: '5px 0 7px 0' }} />
-
             {/* BANNER PRECUENTA OBLIGATORIO */}
             {ticket.isPrecuenta && (
               <div style={{
@@ -275,212 +594,24 @@ export const ThermalTicketModal = ({
               </div>
             )}
 
-            {/* 2. METADATOS DEL TICKET */}
-            <div style={{ fontSize: '9.5px', lineHeight: '1.35', marginBottom: '5px' }}>
-              <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 800, minWidth: '78px' }}>TICKET No.:</span>
-                <span style={{ fontWeight: 900, fontSize: '12px', letterSpacing: '0.5px' }}>
-                  {ticket.ticketNumber || 'SD-0251'}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 800, minWidth: '50px' }}>FECHA:</span>
-                <span style={{ borderBottom: '1px solid #000000', flex: 1, paddingLeft: '3px', fontWeight: 600 }}>
-                  {ticket.dateFormatted || new Date().toLocaleDateString('es-DO', { day: '2-digit', month: '2-digit', year: 'numeric' })}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 800, minWidth: '50px' }}>HORA:</span>
-                <span style={{ borderBottom: '1px solid #000000', flex: 1, paddingLeft: '3px', fontWeight: 600 }}>
-                  {ticket.timeFormatted || new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit', hour12: true })}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px' }}>
-                <span style={{ fontWeight: 800, minWidth: '55px' }}>CLIENTE:</span>
-                <span style={{ borderBottom: '1px solid #000000', flex: 1, paddingLeft: '3px', fontWeight: 800, textTransform: 'uppercase', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {ticket.clientName || 'CLIENTE GENERAL'}
-                </span>
-              </div>
-
-              {ticket.ncf && !ticket.isPrecuenta && (
-                <div style={{ display: 'flex', alignItems: 'baseline', marginBottom: '2px', background: '#f8fafc', border: '1px solid #000000', padding: '1px 3px', borderRadius: '2px' }}>
-                  <span style={{ fontWeight: 900, minWidth: '50px' }}>
-                    {String(ticket.ncf).toUpperCase().startsWith('E') ? 'e-NCF:' : 'NCF:'}
-                  </span>
-                  <span style={{ fontWeight: 900, fontSize: '11px', letterSpacing: '0.5px' }}>
-                    {ticket.ncf}
-                  </span>
-                </div>
-              )}
-
-              <div style={{ display: 'flex', alignItems: 'baseline' }}>
-                <span style={{ fontWeight: 800, minWidth: '90px' }}>{staffLabel}</span>
-                <span style={{ borderBottom: '1px solid #000000', flex: 1, paddingLeft: '3px', fontWeight: 600, textTransform: 'capitalize' }}>
-                  {ticket.receptionistName || currentUser?.nombre || currentUser?.name || 'Staff Recepción'}
-                </span>
-              </div>
-            </div>
-
-            {/* 3. CAJA DE BENEFICIOS (MEMBRESÍA Y CUMPLEAÑOS) */}
-            {showBenefitsBox && (
-            <div style={{
-              border: '1.5px solid #000000',
-              borderRadius: '4px',
-              display: 'flex',
-              margin: '5px 0 7px 0',
-              padding: '4px 5px',
-              alignItems: 'center'
-            }}>
-              {/* Tarjeta Membresía */}
-              <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '4px', borderRight: '1.5px solid #000000', paddingRight: '4px' }}>
-                <span style={{ fontSize: '14px', lineHeight: 1 }}>💎</span>
-                <div style={{ fontSize: '7px', lineHeight: 1.15 }}>
-                  <div style={{ fontWeight: 900, textTransform: 'uppercase' }}>MEMBRESÍA ACTIVO</div>
-                  <div style={{ fontSize: '9.5px', fontWeight: 900, marginTop: '1px' }}>
-                    {ticket.isPlanBeauty ? (ticket.planWashesAvailable ? `${ticket.planWashesAvailable} disp.` : 'Lavado disp.') : 'Lavado disp.'}
+            {/* Título / Subtítulo si el bloque Nombre de empresa está oculto */}
+            {!hasVisibleBusinessNameBlock && (titleText || subtitleText) && (
+              <div style={{ textAlign: 'center', marginBottom: '4px' }}>
+                {titleText ? (
+                  <div style={{ fontSize: '11px', fontWeight: 900, letterSpacing: '0.8px', textTransform: 'uppercase' }}>
+                    {titleText}
                   </div>
-                </div>
-              </div>
-
-              {/* Tarjeta Cumpleaños */}
-              <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '4px', paddingLeft: '5px' }}>
-                <span style={{ fontSize: '14px', lineHeight: 1 }}>📅</span>
-                <div style={{ fontSize: '7px', lineHeight: 1.15 }}>
-                  <div style={{ fontWeight: 900, textTransform: 'uppercase' }}>SEMANA CUMPLEAÑOS</div>
-                  <div style={{ fontSize: '7.5px', fontWeight: 800, marginTop: '1px' }}>
-                    15% DESC. DISPONIBLE
+                ) : null}
+                {subtitleText ? (
+                  <div style={{ fontSize: '9.5px', fontWeight: 800, letterSpacing: '1.2px', marginTop: '2px', textTransform: 'uppercase' }}>
+                    {subtitleText}
                   </div>
-                </div>
+                ) : null}
               </div>
-            </div>
             )}
 
-            {/* 4. TABLA DE SERVICIOS PRE-IMPRESA */}
-            <div style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              fontWeight: 900,
-              fontSize: '9px',
-              letterSpacing: '0.8px',
-              borderBottom: '1.5px solid #000000',
-              paddingBottom: '2px',
-              marginBottom: '3px'
-            }}>
-              <span>SERVICIO</span>
-              <span style={{ paddingRight: '4px' }}>
-                {checklistStyle === 'checkbox_only' ? 'MARCAR' : 'PRECIO'}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {(customChecklist || (tenantServices.length > 0 ? tenantServices : [
-                '________________________',
-                '________________________',
-                '________________________',
-                '________________________',
-                '________________________',
-                '________________________',
-              ])).map((srv, idx) => {
-                const matchedService = ticket.services?.find?.(s =>
-                  s.nombre?.toLowerCase()?.trim() === srv.toLowerCase().trim() ||
-                  s.nombre?.toLowerCase()?.includes(srv.toLowerCase()) ||
-                  srv.toLowerCase()?.includes(s.nombre?.toLowerCase() || '')
-                );
-                return (
-                  <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9px', padding: '2px 0' }}>
-                    <span style={{ fontWeight: 600, color: '#000000' }}>
-                      {checklistStyle === 'checkbox_price' ? '☐ ' : ''}{srv}
-                    </span>
-                    {checklistStyle === 'checkbox_only' ? (
-                      <span style={{ display: 'inline-block', width: '11px', height: '11px', border: '1.3px solid #000000', marginRight: '10px', flexShrink: 0 }} />
-                    ) : (
-                      <div style={{ display: 'flex', alignItems: 'baseline', minWidth: '74px', justifyContent: 'flex-end', paddingRight: '2px' }}>
-                        <span style={{ fontWeight: 700, marginRight: '3px', fontSize: '8px' }}>RD$</span>
-                        <span style={{ borderBottom: '1px solid #777777', width: '46px', display: 'inline-block', textAlign: 'right', fontWeight: 800, fontSize: '8.5px' }}>
-                          {matchedService?.precio ? Number(matchedService.precio).toLocaleString('es-DO') : ''}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* 5. SECCIÓN TOTAL RD$ */}
-            {showTotalBox && (
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '7px 0 5px 0', paddingTop: '2px' }}>
-              <span style={{ fontSize: '13px', fontWeight: 900, letterSpacing: '0.5px' }}>
-                TOTAL RD$
-              </span>
-              <div style={{
-                border: '1.5px solid #000000',
-                width: '85px',
-                height: '20px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontWeight: 900,
-                fontSize: '10.5px',
-                marginRight: '2px'
-              }}>
-                {ticket.totalAmount ? `RD$ ${Number(ticket.totalAmount).toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : ''}
-              </div>
-            </div>
-            )}
-
-            {/* 6. PIE DEL TICKET CON QR REAL Y MENÚ DE SERVICIOS / DGII */}
-            {showQrMenu && (
-            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', margin: '6px 0 4px 0' }}>
-              <div style={{ background: '#ffffff', padding: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <QRCodeSVG 
-                  value={
-                    (ticket.qrUrl && ticket.qrUrl.replace('https://fc.dgii.gov.do/eCF/ConsultaTimbre?', 'https://ecf.dgii.gov.do/eCF/ConsultaTimbre?')) || 
-                    (ticket.ncf 
-                      ? (ticket.ncf.startsWith('E32') && Number(ticket.totalAmount || 0) < 250000
-                          ? `https://fc.dgii.gov.do/eCF/ConsultaTimbreFC?RncEmisor=131917038&ENCF=${ticket.ncf}&MontoTotal=${Number(ticket.totalAmount || 0).toFixed(2)}&CodigoSeguridad=${ticket.securityCode || '000000'}`
-                          : `https://ecf.dgii.gov.do/eCF/ConsultaTimbre?RncEmisor=131917038&RncComprador=${ticket.clientRnc || ''}&ENCF=${ticket.ncf}&MontoTotal=${Number(ticket.totalAmount || 0).toFixed(2)}&FechaEmision=05-11-2026&FechaFirma=05-11-2026%2008%3A53%3A42&CodigoSeguridad=${ticket.securityCode || '000000'}`)
-                      : (customQrUrl || 'https://planbeauty.do/servicios')
-                    )
-                  } 
-                  size={58} 
-                  level="L"
-                  includeMargin={false} 
-                />
-              </div>
-
-              <div style={{ height: '34px', borderLeft: '1.5px solid #000000' }} />
-
-              <div style={{
-                fontSize: '8.5px',
-                fontWeight: 900,
-                letterSpacing: '1px',
-                lineHeight: '1.3',
-                textAlign: 'left'
-              }}>
-                {ticket.ncf && !ticket.isPrecuenta ? (
-                  <>TIMBRE FISCAL<br />DGII OFICIAL</>
-                ) : (
-                  <>MENÚ DE<br />SERVICIOS</>
-                )}
-              </div>
-            </div>
-            )}
-
-            {/* Pie de agradecimiento de la empresa */}
-            <div style={{
-              textAlign: 'center',
-              marginTop: '4px',
-              fontFamily: '"Dancing Script", "Brush Script MT", "Caveat", cursive',
-              fontSize: '16px',
-              fontWeight: 700,
-              color: '#000000',
-              lineHeight: '1.2'
-            }}>
-              {receiptFooter}
-            </div>
+            {/* Bloques renderizados en el orden, visibilidad, alineación y tamaño configurados */}
+            {configuredBlocks.map(renderThermalBlock)}
           </div>
         </div>
 
@@ -499,7 +630,7 @@ export const ThermalTicketModal = ({
             style={{ flex: 1.5, padding: '0.65rem', borderRadius: '8px', border: 'none', background: '#be185d', color: '#ffffff', fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', cursor: 'pointer', boxShadow: '0 4px 12px rgba(190,24,93,0.3)' }}
           >
             <Printer size={16} />
-            <span>Imprimir Ticket (80mm)</span>
+            <span>Imprimir Ticket ({paperWidth})</span>
           </button>
         </div>
       </div>
