@@ -9,6 +9,7 @@ import {
 import { dataService } from '../../utils/dataService';
 import { useAuth } from '../../context/AuthContext';
 import { hasUiPermission } from '../../utils/rbacCatalog';
+import { downloadServicesExcelTemplate, parseServicesExcelFile } from '../../utils/serviceExcelTemplate';
 
 const ServiceManagement = () => {
   const { user, isAdmin } = useAuth();
@@ -54,6 +55,8 @@ const ServiceManagement = () => {
   const [bulkText, setBulkText] = useState('');
   const [parsedItems, setParsedItems] = useState([]);
   const [bulkLoading, setBulkLoading] = useState(false);
+  const [excelBusy, setExcelBusy] = useState(false);
+  const [uploadedFileName, setUploadedFileName] = useState('');
 
   const [categoriesList, setCategoriesList] = useState([]);
   const [commissionCategories, setCommissionCategories] = useState([]);
@@ -329,16 +332,54 @@ const ServiceManagement = () => {
     setParsedItems(items);
   };
 
-  const handleFileUpload = (e) => {
-    const file = e.target.files[0];
+  const handleDownloadExcelTemplate = async () => {
+    setExcelBusy(true);
+    try {
+      await downloadServicesExcelTemplate(activeCommissionCategories);
+    } catch (err) {
+      alert('No se pudo generar la plantilla Excel: ' + (err?.message || err));
+    } finally {
+      setExcelBusy(false);
+    }
+  };
+
+  const handleFileUpload = async (e) => {
+    const file = e.target.files?.[0];
     if (!file) return;
+    const fileName = file.name || '';
+    const lowerName = fileName.toLowerCase();
+
+    if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls')) {
+      setExcelBusy(true);
+      try {
+        const buffer = await file.arrayBuffer();
+        const items = await parseServicesExcelFile(buffer, activeCommissionCategories);
+        if (!items.length) {
+          alert('No se encontraron filas válidas en el archivo Excel. Asegúrate de completar la columna "Nombre *".');
+          setParsedItems([]);
+          setUploadedFileName('');
+        } else {
+          setParsedItems(items);
+          setUploadedFileName(fileName);
+          setBulkText('');
+        }
+      } catch (err) {
+        alert('Error al leer el archivo Excel: ' + (err?.message || 'Formato inválido. Usa la plantilla .xlsx descargable.'));
+      } finally {
+        setExcelBusy(false);
+        e.target.value = '';
+      }
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target.result;
+      setUploadedFileName(fileName);
       handleParseBulkText(content);
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleLoadSampleBulkData = () => {
@@ -1265,43 +1306,68 @@ Shampoo Hidratante 500ml,${cat3},1450,Producto,Si`;
             </div>
 
             <div style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: '12px', padding: '0.875rem 1rem', marginBottom: '1.25rem', fontSize: '0.8rem', color: '#0369a1', lineHeight: 1.45 }}>
-              <strong>💡 Formato Admitido (mismos campos que el formulario manual):</strong> Puedes copiar y pegar desde <strong>Excel</strong> o CSV con las columnas: <br />
-              <code>Nombre, Categoría, Precio, Tipo (opcional: Servicio/Producto), Aplica ITBIS (opcional: Si/No)</code>
+              <strong>💡 Recomendado — Plantilla Visual en Excel (.xlsx):</strong> Descarga la plantilla con columnas detalladas, ejemplos, pestaña de <strong>Instrucciones</strong> y menús desplegables (Categoría, Tipo e ITBIS) para evitar errores. También puedes pegar texto desde Excel o subir CSV.
+              <div style={{ marginTop: '0.35rem', fontSize: '0.75rem', color: '#0c4a6e' }}>
+                <strong>Obligatorias:</strong> Nombre, Categoría, Precio Venta · <strong>Opcionales:</strong> Tipo, Aplica ITBIS, Costo, Duración, SKU, Subcategoría
+              </div>
               {activeCommissionCategories.length > 0 && (
-                <div style={{ marginTop: '0.4rem', fontSize: '0.75rem', color: '#0c4a6e' }}>
+                <div style={{ marginTop: '0.35rem', fontSize: '0.75rem', color: '#0c4a6e' }}>
                   <strong>Categorías activas:</strong> {activeCommissionCategories.map(c => c.nombre).join(', ')}
                 </div>
               )}
             </div>
 
             {/* ACTION TOOLBAR INSIDE BULK MODAL */}
-            <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem' }}>
-              <label style={{ flex: 1, background: '#f1f5f9', border: '1px dashed #cbd5e1', padding: '0.6rem 1rem', borderRadius: '10px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', fontSize: '0.8rem', fontWeight: 700, color: '#334155' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.65rem', marginBottom: '1rem' }}>
+              <button
+                type="button"
+                onClick={handleDownloadExcelTemplate}
+                disabled={excelBusy}
+                style={{ flex: '1.2 1 200px', background: '#059669', border: '1px solid #047857', color: '#ffffff', padding: '0.65rem 1rem', borderRadius: '10px', fontSize: '0.8rem', fontWeight: 800, cursor: excelBusy ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem', opacity: excelBusy ? 0.75 : 1 }}
+              >
+                <Download size={16} />
+                <span>{excelBusy ? 'Generando...' : 'Descargar Plantilla Excel (.xlsx)'}</span>
+              </button>
+
+              <label style={{ flex: '1 1 180px', background: '#f1f5f9', border: '1px dashed #94a3b8', padding: '0.65rem 1rem', borderRadius: '10px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.45rem', fontSize: '0.8rem', fontWeight: 700, color: '#334155' }}>
                 <Upload size={16} />
-                <span>Subir Archivo (.csv / .txt)</span>
-                <input type="file" accept=".csv,.txt,.json" onChange={handleFileUpload} style={{ display: 'none' }} />
+                <span>Subir Excel (.xlsx) o CSV</span>
+                <input type="file" accept=".xlsx,.xls,.csv,.txt,.json" onChange={handleFileUpload} style={{ display: 'none' }} />
               </label>
 
               <button
                 type="button"
                 onClick={handleLoadSampleBulkData}
-                style={{ background: '#fdf2f8', border: '1px solid #fbcfe8', color: '#be185d', padding: '0.6rem 1rem', borderRadius: '10px', fontSize: '0.8rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                style={{ background: '#fdf2f8', border: '1px solid #fbcfe8', color: '#be185d', padding: '0.65rem 0.9rem', borderRadius: '10px', fontSize: '0.8rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
               >
                 <FileText size={16} />
-                <span>Cargar Datos de Ejemplo</span>
+                <span>Ejemplo rápido</span>
               </button>
             </div>
+
+            {uploadedFileName && (
+              <div style={{ marginBottom: '0.85rem', padding: '0.5rem 0.75rem', borderRadius: '8px', background: '#ecfdf5', border: '1px solid #a7f3d0', fontSize: '0.78rem', color: '#065f46', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                <span><strong>Archivo cargado:</strong> {uploadedFileName}</span>
+                <button
+                  type="button"
+                  onClick={() => { setUploadedFileName(''); setParsedItems([]); }}
+                  style={{ background: 'transparent', border: 'none', color: '#065f46', fontWeight: 800, cursor: 'pointer', fontSize: '0.75rem' }}
+                >
+                  Quitar
+                </button>
+              </div>
+            )}
 
             {/* TEXTAREA FOR DIRECT PASTE */}
             <div style={{ marginBottom: '1.25rem' }}>
               <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 800, color: '#334155', marginBottom: '0.35rem' }}>
-                Pega tus datos estructurados aquí:
+                O pega tus datos estructurados aquí:
               </label>
               <textarea
-                rows={6}
+                rows={4}
                 placeholder="Nombre, Categoría, Precio, Tipo, Aplica ITBIS&#10;Corte de Dama, Peluquería, 1200, Servicio, No&#10;Shampoo 500ml, Productos, 1450, Producto, Si"
                 value={bulkText}
-                onChange={(e) => handleParseBulkText(e.target.value)}
+                onChange={(e) => { setUploadedFileName(''); handleParseBulkText(e.target.value); }}
                 style={{ width: '100%', padding: '0.75rem', borderRadius: '10px', border: '1px solid #cbd5e1', fontFamily: 'monospace', fontSize: '0.85rem', fontWeight: 600 }}
               />
             </div>
@@ -1315,30 +1381,41 @@ Shampoo Hidratante 500ml,${cat3},1450,Producto,Si`;
                   </span>
                 </div>
 
-                <div style={{ maxHeight: '180px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', textAlign: 'left' }}>
-                    <thead style={{ background: '#f8fafc', position: 'sticky', top: 0 }}>
-                      <tr style={{ color: '#475569', fontWeight: 800 }}>
-                        <th style={{ padding: '6px 10px' }}>Nombre</th>
-                        <th style={{ padding: '6px 10px' }}>Categoría</th>
-                        <th style={{ padding: '6px 10px', textAlign: 'right' }}>Precio</th>
-                        <th style={{ padding: '6px 10px', textAlign: 'center' }}>Tipo</th>
-                        <th style={{ padding: '6px 10px', textAlign: 'center' }}>ITBIS</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {parsedItems.map((item, idx) => (
-                        <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                          <td style={{ padding: '6px 10px', fontWeight: 700, color: '#0f172a' }}>{item.nombre}</td>
-                          <td style={{ padding: '6px 10px', color: '#64748b' }}>{item.categoria}</td>
-                          <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 800 }}>RD$ {item.precio}</td>
-                          <td style={{ padding: '6px 10px', textAlign: 'center', color: item.tipo_item === 'Producto' ? '#7e22ce' : '#be185d', fontWeight: 700 }}>{item.tipo_item || 'Servicio'}</td>
-                          <td style={{ padding: '6px 10px', textAlign: 'center', color: item.aplica_itbis ? '#0369a1' : '#64748b', fontWeight: 700 }}>{item.aplica_itbis ? 'Sí (18%)' : 'No'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                {(() => {
+                  const hasExtra = parsedItems.some(i => (i.costo > 0) || (i.sku) || (i.duracion && i.duracion !== 30));
+                  return (
+                    <div style={{ maxHeight: '200px', overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem', textAlign: 'left' }}>
+                        <thead style={{ background: '#f8fafc', position: 'sticky', top: 0 }}>
+                          <tr style={{ color: '#475569', fontWeight: 800 }}>
+                            <th style={{ padding: '6px 10px' }}>Nombre</th>
+                            <th style={{ padding: '6px 10px' }}>Categoría</th>
+                            <th style={{ padding: '6px 10px', textAlign: 'right' }}>Precio</th>
+                            <th style={{ padding: '6px 10px', textAlign: 'center' }}>Tipo</th>
+                            <th style={{ padding: '6px 10px', textAlign: 'center' }}>ITBIS</th>
+                            {hasExtra && <th style={{ padding: '6px 10px', textAlign: 'right' }}>Costo</th>}
+                            {hasExtra && <th style={{ padding: '6px 10px', textAlign: 'center' }}>Dur.</th>}
+                            {hasExtra && <th style={{ padding: '6px 10px' }}>SKU</th>}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {parsedItems.map((item, idx) => (
+                            <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '6px 10px', fontWeight: 700, color: '#0f172a' }}>{item.nombre}</td>
+                              <td style={{ padding: '6px 10px', color: '#64748b' }}>{item.categoria}</td>
+                              <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 800 }}>RD$ {item.precio}</td>
+                              <td style={{ padding: '6px 10px', textAlign: 'center', color: item.tipo_item === 'Producto' ? '#7e22ce' : '#be185d', fontWeight: 700 }}>{item.tipo_item || 'Servicio'}</td>
+                              <td style={{ padding: '6px 10px', textAlign: 'center', color: item.aplica_itbis ? '#0369a1' : '#64748b', fontWeight: 700 }}>{item.aplica_itbis ? 'Sí (18%)' : 'No'}</td>
+                              {hasExtra && <td style={{ padding: '6px 10px', textAlign: 'right', color: '#475569' }}>{item.costo ? `RD$ ${item.costo}` : '—'}</td>}
+                              {hasExtra && <td style={{ padding: '6px 10px', textAlign: 'center', color: '#475569' }}>{item.duracion ? `${item.duracion}m` : '—'}</td>}
+                              {hasExtra && <td style={{ padding: '6px 10px', color: '#64748b', fontFamily: 'monospace' }}>{item.sku || '—'}</td>}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
