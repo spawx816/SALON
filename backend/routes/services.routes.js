@@ -388,14 +388,14 @@ function createServicesRouter(pool) {
 
         if (existing.length > 0) {
           await pool.query(
-            'UPDATE services SET name = ?, categoria = ?, category = ?, commission_category_id = ?, subcategoria = ?, precio = ?, price = ?, costo = ?, duracion = ?, duration_minutes = ?, item_type = ?, tipo_item = ?, aplica_itbis = ?, sku = COALESCE(?, sku), activo = ?, is_active = ?, updated_at = NOW() WHERE id = ? AND tenant_id = ?',
-            [nombre, catResolution.nombre, catResolution.nombre, catResolution.id, subcategoria, precio, precio, costo, duracion, duracion, canonicalType, tipoItemLabel, aplicaItbis, cleanSku, activo, Boolean(activo), existing[0].id, tenantId]
+            'UPDATE services SET name = ?, categoria = ?, category = ?, commission_category_id = ?, subcategoria = ?, precio = ?, price = ?, costo = ?, duracion = ?, duration_minutes = ?, item_type = ?, aplica_itbis = ?, sku = COALESCE(?, sku), activo = ?, is_active = ?, updated_at = NOW() WHERE id = ? AND tenant_id = ?',
+            [nombre, catResolution.nombre, catResolution.nombre, catResolution.id, subcategoria, precio, precio, costo, duracion, duracion, canonicalType, aplicaItbis, cleanSku, activo, Boolean(activo), existing[0].id, tenantId]
           );
           updated++;
         } else {
           await pool.query(
-            'INSERT INTO services (tenant_id, name, nombre, categoria, category, commission_category_id, subcategoria, precio, price, costo, duracion, duration_minutes, item_type, tipo_item, aplica_itbis, sku, activo, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            [tenantId, nombre, nombre, catResolution.nombre, catResolution.nombre, catResolution.id, subcategoria, precio, precio, costo, duracion, duracion, canonicalType, tipoItemLabel, aplicaItbis, cleanSku, activo, Boolean(activo)]
+            'INSERT INTO services (tenant_id, name, nombre, categoria, category, commission_category_id, subcategoria, precio, price, costo, duracion, duration_minutes, item_type, aplica_itbis, sku, activo, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [tenantId, nombre, nombre, catResolution.nombre, catResolution.nombre, catResolution.id, subcategoria, precio, precio, costo, duracion, duracion, canonicalType, aplicaItbis, cleanSku, activo, Boolean(activo)]
           );
           imported++;
         }
