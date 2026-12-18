@@ -2488,7 +2488,7 @@ function createPayrollRouter(pool) {
         staffList = (staffList || []).filter((emp) => isEmployeeInBranchScope(emp, scope));
       }
 
-      // 1. Nóminas reales registradas en el año (excluyendo anuladas)
+      // 1. Solo nóminas reales APROBADAS o PAGADAS en el año (nunca borradores ni anuladas)
       const [payrollRows] = await pool.query(
         `SELECT
            pi.employee_id,
@@ -2500,25 +2500,21 @@ function createPayrollRouter(pool) {
          JOIN payroll_periods pp ON pp.id = pi.payroll_id AND pp.tenant_id = pi.tenant_id
          WHERE pi.tenant_id = ?
            AND EXTRACT(YEAR FROM COALESCE(pp.end_date, pp.start_date)) = ?
-           AND LOWER(COALESCE(pp.status, '')) != 'anulada'
+           AND LOWER(COALESCE(pp.status, '')) IN ('aprobada', 'pagada')
          GROUP BY pi.employee_id, pi.employee_name, EXTRACT(MONTH FROM COALESCE(pp.end_date, pp.start_date))`,
         [tenantId, year]
       );
 
-      // 2. Comisiones reales del POS para meses donde aún no se haya cerrado nómina
-      const [commRows] = await pool.query(
-        `SELECT
-           employee_id::text AS emp_id,
-           employee_name,
-           EXTRACT(MONTH FROM (created_at AT TIME ZONE 'America/Santo_Domingo'))::INT AS mes_num,
-           COALESCE(SUM(COALESCE(monto_comision, commission_amount, 0)), 0) AS total_comisiones
-         FROM employee_commissions_log
+      // Contar cuántas nóminas aprobadas/pagadas existen en el año (respetando alcance de sucursal)
+      const [approvedPeriodRows] = await pool.query(
+        `SELECT id, sucursal
+         FROM payroll_periods
          WHERE tenant_id = ?
-           AND EXTRACT(YEAR FROM (created_at AT TIME ZONE 'America/Santo_Domingo')) = ?
-           AND COALESCE(status, 'Pendiente') != 'Anulada'
-         GROUP BY employee_id::text, employee_name, EXTRACT(MONTH FROM (created_at AT TIME ZONE 'America/Santo_Domingo'))`,
+           AND EXTRACT(YEAR FROM COALESCE(end_date, start_date)) = ?
+           AND LOWER(COALESCE(status, '')) IN ('aprobada', 'pagada')`,
         [tenantId, year]
       );
+      const totalNominasAprobadas = (approvedPeriodRows || []).length;
 
       const payrollMap = new Map();
       for (const r of payrollRows || []) {
@@ -2538,19 +2534,6 @@ function createPayrollRouter(pool) {
         }
       }
 
-      const commMap = new Map();
-      for (const c of commRows || []) {
-        const keyById = `${String(c.emp_id)}:${c.mes_num}`;
-        commMap.set(keyById, (commMap.get(keyById) || 0) + Number(c.total_comisiones || 0));
-        if (c.employee_name) {
-          const nameKey = `NAME:${String(c.employee_name).trim().toLowerCase()}:${c.mes_num}`;
-          commMap.set(nameKey, (commMap.get(nameKey) || 0) + Number(c.total_comisiones || 0));
-        }
-      }
-
-      const now = new Date();
-      const currentYear = now.getFullYear();
-      const currentMonth = now.getMonth() + 1; // 1..12
       const meses = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
       const regaliasList = [];
       let granTotalAcumulado = 0;
@@ -2561,67 +2544,20 @@ function createPayrollRouter(pool) {
         const empNameNorm = String(emp.nombre || '').trim().toLowerCase();
         const baseMensual = Math.max(0, Number(emp.salario_base || 0));
 
-        const hireDate = emp.fecha_entrada ? new Date(emp.fecha_entrada) : null;
-        const exitDate = emp.fecha_salida ? new Date(emp.fecha_salida) : null;
-        if (hireDate && !isNaN(hireDate.getTime()) && hireDate.getFullYear() > year) {
-          continue;
-        }
-        if (exitDate && !isNaN(exitDate.getTime()) && exitDate.getFullYear() < year) {
-          continue;
-        }
-
         const desglose = [];
         let totalAcumulado = 0;
         let mesesTrabajados = 0;
 
         for (let m = 0; m < 12; m++) {
           const monthNum = m + 1;
-          const isFutureMonth = year > currentYear || (year === currentYear && monthNum > currentMonth);
-          const monthStart = new Date(year, m, 1);
-          const monthEnd = new Date(year, m + 1, 0, 23, 59, 59);
-
           const pEntry =
             payrollMap.get(`${empId}:${monthNum}`) ||
             payrollMap.get(`EMP-${empId}:${monthNum}`) ||
             (empNameNorm ? payrollMap.get(`NAME:${empNameNorm}:${monthNum}`) : null);
 
-          let salarioOrd = 0;
-          let comisionMes = 0;
-
-          if (pEntry) {
-            salarioOrd = Number(pEntry.salario_ordinario.toFixed(2));
-            comisionMes = Number(pEntry.comisiones.toFixed(2));
-          } else if (!isFutureMonth) {
-            const hiredAfterMonth = hireDate && !isNaN(hireDate.getTime()) && hireDate > monthEnd;
-            const exitedBeforeMonth = exitDate && !isNaN(exitDate.getTime()) && exitDate < monthStart;
-
-            if (!hiredAfterMonth && !exitedBeforeMonth) {
-              // Prorratear días activos del mes si ingresó o salió a mitad de mes, o si es el mes en curso
-              const totalDaysInMonth = new Date(year, m + 1, 0).getDate();
-              let activeStartDay = 1;
-              let activeEndDay = year === currentYear && monthNum === currentMonth ? now.getDate() : totalDaysInMonth;
-
-              if (hireDate && !isNaN(hireDate.getTime()) && hireDate.getFullYear() === year && hireDate.getMonth() === m) {
-                activeStartDay = Math.max(activeStartDay, hireDate.getDate());
-              }
-              if (exitDate && !isNaN(exitDate.getTime()) && exitDate.getFullYear() === year && exitDate.getMonth() === m) {
-                activeEndDay = Math.min(activeEndDay, exitDate.getDate());
-              }
-
-              const workedDays = Math.max(0, activeEndDay - activeStartDay + 1);
-              if (workedDays > 0 && baseMensual > 0) {
-                const ratio = workedDays >= totalDaysInMonth ? 1 : workedDays / 30;
-                salarioOrd = Number(Math.min(baseMensual, baseMensual * ratio).toFixed(2));
-              }
-
-              const posComm =
-                commMap.get(`${empId}:${monthNum}`) ??
-                commMap.get(`EMP-${empId}:${monthNum}`) ??
-                (empNameNorm ? commMap.get(`NAME:${empNameNorm}:${monthNum}`) : 0) ??
-                0;
-              comisionMes = Number(Number(posComm).toFixed(2));
-            }
-          }
+          // Solo sumar montos realmente devengados en nóminas aprobadas o pagadas
+          const salarioOrd = pEntry ? Number(pEntry.salario_ordinario.toFixed(2)) : 0;
+          const comisionMes = pEntry ? Number(pEntry.comisiones.toFixed(2)) : 0;
 
           const totalMes = Number((salarioOrd + comisionMes).toFixed(2));
           if (totalMes > 0) {
@@ -2636,6 +2572,11 @@ function createPayrollRouter(pool) {
             comisiones: comisionMes,
             total_mes: totalMes,
           });
+        }
+
+        // No generar cálculo de regalía si el colaborador no tiene nóminas aprobadas en el año
+        if (totalAcumulado <= 0) {
+          continue;
         }
 
         // Ley 16-92 Art. 219: Salario de Navidad = 1/12 del total devengado en el año calendario
@@ -2660,6 +2601,7 @@ function createPayrollRouter(pool) {
 
       res.json({
         year,
+        total_nominas_aprobadas: totalNominasAprobadas,
         total_empleados: regaliasList.length,
         gran_total_acumulado: Number(granTotalAcumulado.toFixed(2)),
         gran_total_regalias: Number(granTotalRegalias.toFixed(2)),

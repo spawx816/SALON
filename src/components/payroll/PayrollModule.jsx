@@ -2880,7 +2880,7 @@ export default function PayrollModule({ initialTab }) {
                 Cálculo de Regalías del Año (Doble Sueldo)
               </h1>
               <p style={{ color: '#64748b', fontSize: '0.9rem', margin: 0 }}>
-                Salario de Navidad según la Ley 16-92 del Código de Trabajo de la República Dominicana (Duodécima parte / 12 del salario devengado anual).
+                Salario de Navidad según la Ley 16-92 del Código de Trabajo de la República Dominicana (1/12 del salario devengado en <strong>nóminas aprobadas o pagadas</strong>).
               </p>
             </div>
 
@@ -2947,7 +2947,18 @@ export default function PayrollModule({ initialTab }) {
                 </tr>
               </thead>
               <tbody>
-                {regaliasData?.regalias?.map((reg, idx) => (
+                {(!regaliasData?.regalias || regaliasData.regalias.length === 0) ? (
+                  <tr>
+                    <td colSpan={7} style={{ padding: '2.5rem 1.5rem', textAlign: 'center', color: '#64748b' }}>
+                      <div style={{ fontWeight: 800, color: '#334155', fontSize: '0.95rem', marginBottom: '0.35rem' }}>
+                        No hay nóminas aprobadas o pagadas para {regaliasYear}
+                      </div>
+                      <div style={{ fontSize: '0.85rem' }}>
+                        El cálculo de Regalías (Salario de Navidad) solo se genera a partir de nóminas aprobadas o pagadas.
+                      </div>
+                    </td>
+                  </tr>
+                ) : regaliasData.regalias.map((reg, idx) => (
                   <tr key={reg.employee_id || idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
                     <td style={{ padding: '1rem', fontWeight: 800, color: '#0f172a' }}>{reg.employee_name}</td>
                     <td style={{ padding: '1rem', color: '#475569' }}>{reg.posicion}</td>
