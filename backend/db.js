@@ -121,7 +121,7 @@ if (DB_TYPE_NORMALIZED === 'postgres') {
         s = s.replace(/ON DUPLICATE KEY UPDATE prefix = VALUES\(prefix\)/gi, 'ON CONFLICT (tenant_id, salon_id) DO UPDATE SET prefix = EXCLUDED.prefix');
         s = s.replace(/ON DUPLICATE KEY UPDATE prefix = prefix/gi, 'ON CONFLICT (tenant_id, salon_id) DO NOTHING');
       } else if (s.includes('employee_commission_rules')) {
-        s = s.replace(/ON DUPLICATE KEY UPDATE[\s\S]*$/i, 'ON CONFLICT (employee_id, service_name) DO UPDATE SET tipo_comision = EXCLUDED.tipo_comision, comision_valor = EXCLUDED.comision_valor');
+        s = s.replace(/ON DUPLICATE KEY UPDATE[\s\S]*$/i, 'ON CONFLICT (tenant_id, employee_id, service_name) DO UPDATE SET tipo_comision = EXCLUDED.tipo_comision, comision_valor = EXCLUDED.comision_valor');
       } else if (s.includes('contract_settings')) {
         s = s.replace(/ON DUPLICATE KEY UPDATE[\s\S]*$/i, (match) => {
           let setClause = match.replace(/ON DUPLICATE KEY UPDATE/i, '').trim();
@@ -132,7 +132,7 @@ if (DB_TYPE_NORMALIZED === 'postgres') {
         s = s.replace(/ON DUPLICATE KEY UPDATE[\s\S]*$/i, (match) => {
           let setClause = match.replace(/ON DUPLICATE KEY UPDATE/i, '').trim();
           setClause = setClause.replace(/([a-zA-Z0-9_]+)\s*=\s*VALUES\(([a-zA-Z0-9_]+)\)/gi, '$1 = EXCLUDED.$2');
-          return `ON CONFLICT (date) DO UPDATE SET ${setClause}`;
+          return `ON CONFLICT (tenant_id, date) DO UPDATE SET ${setClause}`;
         });
       } else {
         // Fallback genérico a DO NOTHING si no se especifica

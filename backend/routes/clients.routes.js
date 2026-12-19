@@ -1,3 +1,4 @@
+const { sendRouteError } = require('../utils/pg_error_mapper');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { decodeCursor, computeFilterHash, buildPaginatedResponse } = require('../utils/cursor_pagination');
@@ -165,7 +166,7 @@ function createClientsRouter(pool, options = {}) {
       if (err.status) {
         return res.status(err.status).json({ error: err.message, code: err.code });
       }
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -249,7 +250,7 @@ function createClientsRouter(pool, options = {}) {
         return res.status(err.status).json({ error: err.message, code: err.code });
       }
       console.error('[CLIENTS GET ERROR]:', err);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -287,7 +288,7 @@ function createClientsRouter(pool, options = {}) {
 
       res.json((await presentClients(req, [rows[0]]))[0]);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -328,7 +329,7 @@ function createClientsRouter(pool, options = {}) {
 
       res.json((await presentClients(req, [rows[0]]))[0]);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -633,7 +634,7 @@ function createClientsRouter(pool, options = {}) {
       res.json({ success: true });
     } catch (err) {
       console.error('[CLIENTS PUT ERROR]:', err);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -687,7 +688,7 @@ function createClientsRouter(pool, options = {}) {
       await pool.query('DELETE FROM clients WHERE id = ? AND tenant_id = ?', [id, tenantId]);
       res.json({ success: true, archived: false });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 

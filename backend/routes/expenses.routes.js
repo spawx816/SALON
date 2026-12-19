@@ -1,3 +1,4 @@
+const { sendRouteError } = require('../utils/pg_error_mapper');
 const express = require('express');
 const { requirePermission, getBranchScope } = require('../middleware/rbac.middleware');
 
@@ -139,7 +140,7 @@ function createExpensesRouter(pool) {
       }
       res.json(Array.from(map.values()));
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -161,7 +162,7 @@ function createExpensesRouter(pool) {
       });
       res.json({ success: true, ...created });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -174,7 +175,7 @@ function createExpensesRouter(pool) {
       for (const b of store.banks) if (b?.name) map.set(String(b.name).toLowerCase(), b);
       res.json(Array.from(map.values()));
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -190,7 +191,7 @@ function createExpensesRouter(pool) {
       await saveTenantExpenseCatalog(tenantId, store.cfg, { ...store, banks: nextBanks });
       res.json({ success: true, ...created });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -203,7 +204,7 @@ function createExpensesRouter(pool) {
         : store.loans;
       res.json(loans);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -226,7 +227,7 @@ function createExpensesRouter(pool) {
       await saveTenantExpenseCatalog(tenantId, store.cfg, { ...store, loans: nextLoans });
       res.json({ success: true, ...created });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -238,7 +239,7 @@ function createExpensesRouter(pool) {
       for (const a of store.accounts) if (a?.name) map.set(String(a.name).toLowerCase(), a);
       res.json(Array.from(map.values()));
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -254,7 +255,7 @@ function createExpensesRouter(pool) {
       await saveTenantExpenseCatalog(tenantId, store.cfg, { ...store, accounts: nextAccounts });
       res.json({ success: true, ...created });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -360,7 +361,7 @@ function createExpensesRouter(pool) {
         },
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -459,7 +460,7 @@ function createExpensesRouter(pool) {
         record: normalizeExpenseRecord(createdRow),
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -473,7 +474,7 @@ function createExpensesRouter(pool) {
       }
       res.json(normalizeExpenseRecord(rows[0]));
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -498,7 +499,7 @@ function createExpensesRouter(pool) {
       );
       res.json({ success: true, voided: true, status: 'Anulado', void_reason: reason });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -620,7 +621,7 @@ function createExpensesRouter(pool) {
 
       res.json({ success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -636,7 +637,7 @@ function createExpensesRouter(pool) {
       await pool.query('DELETE FROM expenses WHERE id::text = ? AND tenant_id = ?', [String(id), tenantId]);
       res.json({ success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 

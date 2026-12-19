@@ -49,6 +49,11 @@ function createErrorAlertService(pool, options = {}) {
 
   async function ensureAlertsTable() {
     if (tableEnsured || !pool || typeof pool.query !== 'function') return;
+    const [reg] = await pool.query("SELECT to_regclass('public.ops_error_alerts') AS rel");
+    if (reg && reg[0] && reg[0].rel) {
+      tableEnsured = true;
+      return;
+    }
     await pool.query(`
       CREATE TABLE IF NOT EXISTS ops_error_alerts (
         id SERIAL PRIMARY KEY,

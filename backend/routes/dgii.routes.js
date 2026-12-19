@@ -1,3 +1,4 @@
+const { sendRouteError } = require('../utils/pg_error_mapper');
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -153,7 +154,7 @@ function createDgiiRouter(pool) {
       );
       res.json((rows || []).map((r) => decorateSequenceRow(r, electronicEnabled)));
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -176,7 +177,7 @@ function createDgiiRouter(pool) {
         cert_expiring_soon: meta.cert_expiring_soon,
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -238,7 +239,7 @@ function createDgiiRouter(pool) {
         alerts,
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -391,7 +392,7 @@ function createDgiiRouter(pool) {
 
       return res.json({ success: true, id: createdId });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   };
 
@@ -427,7 +428,7 @@ function createDgiiRouter(pool) {
       ).catch(() => {});
       res.json({ success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -533,7 +534,7 @@ function createDgiiRouter(pool) {
       const { records } = await queryReport607(req, res);
       res.json(records);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -584,7 +585,7 @@ function createDgiiRouter(pool) {
         totals
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -624,7 +625,7 @@ function createDgiiRouter(pool) {
       res.setHeader('Content-Disposition', `attachment; filename="DGII_F_607_${rnc || 'EMPRESA'}_${targetPeriod || 'PERIODO'}.txt"`);
       return res.send([header, ...lines].join('\r\n'));
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -642,7 +643,7 @@ function createDgiiRouter(pool) {
       `, [tenantId]);
       res.json(rows || []);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -1062,7 +1063,7 @@ function createDgiiRouter(pool) {
       });
     } catch (err) {
       console.error('[DGII IT1 GET ERROR]:', err);
-      return res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 
@@ -1086,7 +1087,7 @@ function createDgiiRouter(pool) {
       return res.json({ success: true, settings: nextSettings, message: 'Configuración IT-1 guardada localmente.' });
     } catch (err) {
       console.error('[DGII IT1 SETTINGS ERROR]:', err);
-      return res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 
@@ -1119,7 +1120,7 @@ function createDgiiRouter(pool) {
       });
     } catch (err) {
       console.error('[DGII IT1 SAVE ERROR]:', err);
-      return res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 
@@ -1142,7 +1143,7 @@ function createDgiiRouter(pool) {
         environment: process.env.DGII_ENV || 'Certificacion'
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 

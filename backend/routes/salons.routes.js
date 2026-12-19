@@ -1,3 +1,4 @@
+const { sendRouteError } = require('../utils/pg_error_mapper');
 const express = require('express');
 const crypto = require('crypto');
 const { createQuarantineGuard } = require('../middleware/quarantine.middleware.cjs');
@@ -335,7 +336,7 @@ function createSalonsRouter(poolOrOptions, options = {}) {
       const [rows] = await pool.query('SELECT * FROM salons WHERE tenant_id = ? ORDER BY id ASC', [tenantId]);
       res.json(filterByScope(rows || []));
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -380,7 +381,7 @@ function createSalonsRouter(poolOrOptions, options = {}) {
 
       res.json(rows);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -439,7 +440,7 @@ function createSalonsRouter(poolOrOptions, options = {}) {
       );
       return res.json({ id: branchId, success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -459,7 +460,7 @@ function createSalonsRouter(poolOrOptions, options = {}) {
       );
       res.json({ success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -527,7 +528,7 @@ function createSalonsRouter(poolOrOptions, options = {}) {
 
       res.json({ success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 

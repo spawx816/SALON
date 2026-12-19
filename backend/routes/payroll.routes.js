@@ -1,3 +1,4 @@
+const { sendRouteError } = require('../utils/pg_error_mapper');
 const express = require('express');
 const { getBranchScope, requirePermission } = require('../middleware/rbac.middleware');
 
@@ -135,7 +136,7 @@ function createPayrollRouter(pool) {
       res.json(scopedRows);
     } catch (err) {
       console.error('[PAYROLL PERIODS GET ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -177,7 +178,7 @@ function createPayrollRouter(pool) {
       });
     } catch (err) {
       console.error('[PAYROLL CALC CONFIG GET ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -242,7 +243,7 @@ function createPayrollRouter(pool) {
       });
     } catch (err) {
       console.error('[PAYROLL CALC CONFIG POST ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -553,7 +554,7 @@ function createPayrollRouter(pool) {
       });
     } catch (err) {
       console.error('[PAYROLL PERIOD DETAIL ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -908,7 +909,7 @@ function createPayrollRouter(pool) {
     } catch (err) {
       await conn.rollback().catch(() => { });
       console.error('[PAYROLL RESOLVE REVIEW ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     } finally {
       conn.release();
     }
@@ -1784,7 +1785,7 @@ function createPayrollRouter(pool) {
     } catch (err) {
       await conn.rollback().catch(() => { });
       console.error('[PAYROLL GENERATE ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     } finally {
       conn.release();
     }
@@ -1897,7 +1898,7 @@ function createPayrollRouter(pool) {
       res.json({ success: true, message: 'Borrador de nómina actualizado exitosamente' });
     } catch (err) {
       console.error('[PAYROLL SAVE DRAFT ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -1990,7 +1991,7 @@ function createPayrollRouter(pool) {
       res.json({ success: true, message: `Concepto aplicado exitosamente a ${item_ids.length} colaboradores` });
     } catch (err) {
       console.error('[PAYROLL BULK APPLY ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -2153,7 +2154,7 @@ function createPayrollRouter(pool) {
     } catch (err) {
       await conn.rollback().catch(() => { });
       console.error('[PAYROLL APPROVE ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     } finally {
       conn.release();
     }
@@ -2233,7 +2234,7 @@ function createPayrollRouter(pool) {
     } catch (err) {
       await conn.rollback().catch(() => { });
       console.error('[PAYROLL REGISTER PAYMENT ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     } finally {
       conn.release();
     }
@@ -2408,7 +2409,7 @@ function createPayrollRouter(pool) {
     } catch (err) {
       await conn.rollback().catch(() => { });
       console.error('[PAYROLL SYNC REAL DATA ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     } finally {
       conn.release();
     }
@@ -2427,7 +2428,7 @@ function createPayrollRouter(pool) {
       res.json(rows);
     } catch (err) {
       console.error('[PAYROLL AUDIT LOGS ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -2462,7 +2463,7 @@ function createPayrollRouter(pool) {
       res.json({ success: true, message: 'Período de nómina eliminado correctamente' });
     } catch (err) {
       console.error('[PAYROLL DELETE ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -2609,7 +2610,7 @@ function createPayrollRouter(pool) {
       });
     } catch (err) {
       console.error('[REGALIAS CALCULATION ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -2639,7 +2640,7 @@ function createPayrollRouter(pool) {
       res.json(rows);
     } catch (err) {
       console.error('[PAYROLL CONCEPTS GET ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 

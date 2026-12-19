@@ -1,3 +1,4 @@
+const { sendRouteError } = require('../utils/pg_error_mapper');
 const express = require('express');
 const { getPrivateStorageAdapter } = require('../services/private_storage_adapter');
 const {
@@ -44,7 +45,7 @@ function createEmployeesRouter(pool) {
       }));
       res.json(hydrated);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -103,7 +104,7 @@ function createEmployeesRouter(pool) {
       }
       res.json(rows);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -120,7 +121,7 @@ function createEmployeesRouter(pool) {
       const [rows] = await pool.query('SELECT * FROM staff_positions WHERE tenant_id = ? ORDER BY name ASC', [tenantId]);
       res.json({ success: true, positions: rows });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -145,7 +146,7 @@ function createEmployeesRouter(pool) {
       const [rows] = await pool.query('SELECT * FROM staff_positions WHERE tenant_id = ? ORDER BY name ASC', [tenantId]);
       res.json({ success: true, positions: rows });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -157,7 +158,7 @@ function createEmployeesRouter(pool) {
       const [rows] = await pool.query('SELECT * FROM staff_positions WHERE tenant_id = ? ORDER BY name ASC', [tenantId]);
       res.json({ success: true, positions: rows });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -170,7 +171,7 @@ function createEmployeesRouter(pool) {
       res.json({ success: true, ...summary });
     } catch (err) {
       console.error('Error checking staff birthdays:', err);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -229,7 +230,7 @@ function createEmployeesRouter(pool) {
       res.json({ id: insertedId, profile_photo_file_id: profilePhotoFileId, success: true });
     } catch (err) {
       console.error('Error creating employee:', err);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -324,7 +325,7 @@ function createEmployeesRouter(pool) {
       res.json({ success: true, profile_photo_file_id: newProfilePhotoFileId });
     } catch (err) {
       console.error('Error updating employee:', err);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -337,7 +338,7 @@ function createEmployeesRouter(pool) {
       res.json({ success: true });
     } catch (err) {
       console.error('Error deleting employee:', err);
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 

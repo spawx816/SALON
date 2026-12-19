@@ -1,4 +1,5 @@
 const express = require('express');
+const { sendRouteError } = require('../utils/pg_error_mapper');
 
 /**
  * Holidays & Calendar management Router (Scoped strictly by tenant_id)
@@ -57,7 +58,7 @@ function createHolidaysRouter(pool) {
       res.json({ success: true, id: result.insertId || result[0]?.id, message: 'Día feriado guardado exitosamente.' });
     } catch (err) {
       console.error('[HOLIDAYS CREATE ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 
@@ -86,7 +87,7 @@ function createHolidaysRouter(pool) {
       res.json({ success: true, message: 'Día feriado actualizado exitosamente.' });
     } catch (err) {
       console.error('[HOLIDAYS UPDATE ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 
@@ -102,7 +103,7 @@ function createHolidaysRouter(pool) {
       res.json({ success: true, message: 'Día feriado eliminado correctamente.' });
     } catch (err) {
       console.error('[HOLIDAYS DELETE ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 
@@ -131,6 +132,11 @@ function createHolidaysRouter(pool) {
         await pool.query(`
           INSERT INTO holidays (tenant_id, date, name, type, rate_multiplier, is_active)
           VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT (tenant_id, date) DO UPDATE
+            SET name = EXCLUDED.name,
+                type = EXCLUDED.type,
+                rate_multiplier = EXCLUDED.rate_multiplier,
+                is_active = EXCLUDED.is_active
         `, [tenantId, ...h]);
       }
 
@@ -141,7 +147,7 @@ function createHolidaysRouter(pool) {
       res.json({ success: true, message: `Feriados del año ${year} restablecidos con éxito.`, holidays: rows });
     } catch (err) {
       console.error('[HOLIDAYS SEED ERROR]:', err.message);
-      res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 

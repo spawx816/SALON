@@ -32,24 +32,48 @@ function createMarketingRouter(pool) {
   const getMarketingAudienceWhereClause = (filter, tenantId) => {
     switch (filter) {
       case 'no_plan':
-        return ` AND c.id NOT IN (SELECT DISTINCT client_id FROM contracts WHERE tenant_id = '${tenantId}' AND client_id IS NOT NULL AND status IN ('Active', 'Activo'))`;
+        return {
+          clause: ` AND c.id::text NOT IN (SELECT DISTINCT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND status IN ('Active', 'Activo'))`,
+          params: [tenantId],
+        };
       case 'active_plan':
-        return ` AND c.id IN (SELECT DISTINCT client_id FROM contracts WHERE tenant_id = '${tenantId}' AND client_id IS NOT NULL AND status IN ('Active', 'Activo'))`;
+        return {
+          clause: ` AND c.id::text IN (SELECT DISTINCT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND status IN ('Active', 'Activo'))`,
+          params: [tenantId],
+        };
       case 'pending_payment':
-        return ` AND c.id IN (SELECT DISTINCT client_id FROM contracts WHERE tenant_id = '${tenantId}' AND client_id IS NOT NULL AND (status IN ('Past Due', 'Overdue', 'Pending_Retry') OR auto_billing_enabled = 0))`;
+        return {
+          clause: ` AND c.id::text IN (SELECT DISTINCT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND (status IN ('Past Due', 'Overdue', 'Pending_Retry') OR auto_billing_enabled = 0))`,
+          params: [tenantId],
+        };
       case 'tenure_3m':
-        return ` AND c.id IN (SELECT client_id FROM contracts WHERE tenant_id = '${tenantId}' AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '3 months'))`;
+        return {
+          clause: ` AND c.id::text IN (SELECT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '3 months'))`,
+          params: [tenantId],
+        };
       case 'tenure_6m':
-        return ` AND c.id IN (SELECT client_id FROM contracts WHERE tenant_id = '${tenantId}' AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '6 months'))`;
+        return {
+          clause: ` AND c.id::text IN (SELECT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '6 months'))`,
+          params: [tenantId],
+        };
       case 'tenure_9m':
-        return ` AND c.id IN (SELECT client_id FROM contracts WHERE tenant_id = '${tenantId}' AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '9 months'))`;
+        return {
+          clause: ` AND c.id::text IN (SELECT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '9 months'))`,
+          params: [tenantId],
+        };
       case 'tenure_12m':
-        return ` AND c.id IN (SELECT client_id FROM contracts WHERE tenant_id = '${tenantId}' AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '12 months'))`;
+        return {
+          clause: ` AND c.id::text IN (SELECT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '12 months'))`,
+          params: [tenantId],
+        };
       case 'tenure_18m':
-        return ` AND c.id IN (SELECT client_id FROM contracts WHERE tenant_id = '${tenantId}' AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '18 months'))`;
+        return {
+          clause: ` AND c.id::text IN (SELECT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND status IN ('Active', 'Activo') AND signed_at <= (CURRENT_DATE - INTERVAL '18 months'))`,
+          params: [tenantId],
+        };
       case 'all':
       default:
-        return "";
+        return { clause: '', params: [] };
     }
   };
 
@@ -210,8 +234,8 @@ function createMarketingRouter(pool) {
       const [rows] = await pool.query(`
         SELECT COUNT(*) as count 
         FROM clients c 
-        WHERE c.tenant_id = ? AND c.email IS NOT NULL AND c.email != '' ${whereAudience}
-      `, [tenantId]);
+        WHERE c.tenant_id = ? AND c.email IS NOT NULL AND c.email != '' ${whereAudience.clause}
+      `, [tenantId, ...whereAudience.params]);
       res.json({ count: rows[0]?.count || 0 });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -233,8 +257,8 @@ function createMarketingRouter(pool) {
         SELECT c.id, c.email, c.nombre, s.name as salon_name, s.address as salon_address 
         FROM clients c
         LEFT JOIN salons s ON c.salon_id::text = s.id::text AND s.tenant_id = c.tenant_id
-        WHERE c.tenant_id = ? AND c.email IS NOT NULL AND c.email != '' ${whereAudience}
-      `, [tenantId]);
+        WHERE c.tenant_id = ? AND c.email IS NOT NULL AND c.email != '' ${whereAudience.clause}
+      `, [tenantId, ...whereAudience.params]);
       
       const [settings] = await pool.query('SELECT * FROM email_settings WHERE tenant_id = ? LIMIT 1', [tenantId]);
       if (settings.length === 0 || !settings[0].smtp_host) {
@@ -399,7 +423,7 @@ function createMarketingRouter(pool) {
       const [clients] = await pool.query(`
         SELECT DISTINCT c.id, c.email, c.nombre, s.name as salon_name, s.address as salon_address 
         FROM clients c
-        JOIN contracts cn ON c.id = cn.client_id AND cn.tenant_id = c.tenant_id
+        JOIN contracts cn ON c.id::text = cn.client_id::text AND cn.tenant_id = c.tenant_id
         LEFT JOIN salons s ON c.salon_id::text = s.id::text AND s.tenant_id = c.tenant_id
         WHERE c.tenant_id = ?
           AND DATE_FORMAT(c.fecha_nacimiento, '%m-%d') = DATE_FORMAT(NOW(), '%m-%d')
@@ -509,7 +533,7 @@ function createMarketingRouter(pool) {
           const [clients] = await pool.query(`
             SELECT DISTINCT c.id, c.email, c.nombre 
             FROM clients c
-            JOIN contracts cn ON c.id = cn.client_id AND cn.tenant_id = c.tenant_id
+            JOIN contracts cn ON c.id::text = cn.client_id::text AND cn.tenant_id = c.tenant_id
             WHERE c.tenant_id = ?
               AND DATE_FORMAT(c.fecha_nacimiento, '%m-%d') = DATE_FORMAT(NOW(), '%m-%d')
               AND cn.status = 'Active'

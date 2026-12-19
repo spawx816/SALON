@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const nodemailer = require('nodemailer');
 const fs = require('fs');
 const { setStaticCacheHeaders, createAssetsFallbackMiddleware } = require('./utils/static_assets');
+const { mapPgError } = require('./utils/pg_error_mapper');
 
 // BigInt JSON serialization support across Express
 BigInt.prototype.toJSON = function () {
@@ -1005,6 +1006,19 @@ function createApp(dependencies = {}) {
 
     if (res.headersSent) {
       return;
+    }
+
+    const hasExplicitStatus =
+      (typeof err.status === 'number' && err.status >= 400 && err.status < 600) ||
+      (typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600);
+    const pgMapped = !hasExplicitStatus ? mapPgError(err) : null;
+
+    if (pgMapped) {
+      return res.status(pgMapped.status).json({
+        success: false,
+        ...pgMapped.body,
+        error_id: errorId,
+      });
     }
 
     const statusCode = (typeof err.status === 'number' && err.status >= 400 && err.status < 600)

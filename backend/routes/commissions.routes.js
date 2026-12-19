@@ -1,3 +1,4 @@
+const { sendRouteError } = require('../utils/pg_error_mapper');
 const express = require('express');
 const { requirePermission } = require('../middleware/rbac.middleware');
 
@@ -36,7 +37,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       }
       res.json({ success: true, message: 'Comisiones sincronizadas correctamente', count: visitsToProcess.length, force_recalculate: forceRecalculate });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -109,7 +110,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
         }
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -127,7 +128,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       }
       res.json(cats);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -177,7 +178,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
           code: 'DUPLICATE_CATEGORY',
         });
       }
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -214,7 +215,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       await pool.query('DELETE FROM commission_categories WHERE id = ? AND tenant_id = ?', [id, tenantId]);
       res.json({ success: true, message: 'Categoría eliminada' });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -232,7 +233,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       }
       res.json(schemes);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -255,7 +256,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       }
       res.json({ success: true, message: 'Esquema de comisión guardado exitosamente' });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -293,7 +294,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       await pool.query('DELETE FROM commission_schemes WHERE id = ? AND tenant_id = ?', [id, tenantId]);
       res.json({ success: true, message: 'Esquema y sus reglas eliminados' });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -332,7 +333,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
 
       res.json({ success: true, message: 'Colaboradores asignados al esquema correctamente' });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -347,7 +348,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       );
       res.json(rules);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -454,7 +455,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
 
       res.json({ success: true, message: 'Regla agregada exitosamente' });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -465,7 +466,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       await pool.query('DELETE FROM commission_scheme_rules WHERE id = ? AND tenant_id = ?', [id, tenantId]);
       res.json({ success: true, message: 'Regla eliminada' });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -475,7 +476,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       const [rules] = await pool.query('SELECT * FROM employee_commission_rules WHERE tenant_id = ? ORDER BY employee_id ASC', [tenantId]);
       res.json(rules);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -493,7 +494,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
 
       res.json({ success: true, message: 'Regla de comisión guardada exitosamente' });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -604,7 +605,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       });
     } catch (err) {
       if (conn) await conn.rollback().catch(() => {});
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     } finally {
       if (conn) conn.release();
     }
@@ -616,7 +617,7 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
       const [payouts] = await pool.query('SELECT * FROM commission_payouts WHERE tenant_id = ? ORDER BY created_at DESC', [tenantId]);
       res.json(payouts);
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 

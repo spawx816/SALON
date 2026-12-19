@@ -4,6 +4,7 @@ const axios = require('axios');
 const path = require('path');
 const fs = require('fs');
 const { resolveTransporterForTenant } = require('../services/platform_email.service');
+const { sendRouteError } = require('../utils/pg_error_mapper');
 
 /**
  * Utility function to send satisfaction survey email to client (Scoped by tenant_id)
@@ -489,7 +490,7 @@ function createGiftsSurveysRouter(pool, helpers = {}) {
          throw new Error(`Tarjeta declinada: ${purchaseResult?.ResponseMessage || purchaseResult?.Transaction?.Description || "Error de conexión"}`);
       }
 
-      const giftCode = `GIFT-${Math.floor(100000 + Math.random() * 899999)}`;
+      let giftCode = `GIFT-${Math.floor(100000 + Math.random() * 899999)}`;
       const paymentId = `PAY-GIFT-${Date.now()}`;
       
       const gatewayRef = purchaseResult?.Transaction?.OrderNumber || purchaseResult?.Transaction?.RemoteId || `GIFT-${Date.now().toString().slice(-6)}`;
@@ -498,16 +499,32 @@ function createGiftsSurveysRouter(pool, helpers = {}) {
         [paymentId, tenantId, clientId, 'gift_card', amount, 'CardNet_Saved_Card', 'Aprobado', gatewayRef, `Compra de GiftCard para: ${details?.to || 'Invitado'}`]
       );
 
-      await pool.query(
-        'INSERT INTO gift_cards (tenant_id, code, amount, balance, client_id, recipient_name, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [tenantId, giftCode, amount, amount, clientId, details?.to || 'Invitado', 'Active']
-      );
+      let inserted = false;
+      let lastInsertErr = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          await pool.query(
+            'INSERT INTO gift_cards (tenant_id, code, amount, balance, client_id, recipient_name, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [tenantId, giftCode, amount, amount, clientId, details?.to || 'Invitado', 'Active']
+          );
+          inserted = true;
+          break;
+        } catch (insErr) {
+          if (insErr?.code === '23505' && attempt < 2) {
+            lastInsertErr = insErr;
+            giftCode = `GIFT-${Math.floor(100000 + Math.random() * 899999)}`;
+            continue;
+          }
+          throw insErr;
+        }
+      }
+      if (!inserted && lastInsertErr) throw lastInsertErr;
 
       res.json({ success: true, paymentId, giftCode });
 
     } catch (err) {
       console.error('Gift purchase error:', err.message);
-      res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 
@@ -572,7 +589,7 @@ function createGiftsSurveysRouter(pool, helpers = {}) {
       
       res.json({ success: true, newBalance, status: newStatus });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      return sendRouteError(res, err);
     }
   });
 

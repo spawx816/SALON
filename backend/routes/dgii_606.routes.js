@@ -1,3 +1,4 @@
+const { sendRouteError } = require('../utils/pg_error_mapper');
 const express = require('express');
 const { requirePermission } = require('../middleware/rbac.middleware');
 
@@ -68,7 +69,7 @@ function createDgii606Router(pool) {
         totals
       });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -111,7 +112,7 @@ function createDgii606Router(pool) {
       res.setHeader('Content-Disposition', `attachment; filename="DGII_F_606_${rnc || 'EMPRESA'}_${targetPeriod || 'PERIODO'}.txt"`);
       return res.send([header, ...lines].join('\r\n'));
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -200,7 +201,7 @@ function createDgii606Router(pool) {
 
       res.json({ id: result.insertId || result[0]?.id, success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -280,7 +281,7 @@ function createDgii606Router(pool) {
 
       res.json({ success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
@@ -299,7 +300,7 @@ function createDgii606Router(pool) {
       await pool.query('DELETE FROM dgii_606_purchases WHERE id = ? AND tenant_id = ?', [id, tenantId]);
       res.json({ success: true });
     } catch (err) {
-      res.status(500).json({ error: err.message });
+      sendRouteError(res, err);
     }
   });
 
