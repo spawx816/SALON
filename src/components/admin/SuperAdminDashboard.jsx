@@ -1,26 +1,33 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Building2, Users, Layers, ShieldCheck, Plus, CheckCircle2,
   XCircle, ToggleLeft, ToggleRight, Search, RefreshCw, Sparkles,
   Store, AlertCircle, FileText, Database, ArrowUpRight, DollarSign,
-  Package, Crown, Check, X, Edit3, Settings, ShieldAlert, ChevronRight, CreditCard, Mail, Send
+  Package, Crown, Check, X, Edit3, Settings, ShieldAlert, ChevronRight, CreditCard, Mail, Send,
+  Shield, Lock, Unlock, KeyRound
 } from 'lucide-react';
 import { dataService } from '../../utils/dataService';
 
 export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState(initialTab || 'tenants'); // 'tenants' | 'plans' | 'invoices' | 'branches' | 'contacts'
+  const location = useLocation();
+  const [activeTab, setActiveTab] = useState(initialTab || 'tenants'); // 'tenants' | 'plans' | 'invoices' | 'payments' | 'security' | 'branches' | 'contacts' | 'addon-requests' | 'pricing-settings' | 'email' | 'vendedores'
 
   useEffect(() => {
-    if (initialTab) {
+    const queryTab = new URLSearchParams(location.search).get('tab');
+    const validQueryTabs = ['tenants', 'plans', 'invoices', 'payments', 'security', 'branches', 'contacts', 'addon-requests', 'pricing-settings', 'email', 'vendedores'];
+    if (queryTab && validQueryTabs.includes(queryTab)) {
+      setActiveTab(queryTab);
+    } else if (initialTab) {
       setActiveTab(initialTab);
     }
-  }, [initialTab]);
+  }, [initialTab, location.search]);
   const [metrics, setMetrics] = useState({
     total_tenants: 0,
     active_tenants: 0,
     suspended_tenants: 0,
+    cancelling_tenants: 0,
     total_branches: 0,
     total_users: 0,
     mrr: 0,
@@ -62,6 +69,8 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   const [paymentPage, setPaymentPage] = useState(1);
   const [selectedPaymentAttempt, setSelectedPaymentAttempt] = useState(null);
   const [branchPage, setBranchPage] = useState(1);
+  const [branchSearch, setBranchSearch] = useState('');
+  const [branchStatusFilter, setBranchStatusFilter] = useState('all');
   const [contactSearch, setContactSearch] = useState('');
   const [contactPage, setContactPage] = useState(1);
   const [tenantStatusFilter, setTenantStatusFilter] = useState('all'); // 'all' | 'active' | 'cancelling' | 'pending' | 'past_due' | 'suspended' | 'cancelled'
@@ -71,10 +80,22 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   // Modales
   const [isNewTenantModalOpen, setIsNewTenantModalOpen] = useState(false);
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
-  const [isLicensingModalOpen, setIsLicensingModalOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState(null);
-  const [selectedTenantForLicense, setSelectedTenantForLicense] = useState(null);
+  const [vendedorPasswordModal, setVendedorPasswordModal] = useState(null); // { vendedor, password, confirmPassword, saving, error }
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Seguridad y Auditoría Control Plane (lazy loaded)
+  const [securityLoading, setSecurityLoading] = useState(false);
+  const [securityError, setSecurityError] = useState('');
+  const [securityLoaded, setSecurityLoaded] = useState(false);
+  const [loginAttempts, setLoginAttempts] = useState([]);
+  const [blockedIps, setBlockedIps] = useState([]);
+  const [blockedAccounts, setBlockedAccounts] = useState([]);
+  const [platformAuditLogs, setPlatformAuditLogs] = useState([]);
+  const [securitySearch, setSecuritySearch] = useState('');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditPage, setAuditPage] = useState(1);
+  const [unblockingKey, setUnblockingKey] = useState(null);
   const [confirmModal, setConfirmModal] = useState(null); // { title, description, requireReason, reason, onConfirm }
   const [graceModal, setGraceModal] = useState(null); // { tenantId, businessName, additionalDays, reason }
   const [dgiiModalTenant, setDgiiModalTenant] = useState(null);
@@ -229,7 +250,6 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
     licensed_branches: 1,
     extra_user_seats: 0,
     has_memberships: false,
-    has_dgii_ecf: false,
     send_payment_link: true,
     owner_name: '',
     owner_password: ''
@@ -364,26 +384,118 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
     }
   };
 
-  const handleResetVendedorPassword = async (v) => {
-    const nextPwd = window.prompt(`Nueva contraseña para ${v.name} (${v.email}) (mínimo 6 caracteres):`);
-    if (!nextPwd) return;
-    if (nextPwd.length < 6) {
-      showError('La contraseña debe tener al menos 6 caracteres.');
+  const handleResetVendedorPassword = (v) => {
+    setVendedorPasswordModal({
+      vendedor: v,
+      password: '',
+      confirmPassword: '',
+      saving: false,
+      error: '',
+    });
+  };
+
+  const handleSubmitVendedorPassword = async (e) => {
+    e.preventDefault();
+    if (!vendedorPasswordModal?.vendedor) return;
+    const { vendedor, password, confirmPassword } = vendedorPasswordModal;
+    if (!password || password.length < 6) {
+      setVendedorPasswordModal(prev => ({ ...prev, error: 'La contraseña debe tener al menos 6 caracteres.' }));
       return;
     }
+    if (password !== confirmPassword) {
+      setVendedorPasswordModal(prev => ({ ...prev, error: 'Las contraseñas no coinciden.' }));
+      return;
+    }
+    setVendedorPasswordModal(prev => ({ ...prev, saving: true, error: '' }));
     try {
-      const res = await fetch(`/api/saas/vendedores/${v.id}/password`, {
+      const res = await fetch(`/api/saas/vendedores/${vendedor.id}/password`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ password: nextPwd }),
+        body: JSON.stringify({ password }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'No se pudo cambiar la contraseña.');
-      showNotification(`Contraseña de ${v.name} actualizada correctamente.`);
+      setVendedorPasswordModal(null);
+      showNotification(`Contraseña de ${vendedor.name} actualizada correctamente.`);
     } catch (err) {
-      showError(err.message);
+      setVendedorPasswordModal(prev => ({ ...prev, saving: false, error: err.message || 'No se pudo cambiar la contraseña.' }));
     }
+  };
+
+  const loadSecurityData = async () => {
+    setSecurityLoading(true);
+    setSecurityError('');
+    try {
+      const [attemptsRes, auditRes] = await Promise.all([
+        dataService.getSaasSecurityLoginAttempts(150),
+        dataService.getSaasSecurityAuditLogs(150),
+      ]);
+      setLoginAttempts(Array.isArray(attemptsRes?.attempts) ? attemptsRes.attempts : []);
+      setBlockedIps(Array.isArray(attemptsRes?.blockedIps) ? attemptsRes.blockedIps : []);
+      setBlockedAccounts(Array.isArray(attemptsRes?.blockedAccounts) ? attemptsRes.blockedAccounts : []);
+      setPlatformAuditLogs(Array.isArray(auditRes) ? auditRes : (Array.isArray(auditRes?.logs) ? auditRes.logs : []));
+      setSecurityLoaded(true);
+    } catch (err) {
+      setSecurityError(err.message || 'No se pudo cargar la información de seguridad y auditoría.');
+    } finally {
+      setSecurityLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'security' && !securityLoaded && !securityLoading) {
+      loadSecurityData();
+    }
+  }, [activeTab, securityLoaded, securityLoading]);
+
+  const handleUnblockIp = async (ip) => {
+    setUnblockingKey(`ip:${ip}`);
+    try {
+      const res = await dataService.unblockSaasIp(ip);
+      showNotification(res?.message || `IP ${ip} desbloqueada correctamente.`);
+      await loadSecurityData();
+    } catch (err) {
+      showError(err.message || 'Error al desbloquear IP.');
+    } finally {
+      setUnblockingKey(null);
+    }
+  };
+
+  const handleUnblockAccount = async (accountIdentifier) => {
+    setUnblockingKey(`acc:${accountIdentifier}`);
+    try {
+      const res = await dataService.unblockSaasAccount(accountIdentifier);
+      showNotification(res?.message || `Cuenta ${accountIdentifier} desbloqueada correctamente.`);
+      await loadSecurityData();
+    } catch (err) {
+      showError(err.message || 'Error al desbloquear cuenta.');
+    } finally {
+      setUnblockingKey(null);
+    }
+  };
+
+  const selectTab = (tabKey) => {
+    setActiveTab(tabKey);
+    if (tabKey === 'tenants') navigate('/saas/salones');
+    else if (tabKey === 'plans') navigate('/saas/planes');
+    else if (tabKey === 'invoices') navigate('/saas/facturacion');
+    else if (tabKey === 'payments') navigate('/saas/pagos');
+    else if (tabKey === 'security') navigate('/saas/seguridad');
+    else navigate(`/saas?tab=${encodeURIComponent(tabKey)}`);
+    if (tabKey === 'vendedores') {
+      loadVendedores();
+    } else if (tabKey === 'security') {
+      loadSecurityData();
+    }
+  };
+
+  const formatMembershipsPricingSummary = () => {
+    const price = Number(pricingSettings.memberships_addon_price_usd ?? 99);
+    const perBlock = Math.max(1, parseInt(pricingSettings.memberships_addon_branches_per_block, 10) || 1);
+    return perBlock === 1
+      ? `US$${price}/mes por sucursal habilitada`
+      : `US$${price}/mes por bloque de hasta ${perBlock} sucursales`;
   };
 
   const fetchData = async () => {
@@ -472,7 +584,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
             smtp_user: smtpCfg.smtp_user || '',
             smtp_pass: '',
             smtp_from: smtpCfg.smtp_from || 'Etereas',
-            smtp_secure: Boolean(smtpCfg.smtp_secure),
+            smtp_secure: Boolean(smtpCfg.smtp_secure || Number(smtpCfg.smtp_port) === 465),
             has_password: Boolean(smtpCfg.has_password),
           });
         }
@@ -588,7 +700,8 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         throw new Error(data.error || 'No se pudo generar el enlace de pago');
       }
       const targetOwnerEmail = data.ownerEmail || tenant.owner_email || tenant.email || '';
-      const fullUrl = targetOwnerEmail
+      const paymentCheckoutUrl = data.paymentUrl || (data.paymentPath ? `${window.location.origin}${data.paymentPath}` : null);
+      const loginFallbackUrl = targetOwnerEmail
         ? `${window.location.origin}/login?email=${encodeURIComponent(targetOwnerEmail)}`
         : `${window.location.origin}/login`;
       setGeneratedPaymentLink({
@@ -597,7 +710,9 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         orderNumber: data.order?.order_number,
         totalMinor: data.order?.total_minor,
         currency: data.order?.currency || 'USD',
-        url: fullUrl,
+        url: paymentCheckoutUrl || loginFallbackUrl,
+        loginUrl: loginFallbackUrl,
+        isPaymentCheckout: Boolean(paymentCheckoutUrl),
         generatedPassword: null,
         emailSent: Boolean(data.emailSent),
       });
@@ -626,7 +741,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
       setConfirmModal({
         title: updatedValue ? 'Activar Add-on Suscripciones/Membresías' : 'Desactivar Add-on Suscripciones/Membresías',
         description: updatedValue
-          ? `Se habilitará el add-on B2C (US$99/mes por bloque de hasta 3 sucursales) para "${currentTenant.business_name}".`
+          ? `Se habilitará el add-on B2C (${formatMembershipsPricingSummary()}) para "${currentTenant.business_name}".`
           : `Se desactivará el add-on B2C para "${currentTenant.business_name}". Los datos e historial se conservarán intactos.`,
         requireReason: true,
         reason: updatedValue ? 'Activación comercial desde Control Plane' : 'Desactivación desde Control Plane',
@@ -679,10 +794,10 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   };
 
   // Toggle Tenant Status with Confirmation Modal
-  const handleToggleStatus = (tenantId, currentStatus, businessName) => {
+  const handleToggleStatus = (tenantId, currentStatus, businessName, explicitTargetStatus = null) => {
     const isCurrentlyActive = currentStatus === 'active';
     const isPendingPayment = currentStatus === 'pending';
-    const newStatus = isCurrentlyActive ? 'suspended' : 'active';
+    const newStatus = explicitTargetStatus || (isCurrentlyActive ? 'suspended' : 'active');
     setConfirmModal({
       title: newStatus === 'suspended'
         ? `Suspender a "${businessName || 'Empresa'}"`
@@ -690,10 +805,10 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           ? `Activar manualmente a "${businessName || 'Empresa'}"`
           : `Reactivar a "${businessName || 'Empresa'}"`,
       description: newStatus === 'suspended'
-        ? 'La suscripción pasará a estado suspendido y bloqueará el acceso operativo de la empresa.'
+        ? 'La suscripción pasará a estado suspendido de inmediato, desactivará la auto-renovación y bloqueará el acceso operativo de la empresa.'
         : isPendingPayment
           ? 'Atención: esta empresa aún figura como pendiente de pago inicial en CardNet. Si la activas manualmente, podrá operar sin haber completado su enlace de pago ni registrado tarjeta.'
-          : 'La suscripción volverá a estado activo.',
+          : 'La suscripción volverá a estado activo, se cancelará cualquier proceso de baja pendiente y se reactivará la auto-renovación.',
       requireReason: true,
       reason: newStatus === 'suspended'
         ? 'Suspensión administrativa desde Control Plane'
@@ -702,7 +817,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           : 'Reactivación administrativa desde Control Plane',
       onConfirm: async (reason) => {
         await dataService.updateTenantStatus(tenantId, newStatus, reason);
-        showNotification(`Estado de la empresa cambiado a "${newStatus}".`);
+        showNotification(`Estado de la empresa cambiado a "${newStatus === 'active' ? 'Activo' : 'Suspendido'}".`);
         fetchData();
       }
     });
@@ -725,6 +840,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           max_allowed_users: computedMaxUsers
         };
       }));
+      dataService.getSaasMetrics().then(setMetrics).catch(() => {});
     } catch (err) {
       showError(`Error al ajustar sucursales: ${err.message}`);
     }
@@ -746,6 +862,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           max_allowed_users: computedMaxUsers
         };
       }));
+      dataService.getSaasMetrics().then(setMetrics).catch(() => {});
     } catch (err) {
       showError(`Error al ajustar asientos: ${err.message}`);
     }
@@ -786,6 +903,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         }
         return t;
       }));
+      dataService.getSaasMetrics().then(setMetrics).catch(() => {});
     } catch (err) {
       showError(`Error al cambiar plan: ${err.message}`);
     }
@@ -861,16 +979,20 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         generate_payment_link: Boolean(tenantFormData.send_payment_link),
         status: tenantFormData.send_payment_link ? 'pending' : 'active'
       });
-      if (created?.paymentPath || created?.generated_password) {
+      if (created?.paymentPath || created?.paymentUrl || created?.generated_password) {
+        const paymentCheckoutUrl = created?.paymentUrl || (created?.paymentPath ? `${window.location.origin}${created.paymentPath}` : null);
+        const loginFallbackUrl = tenantFormData.email
+          ? `${window.location.origin}/login?email=${encodeURIComponent(tenantFormData.email)}`
+          : `${window.location.origin}/login`;
         setGeneratedPaymentLink({
           tenantName: tenantFormData.business_name,
           ownerEmail: tenantFormData.email,
           orderNumber: created?.order?.order_number || null,
           totalMinor: created?.order?.total_minor || null,
           currency: created?.order?.currency || 'DOP',
-          url: tenantFormData.email
-            ? `${window.location.origin}/login?email=${encodeURIComponent(tenantFormData.email)}`
-            : `${window.location.origin}/login`,
+          url: paymentCheckoutUrl || loginFallbackUrl,
+          loginUrl: loginFallbackUrl,
+          isPaymentCheckout: Boolean(paymentCheckoutUrl),
           generatedPassword: created?.generated_password || null,
           emailSent: Boolean(created?.emailSent),
         });
@@ -878,7 +1000,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
       showNotification(
         created?.emailSent
           ? `¡Empresa creada! Se envió el correo de bienvenida con credenciales${created?.paymentPath ? ' y link directo de pago' : ''} a ${tenantFormData.email}.`
-          : '¡Empresa creada exitosamente con Plan Principal!'
+          : '¡Empresa creada exitosamente!'
       );
       setIsNewTenantModalOpen(false);
       setTenantFormData({
@@ -893,7 +1015,6 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         licensed_branches: 1,
         extra_user_seats: 0,
         has_memberships: false,
-        has_dgii_ecf: false,
         send_payment_link: true,
         owner_name: '',
         owner_password: ''
@@ -1082,7 +1203,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
               borderRadius: '6px'
             }}>
               <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981', display: 'inline-block', boxShadow: '0 0 8px #10b981' }}></span>
-              PostgreSQL 16 Activo
+              Base de datos PostgreSQL activa
             </span>
           </div>
           <h1 style={{ fontSize: '1.85rem', fontWeight: '900', margin: '0.2rem 0 0', color: '#ffffff', letterSpacing: '-0.02em' }}>
@@ -1216,8 +1337,18 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
               </div>
             )}
             <div style={{ marginTop: '4px', wordBreak: 'break-all' }}>
+              {generatedPaymentLink.isPaymentCheckout && (
+                <span style={{ display: 'block', fontSize: '0.75rem', fontWeight: '700', color: '#1d4ed8', marginBottom: '2px' }}>
+                  Enlace directo de pago CardNet:
+                </span>
+              )}
               <code>{generatedPaymentLink.url}</code>
             </div>
+            {generatedPaymentLink.isPaymentCheckout && generatedPaymentLink.loginUrl && generatedPaymentLink.loginUrl !== generatedPaymentLink.url && (
+              <div style={{ marginTop: '4px', fontSize: '0.76rem', color: '#475569', wordBreak: 'break-all' }}>
+                Acceso panel: <code>{generatedPaymentLink.loginUrl}</code>
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button
@@ -1310,10 +1441,10 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
       {/* KPI Cards Grid */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '1.25rem', marginBottom: '2rem' }}>
 
-        {/* Card 1: Empresas Registrados */}
+        {/* Card 1: Empresas Registradas */}
         <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '1.35rem', boxShadow: '0 4px 16px rgba(0,0,0,0.03)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-            <span style={{ fontSize: '0.78rem', fontWeight: '800', textTransform: 'uppercase', color: '#64748b' }}>Empresas Registrados</span>
+            <span style={{ fontSize: '0.78rem', fontWeight: '800', textTransform: 'uppercase', color: '#64748b' }}>Empresas Registradas</span>
             <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <Building2 size={18} color="#2563eb" strokeWidth={2.5} />
             </div>
@@ -1322,21 +1453,23 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.2rem' }}>Base Multi-tenant</div>
         </div>
 
-        {/* Card 2: Empresas Activos */}
+        {/* Card 2: Empresas Activas */}
         <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '1.35rem', boxShadow: '0 4px 16px rgba(0,0,0,0.03)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-            <span style={{ fontSize: '0.78rem', fontWeight: '800', textTransform: 'uppercase', color: '#64748b' }}>Empresas Activos</span>
+            <span style={{ fontSize: '0.78rem', fontWeight: '800', textTransform: 'uppercase', color: '#64748b' }}>Empresas Activas</span>
             <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#ecfdf5', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <CheckCircle2 size={18} color="#059669" strokeWidth={2.5} />
             </div>
           </div>
           <div style={{ fontSize: '2rem', fontWeight: '900', color: '#059669' }}>{metrics.active_tenants ?? 0}</div>
-          <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.2rem' }}>Sin suspensión ({metrics.suspended_tenants ?? 0} suspendidos)</div>
+          <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '0.2rem' }}>
+            Sin suspensión ({metrics.suspended_tenants ?? 0} suspendidas{Number(metrics.cancelling_tenants || 0) > 0 ? ` · ${metrics.cancelling_tenants} en cancelación` : ''})
+          </div>
         </div>
 
         {/* Card 3: Sucursales Conectadas (Control Plane) */}
         <div
-          onClick={() => setActiveTab('branches')}
+          onClick={() => selectTab('branches')}
           style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '1.35rem', boxShadow: '0 4px 16px rgba(0,0,0,0.03)', cursor: 'pointer' }}
           title="Ver directorio global de sedes físicas"
         >
@@ -1385,7 +1518,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
       {/* Tabs Selector Bar */}
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', borderBottom: '2px solid #e2e8f0', paddingBottom: '0.5rem', flexWrap: 'wrap' }}>
         <button
-          onClick={() => { setActiveTab('tenants'); navigate('/saas/salones'); }}
+          onClick={() => selectTab('tenants')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1405,7 +1538,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         </button>
 
         <button
-          onClick={() => { setActiveTab('plans'); navigate('/saas/planes'); }}
+          onClick={() => selectTab('plans')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1425,7 +1558,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         </button>
 
         <button
-          onClick={() => { setActiveTab('invoices'); navigate('/saas/facturacion'); }}
+          onClick={() => selectTab('invoices')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1445,7 +1578,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         </button>
 
         <button
-          onClick={() => { setActiveTab('payments'); navigate('/saas/pagos'); }}
+          onClick={() => selectTab('payments')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1465,7 +1598,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         </button>
 
         <button
-          onClick={() => setActiveTab('branches')}
+          onClick={() => selectTab('branches')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1485,7 +1618,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         </button>
 
         <button
-          onClick={() => setActiveTab('contacts')}
+          onClick={() => selectTab('contacts')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1504,7 +1637,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           Mensajes Contacto ({contactMessages.length})
         </button>
         <button
-          onClick={() => setActiveTab('addon-requests')}
+          onClick={() => selectTab('addon-requests')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1523,7 +1656,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           Solicitudes Add-on ({addonRequests.filter(r => !r.is_fulfilled).length})
         </button>
         <button
-          onClick={() => setActiveTab('pricing-settings')}
+          onClick={() => selectTab('pricing-settings')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1542,7 +1675,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           Parámetros Comerciales
         </button>
         <button
-          onClick={() => setActiveTab('email')}
+          onClick={() => selectTab('email')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1561,10 +1694,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           Correo del Sistema
         </button>
         <button
-          onClick={() => {
-            setActiveTab('vendedores');
-            loadVendedores();
-          }}
+          onClick={() => selectTab('vendedores')}
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -1581,6 +1711,25 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         >
           <Users size={17} />
           Vendedores ({vendedores.length})
+        </button>
+        <button
+          onClick={() => selectTab('security')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            padding: '0.6rem 1.25rem',
+            borderRadius: '10px',
+            border: 'none',
+            fontSize: '0.9rem',
+            fontWeight: '800',
+            cursor: 'pointer',
+            background: activeTab === 'security' ? '#0f172a' : 'transparent',
+            color: activeTab === 'security' ? '#ffffff' : '#64748b'
+          }}
+        >
+          <Shield size={17} />
+          Seguridad y Auditoría
         </button>
       </div>
 
@@ -1670,7 +1819,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                 {filteredTenants.length === 0 ? (
                   <tr>
                     <td colSpan="9" style={{ textAlign: 'center', padding: '3.5rem 1rem', color: '#64748b' }}>
-                      {loading ? 'Cargando empresas desde PostgreSQL...' : 'No se encontraron empresas registrados.'}
+                      {loading ? 'Cargando empresas desde PostgreSQL...' : 'No se encontraron empresas registradas.'}
                     </td>
                   </tr>
                 ) : (
@@ -2026,22 +2175,68 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                             >
                               {generatingPaymentLinkId === t.id ? 'Generando...' : 'Enlace de pago'}
                             </button>
-                            <button
-                              onClick={() => handleToggleStatus(t.id, t.status, t.business_name)}
-                              style={{
-                                background: t.status === 'active' ? '#fff1f2' : '#ecfdf5',
-                                border: `1px solid ${t.status === 'active' ? '#fecdd3' : '#a7f3d0'}`,
-                                color: t.status === 'active' ? '#e11d48' : '#059669',
-                                borderRadius: '8px',
-                                padding: '0.28rem 0.55rem',
-                                cursor: 'pointer',
-                                fontSize: '0.72rem',
-                                fontWeight: '700',
-                                whiteSpace: 'nowrap'
-                              }}
-                            >
-                              {t.status === 'active' ? 'Suspender' : t.status === 'pending' ? 'Activar manual' : 'Reactivar'}
-                            </button>
+                            {(() => {
+                              const { isCancelling } = getTenantLifecycleInfo(t);
+                              if (isCancelling) {
+                                return (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleStatus(t.id, t.status, t.business_name, 'active')}
+                                      style={{
+                                        background: '#ecfdf5',
+                                        border: '1px solid #a7f3d0',
+                                        color: '#059669',
+                                        borderRadius: '8px',
+                                        padding: '0.28rem 0.55rem',
+                                        cursor: 'pointer',
+                                        fontSize: '0.72rem',
+                                        fontWeight: '700',
+                                        whiteSpace: 'nowrap'
+                                      }}
+                                    >
+                                      Reactivar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleStatus(t.id, t.status, t.business_name, 'suspended')}
+                                      style={{
+                                        background: '#fff1f2',
+                                        border: '1px solid #fecdd3',
+                                        color: '#e11d48',
+                                        borderRadius: '8px',
+                                        padding: '0.28rem 0.55rem',
+                                        cursor: 'pointer',
+                                        fontSize: '0.72rem',
+                                        fontWeight: '700',
+                                        whiteSpace: 'nowrap'
+                                      }}
+                                    >
+                                      Suspender ahora
+                                    </button>
+                                  </>
+                                );
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleStatus(t.id, t.status, t.business_name)}
+                                  style={{
+                                    background: t.status === 'active' ? '#fff1f2' : '#ecfdf5',
+                                    border: `1px solid ${t.status === 'active' ? '#fecdd3' : '#a7f3d0'}`,
+                                    color: t.status === 'active' ? '#e11d48' : '#059669',
+                                    borderRadius: '8px',
+                                    padding: '0.28rem 0.55rem',
+                                    cursor: 'pointer',
+                                    fontSize: '0.72rem',
+                                    fontWeight: '700',
+                                    whiteSpace: 'nowrap'
+                                  }}
+                                >
+                                  {t.status === 'active' ? 'Suspender' : t.status === 'pending' ? 'Activar manual' : 'Reactivar'}
+                                </button>
+                              );
+                            })()}
                           </div>
                         </td>
                       </tr>
@@ -2325,8 +2520,38 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
       {/* ========================================================================= */}
       {activeTab === 'invoices' && (() => {
         const q = billingSearch.trim().toLowerCase();
+        const isSubCancelling = (s) => {
+          const subSt = String(s.status || '').toLowerCase();
+          const tSt = String(s.tenant_status || '').toLowerCase();
+          return Boolean(s.cancel_at_period_end) || (subSt === 'cancelled' && tSt === 'active');
+        };
+        const getSubBadge = (s) => {
+          const st = String(s.status || '').toLowerCase();
+          if (isSubCancelling(s)) return { label: 'En proceso de cancelación', bg: '#fff7ed', color: '#c2410c', border: '#fed7aa' };
+          if (st === 'active') return { label: 'Activo', bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' };
+          if (st === 'pending' || st === 'pending_payment') return { label: 'Pendiente de pago', bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
+          if (st === 'past_due') return { label: 'Pago vencido', bg: '#fff7ed', color: '#c2410c', border: '#fed7aa' };
+          if (st === 'suspended') return { label: 'Suspendido', bg: '#fff1f2', color: '#be123c', border: '#fecdd3' };
+          if (st === 'cancelled' || st === 'expired') return { label: 'Cancelado', bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
+          return { label: st || 'Desconocido', bg: '#f8fafc', color: '#475569', border: '#e2e8f0' };
+        };
+        const getInvBadge = (status) => {
+          const st = String(status || '').toLowerCase();
+          if (st === 'paid') return { label: 'Pagada', bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' };
+          if (st === 'open' || st === 'pending') return { label: 'Pendiente', bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
+          if (st === 'past_due') return { label: 'Vencida', bg: '#fff7ed', color: '#c2410c', border: '#fed7aa' };
+          if (st === 'void' || st === 'cancelled') return { label: 'Anulada', bg: '#f1f5f9', color: '#475569', border: '#cbd5e1' };
+          return { label: st || '—', bg: '#f8fafc', color: '#475569', border: '#e2e8f0' };
+        };
         const filteredSubs = subscriptions.filter((s) => {
-          const matchesStatus = subStatusFilter === 'all' || String(s.status).toLowerCase() === subStatusFilter;
+          const st = String(s.status || '').toLowerCase();
+          const cancelling = isSubCancelling(s);
+          let matchesStatus = true;
+          if (subStatusFilter === 'cancelling') matchesStatus = cancelling;
+          else if (subStatusFilter === 'pending') matchesStatus = st === 'pending' || st === 'pending_payment';
+          else if (subStatusFilter === 'active') matchesStatus = st === 'active' && !cancelling;
+          else if (subStatusFilter === 'cancelled') matchesStatus = (st === 'cancelled' || st === 'expired') && !cancelling;
+          else if (subStatusFilter !== 'all') matchesStatus = st === subStatusFilter;
           const matchesSearch = !q || (s.business_name || s.salon_name || '').toLowerCase().includes(q) || (s.plan_code || '').toLowerCase().includes(q);
           return matchesStatus && matchesSearch;
         });
@@ -2344,7 +2569,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
               <div>
                 <div style={{ fontWeight: '800', color: '#1e3a8a', fontSize: '0.95rem' }}>Facturación B2B de Plataforma (Etereas → Empresas)</div>
                 <div style={{ fontSize: '0.82rem', color: '#1e40af', marginTop: '0.15rem' }}>
-                  Separado de la facturación comercial interna de las empresas. Las pasarelas reales permanecen desactivadas en este entorno.
+                  Facturación recurrente y cobros SaaS procesados mediante CardNet (tasa USD → DOP aplicable a nuevas órdenes).
                 </div>
               </div>
               <input
@@ -2493,10 +2718,11 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                 >
                   <option value="all">Todos los estados</option>
                   <option value="active">Activas</option>
-                  <option value="past_due">Pago vencido (past_due)</option>
+                  <option value="cancelling">En proceso de cancelación</option>
+                  <option value="past_due">Pago vencido</option>
                   <option value="suspended">Suspendidas</option>
                   <option value="cancelled">Canceladas</option>
-                  <option value="pending">Pendientes</option>
+                  <option value="pending">Pendientes de pago</option>
                 </select>
               </div>
               <div style={{ overflowX: 'auto' }}>
@@ -2514,13 +2740,15 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                   <tbody>
                     {pagedSubs.length === 0 ? (
                       <tr><td colSpan={6} style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No hay suscripciones SaaS para los filtros seleccionados.</td></tr>
-                    ) : pagedSubs.map((s) => (
+                    ) : pagedSubs.map((s) => {
+                      const sb = getSubBadge(s);
+                      return (
                       <tr key={s.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '0.85rem 1.25rem', fontWeight: '700', color: '#0f172a' }}>{s.business_name || s.salon_name || s.tenant_id}</td>
                         <td style={{ padding: '0.85rem 1rem' }}>{s.plan_code} · {s.billing_cycle || 'monthly'} ({s.currency || 'USD'})</td>
                         <td style={{ padding: '0.85rem 1rem' }}>
-                          <span style={{ padding: '0.2rem 0.6rem', borderRadius: '999px', fontSize: '0.75rem', fontWeight: '700', background: s.status === 'active' ? '#ecfdf5' : '#fef3c7', color: s.status === 'active' ? '#047857' : '#b45309' }}>
-                            {s.status}
+                          <span style={{ padding: '0.2rem 0.6rem', borderRadius: '999px', fontSize: '0.75rem', fontWeight: '700', background: sb.bg, color: sb.color, border: `1px solid ${sb.border}`, whiteSpace: 'nowrap' }}>
+                            {sb.label}
                           </span>
                         </td>
                         <td style={{ padding: '0.85rem 1rem', color: '#475569' }}>{s.current_period_end ? new Date(s.current_period_end).toLocaleDateString() : '—'}</td>
@@ -2534,7 +2762,8 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2579,7 +2808,9 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                   <tbody>
                     {pagedInvs.length === 0 ? (
                       <tr><td colSpan={5} style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>Aún no existen facturas SaaS emitidas para los filtros seleccionados.</td></tr>
-                    ) : pagedInvs.map((inv) => (
+                    ) : pagedInvs.map((inv) => {
+                      const ib = getInvBadge(inv.status);
+                      return (
                       <tr key={inv.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '0.85rem 1.25rem', fontWeight: '700' }}>{inv.invoice_number || inv.id}</td>
                         <td style={{ padding: '0.85rem 1rem' }}>{inv.business_name || inv.tenant_id}</td>
@@ -2589,10 +2820,15 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                             inv.total_amount ?? (inv.total_minor != null ? Number(inv.total_minor) / 100 : (inv.amount ?? 0))
                           ).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td style={{ padding: '0.85rem 1rem' }}>{inv.status}</td>
+                        <td style={{ padding: '0.85rem 1rem' }}>
+                          <span style={{ padding: '0.2rem 0.6rem', borderRadius: '999px', fontSize: '0.75rem', fontWeight: '700', background: ib.bg, color: ib.color, border: `1px solid ${ib.border}`, whiteSpace: 'nowrap' }}>
+                            {ib.label}
+                          </span>
+                        </td>
                         <td style={{ padding: '0.85rem 1rem', color: '#475569' }}>{inv.created_at ? new Date(inv.created_at).toLocaleDateString() : '—'}</td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2987,12 +3223,48 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
       {/* TAB 4: SEDES FÍSICAS GLOBALES (CONTROL PLANE) */}
       {/* ========================================================================= */}
       {activeTab === 'branches' && (() => {
-        const pagedBranches = branches.slice((branchPage - 1) * PAGE_SIZE, branchPage * PAGE_SIZE);
+        const bq = branchSearch.trim().toLowerCase();
+        const filteredBranches = branches.filter((b) => {
+          const matchesStatus =
+            branchStatusFilter === 'all' ||
+            (branchStatusFilter === 'active' ? b.is_active !== false : b.is_active === false);
+          if (!matchesStatus) return false;
+          if (!bq) return true;
+          return (
+            String(b.tenant_name || '').toLowerCase().includes(bq) ||
+            String(b.name || '').toLowerCase().includes(bq) ||
+            String(b.address || '').toLowerCase().includes(bq)
+          );
+        });
+        const pagedBranches = filteredBranches.slice((branchPage - 1) * PAGE_SIZE, branchPage * PAGE_SIZE);
         return (
           <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '16px', overflow: 'hidden' }}>
-            <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid #e2e8f0' }}>
-              <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800', color: '#0f172a' }}>Directorio Global de Sedes Físicas ({branches.length})</h2>
-              <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: '#64748b' }}>Vista administrativa de Control Plane para verificar sedes por inquilino sin acceso operativo interno.</p>
+            <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800', color: '#0f172a' }}>Directorio Global de Sedes Físicas ({filteredBranches.length})</h2>
+                <p style={{ margin: '0.25rem 0 0', fontSize: '0.85rem', color: '#64748b' }}>Vista administrativa de Control Plane para verificar sedes por inquilino sin acceso operativo interno.</p>
+              </div>
+              <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <select
+                  value={branchStatusFilter}
+                  onChange={(e) => { setBranchStatusFilter(e.target.value); setBranchPage(1); }}
+                  style={{ padding: '0.45rem 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.84rem', fontWeight: '600', background: '#f8fafc' }}
+                >
+                  <option value="all">Todas las sedes</option>
+                  <option value="active">Activas</option>
+                  <option value="inactive">Inactivas</option>
+                </select>
+                <div style={{ position: 'relative' }}>
+                  <Search size={15} color="#94a3b8" style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    placeholder="Buscar empresa, sede o dirección..."
+                    value={branchSearch}
+                    onChange={(e) => { setBranchSearch(e.target.value); setBranchPage(1); }}
+                    style={{ padding: '0.45rem 0.85rem 0.45rem 2.1rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.84rem', minWidth: '230px' }}
+                  />
+                </div>
+              </div>
             </div>
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
@@ -3007,25 +3279,37 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                 </thead>
                 <tbody>
                   {pagedBranches.length === 0 ? (
-                    <tr><td colSpan={5} style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No hay sedes físicas registradas.</td></tr>
+                    <tr><td colSpan={5} style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>No hay sedes físicas que coincidan con el filtro.</td></tr>
                   ) : pagedBranches.map((b) => (
                     <tr key={b.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '0.85rem 1.25rem', fontWeight: '700', color: '#0f172a' }}>{b.tenant_name}</td>
                       <td style={{ padding: '0.85rem 1rem' }}>{b.name}</td>
                       <td style={{ padding: '0.85rem 1rem', color: '#475569' }}>{b.address || '—'}</td>
                       <td style={{ padding: '0.85rem 1rem' }}>{b.is_main ? 'Principal' : 'Sucursal'}</td>
-                      <td style={{ padding: '0.85rem 1rem' }}>{b.is_active ? 'Activa' : 'Inactiva'}</td>
+                      <td style={{ padding: '0.85rem 1rem' }}>
+                        <span style={{
+                          padding: '0.2rem 0.6rem',
+                          borderRadius: '999px',
+                          fontSize: '0.75rem',
+                          fontWeight: '700',
+                          background: b.is_active ? '#ecfdf5' : '#f1f5f9',
+                          color: b.is_active ? '#047857' : '#64748b',
+                          border: `1px solid ${b.is_active ? '#a7f3d0' : '#cbd5e1'}`,
+                        }}>
+                          {b.is_active ? 'Activa' : 'Inactiva'}
+                        </span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            {branches.length > PAGE_SIZE && (
+            {filteredBranches.length > PAGE_SIZE && (
               <div style={{ padding: '0.75rem 1.25rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.82rem' }}>
-                <span>Página {branchPage} de {Math.ceil(branches.length / PAGE_SIZE)}</span>
+                <span>Página {branchPage} de {Math.ceil(filteredBranches.length / PAGE_SIZE)} ({filteredBranches.length} sedes)</span>
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <button disabled={branchPage <= 1} onClick={() => setBranchPage(p => p - 1)} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff' }}>Anterior</button>
-                  <button disabled={branchPage >= Math.ceil(branches.length / PAGE_SIZE)} onClick={() => setBranchPage(p => p + 1)} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff' }}>Siguiente</button>
+                  <button disabled={branchPage <= 1} onClick={() => setBranchPage(p => Math.max(1, p - 1))} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: branchPage <= 1 ? 'not-allowed' : 'pointer' }}>Anterior</button>
+                  <button disabled={branchPage >= Math.ceil(filteredBranches.length / PAGE_SIZE)} onClick={() => setBranchPage(p => p + 1)} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: branchPage >= Math.ceil(filteredBranches.length / PAGE_SIZE) ? 'not-allowed' : 'pointer' }}>Siguiente</button>
                 </div>
               </div>
             )}
@@ -3853,6 +4137,277 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         </div>
       )}
 
+      {/* ========================================================================= */}
+      {/* TAB: SEGURIDAD Y AUDITORÍA DE PLATAFORMA (/saas/seguridad) */}
+      {/* ========================================================================= */}
+      {activeTab === 'security' && (() => {
+        const sq = securitySearch.trim().toLowerCase();
+        const aq = auditSearch.trim().toLowerCase();
+        const filteredAttempts = loginAttempts.filter((item) => {
+          if (!sq) return true;
+          return (
+            String(item.email_or_cedula || '').toLowerCase().includes(sq) ||
+            String(item.ip_address || '').toLowerCase().includes(sq) ||
+            String(item.status || '').toLowerCase().includes(sq)
+          );
+        });
+        const filteredAudit = platformAuditLogs.filter((log) => {
+          if (!aq) return true;
+          return (
+            String(log.action || '').toLowerCase().includes(aq) ||
+            String(log.user_name || '').toLowerCase().includes(aq) ||
+            String(log.details || '').toLowerCase().includes(aq) ||
+            String(log.ip_address || '').toLowerCase().includes(aq)
+          );
+        });
+        const pagedAudit = filteredAudit.slice((auditPage - 1) * PAGE_SIZE, auditPage * PAGE_SIZE);
+        const fmtSecDt = (iso) => {
+          if (!iso) return '—';
+          try {
+            return new Date(iso).toLocaleString('es-DO', { timeZone: 'America/Santo_Domingo' });
+          } catch {
+            return String(iso);
+          }
+        };
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+            <div style={{ background: '#0f172a', color: '#fff', borderRadius: '16px', padding: '1.25rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: '800', fontSize: '1.05rem' }}>
+                  <Shield size={20} color="#60a5fa" />
+                  Seguridad y Auditoría del Control Plane
+                </div>
+                <div style={{ fontSize: '0.82rem', color: '#cbd5e1', marginTop: '0.25rem' }}>
+                  Monitoreo de bloqueos por fuerza bruta, intentos de inicio de sesión y bitácora de acciones administrativas de plataforma.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={loadSecurityData}
+                disabled={securityLoading}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.22)', color: '#fff', borderRadius: '10px', padding: '0.55rem 1rem', fontSize: '0.84rem', fontWeight: '700', cursor: securityLoading ? 'not-allowed' : 'pointer' }}
+              >
+                <RefreshCw size={15} className={securityLoading ? 'animate-spin' : ''} />
+                {securityLoading ? 'Actualizando...' : 'Actualizar'}
+              </button>
+            </div>
+
+            {securityError && (
+              <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', borderRadius: '12px', padding: '0.85rem 1rem', fontSize: '0.85rem', fontWeight: '600' }}>
+                {securityError}
+              </div>
+            )}
+
+            {/* KPIs rápidos */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem' }}>
+              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1rem 1.25rem' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase' }}>IPs Bloqueadas</div>
+                <div style={{ fontSize: '1.7rem', fontWeight: '900', color: blockedIps.length > 0 ? '#dc2626' : '#059669' }}>{blockedIps.length}</div>
+              </div>
+              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1rem 1.25rem' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase' }}>Cuentas Bloqueadas</div>
+                <div style={{ fontSize: '1.7rem', fontWeight: '900', color: blockedAccounts.length > 0 ? '#d97706' : '#059669' }}>{blockedAccounts.length}</div>
+              </div>
+              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1rem 1.25rem' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase' }}>Intentos Recientes</div>
+                <div style={{ fontSize: '1.7rem', fontWeight: '900', color: '#0f172a' }}>{loginAttempts.length}</div>
+              </div>
+              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1rem 1.25rem' }}>
+                <div style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase' }}>Eventos de Auditoría</div>
+                <div style={{ fontSize: '1.7rem', fontWeight: '900', color: '#1d4ed8' }}>{platformAuditLogs.length}</div>
+              </div>
+            </div>
+
+            {/* IPs & Cuentas bloqueadas */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '1.25rem' }}>
+              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', overflow: 'hidden' }}>
+                <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: '800', color: '#0f172a' }}>
+                  <Lock size={16} color="#dc2626" />
+                  IPs Bloqueadas Activas ({blockedIps.length})
+                </div>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569' }}>
+                        <th style={{ padding: '0.7rem 1rem' }}>IP</th>
+                        <th style={{ padding: '0.7rem 0.75rem' }}>Motivo / Expira</th>
+                        <th style={{ padding: '0.7rem 1rem', textAlign: 'right' }}>Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {blockedIps.length === 0 ? (
+                        <tr><td colSpan={3} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>No hay IPs bloqueadas actualmente.</td></tr>
+                      ) : blockedIps.map((b) => (
+                        <tr key={b.id || b.ip_address} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '0.7rem 1rem', fontWeight: '700', fontFamily: 'monospace' }}>{b.ip_address}</td>
+                          <td style={{ padding: '0.7rem 0.75rem', color: '#475569' }}>
+                            <div>{b.reason || 'Demasiados intentos'}</div>
+                            <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Hasta: {b.blocked_until ? fmtSecDt(b.blocked_until) : 'Manual'}</div>
+                          </td>
+                          <td style={{ padding: '0.7rem 1rem', textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              disabled={unblockingKey === `ip:${b.ip_address}`}
+                              onClick={() => handleUnblockIp(b.ip_address)}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.65rem', borderRadius: '8px', border: '1px solid #a7f3d0', background: '#ecfdf5', color: '#047857', fontWeight: '700', fontSize: '0.74rem', cursor: 'pointer' }}
+                            >
+                              <Unlock size={13} />
+                              {unblockingKey === `ip:${b.ip_address}` ? '...' : 'Desbloquear'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', overflow: 'hidden' }}>
+                <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: '800', color: '#0f172a' }}>
+                  <Lock size={16} color="#d97706" />
+                  Cuentas Bloqueadas Activas ({blockedAccounts.length})
+                </div>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569' }}>
+                        <th style={{ padding: '0.7rem 1rem' }}>Cuenta</th>
+                        <th style={{ padding: '0.7rem 0.75rem' }}>Intentos / Expira</th>
+                        <th style={{ padding: '0.7rem 1rem', textAlign: 'right' }}>Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {blockedAccounts.length === 0 ? (
+                        <tr><td colSpan={3} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>No hay cuentas bloqueadas actualmente.</td></tr>
+                      ) : blockedAccounts.map((acc) => (
+                        <tr key={acc.id || acc.account_identifier} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '0.7rem 1rem', fontWeight: '700' }}>
+                            <div>{acc.account_identifier}</div>
+                            {acc.last_ip && <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontFamily: 'monospace' }}>IP: {acc.last_ip}</div>}
+                          </td>
+                          <td style={{ padding: '0.7rem 0.75rem', color: '#475569' }}>
+                            <div>{acc.attempts_count ?? 0} intentos · Strike {acc.strike_count ?? 1}</div>
+                            <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Hasta: {acc.blocked_until ? fmtSecDt(acc.blocked_until) : 'Manual'}</div>
+                          </td>
+                          <td style={{ padding: '0.7rem 1rem', textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              disabled={unblockingKey === `acc:${acc.account_identifier}`}
+                              onClick={() => handleUnblockAccount(acc.account_identifier)}
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', padding: '0.3rem 0.65rem', borderRadius: '8px', border: '1px solid #a7f3d0', background: '#ecfdf5', color: '#047857', fontWeight: '700', fontSize: '0.74rem', cursor: 'pointer' }}
+                            >
+                              <Unlock size={13} />
+                              {unblockingKey === `acc:${acc.account_identifier}` ? '...' : 'Desbloquear'}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            {/* Intentos recientes de login */}
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', overflow: 'hidden' }}>
+              <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '800', color: '#0f172a' }}>Intentos de Inicio de Sesión Recientes ({filteredAttempts.length})</h3>
+                <input
+                  type="text"
+                  placeholder="Filtrar por correo, cédula o IP..."
+                  value={securitySearch}
+                  onChange={(e) => setSecuritySearch(e.target.value)}
+                  style={{ padding: '0.45rem 0.85rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.84rem', minWidth: '240px' }}
+                />
+              </div>
+              <div style={{ overflowX: 'auto', maxHeight: '340px' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', textAlign: 'left' }}>
+                  <thead>
+                    <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569' }}>
+                      <th style={{ padding: '0.7rem 1rem' }}>Fecha (RD)</th>
+                      <th style={{ padding: '0.7rem 1rem' }}>Cuenta</th>
+                      <th style={{ padding: '0.7rem 1rem' }}>IP</th>
+                      <th style={{ padding: '0.7rem 1rem' }}>Resultado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredAttempts.length === 0 ? (
+                      <tr><td colSpan={4} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{securityLoading ? 'Cargando intentos...' : 'Sin intentos registrados para el filtro.'}</td></tr>
+                    ) : filteredAttempts.slice(0, 50).map((att) => {
+                      const ok = String(att.status || '').toLowerCase() === 'success';
+                      return (
+                        <tr key={att.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '0.65rem 1rem', whiteSpace: 'nowrap', color: '#475569' }}>{fmtSecDt(att.attempted_at || att.created_at)}</td>
+                          <td style={{ padding: '0.65rem 1rem', fontWeight: '600', color: '#0f172a' }}>{att.email_or_cedula || '—'}</td>
+                          <td style={{ padding: '0.65rem 1rem', fontFamily: 'monospace', color: '#475569' }}>{att.ip_address || '—'}</td>
+                          <td style={{ padding: '0.65rem 1rem' }}>
+                            <span style={{ padding: '0.18rem 0.55rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: '700', background: ok ? '#ecfdf5' : '#fef2f2', color: ok ? '#047857' : '#dc2626', border: `1px solid ${ok ? '#a7f3d0' : '#fecaca'}` }}>
+                              {ok ? 'Exitoso' : 'Fallido'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Auditoría de plataforma */}
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', overflow: 'hidden' }}>
+              <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '800', color: '#0f172a' }}>Auditoría del Control Plane ({filteredAudit.length})</h3>
+                <input
+                  type="text"
+                  placeholder="Filtrar por acción, usuario o detalle..."
+                  value={auditSearch}
+                  onChange={(e) => { setAuditSearch(e.target.value); setAuditPage(1); }}
+                  style={{ padding: '0.45rem 0.85rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.84rem', minWidth: '250px' }}
+                />
+              </div>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', textAlign: 'left' }}>
+                  <thead>
+                    <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569' }}>
+                      <th style={{ padding: '0.7rem 1rem' }}>Fecha (RD)</th>
+                      <th style={{ padding: '0.7rem 1rem' }}>Usuario</th>
+                      <th style={{ padding: '0.7rem 1rem' }}>Acción</th>
+                      <th style={{ padding: '0.7rem 1rem' }}>Detalle</th>
+                      <th style={{ padding: '0.7rem 1rem' }}>IP</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedAudit.length === 0 ? (
+                      <tr><td colSpan={5} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748b' }}>{securityLoading ? 'Cargando auditoría...' : 'Sin registros de auditoría para el filtro.'}</td></tr>
+                    ) : pagedAudit.map((log) => (
+                      <tr key={log.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <td style={{ padding: '0.65rem 1rem', whiteSpace: 'nowrap', color: '#475569' }}>{fmtSecDt(log.created_at)}</td>
+                        <td style={{ padding: '0.65rem 1rem', fontWeight: '600', color: '#0f172a' }}>{log.user_name || log.user_id || 'SuperAdmin'}</td>
+                        <td style={{ padding: '0.65rem 1rem' }}>
+                          <code style={{ fontSize: '0.72rem', background: '#eff6ff', color: '#1d4ed8', padding: '0.15rem 0.4rem', borderRadius: '6px', fontWeight: '700' }}>{log.action}</code>
+                        </td>
+                        <td style={{ padding: '0.65rem 1rem', color: '#334155', maxWidth: '380px', wordBreak: 'break-word' }}>{log.details || '—'}</td>
+                        <td style={{ padding: '0.65rem 1rem', fontFamily: 'monospace', color: '#64748b', whiteSpace: 'nowrap' }}>{log.ip_address || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {filteredAudit.length > PAGE_SIZE && (
+                <div style={{ padding: '0.75rem 1.25rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.82rem' }}>
+                  <span>Página {auditPage} de {Math.ceil(filteredAudit.length / PAGE_SIZE)} ({filteredAudit.length} eventos)</span>
+                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button disabled={auditPage <= 1} onClick={() => setAuditPage(p => Math.max(1, p - 1))} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: auditPage <= 1 ? 'not-allowed' : 'pointer' }}>Anterior</button>
+                    <button disabled={auditPage >= Math.ceil(filteredAudit.length / PAGE_SIZE)} onClick={() => setAuditPage(p => p + 1)} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: auditPage >= Math.ceil(filteredAudit.length / PAGE_SIZE) ? 'not-allowed' : 'pointer' }}>Siguiente</button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* MODAL DE CONFIRMACIÓN PARA ACCIONES CRÍTICAS */}
       {confirmModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '1rem' }}>
@@ -3873,7 +4428,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
             {Array.isArray(confirmModal.branchOptions) && confirmModal.branchOptions.length > 0 && (
               <div style={{ marginBottom: '1rem' }}>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#334155', marginBottom: '0.35rem' }}>
-                  Sucursales habilitadas (US$99/mes por bloque de hasta 3 sucursales)
+                  Sucursales habilitadas ({formatMembershipsPricingSummary()})
                 </label>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', maxHeight: '140px', overflowY: 'auto', padding: '0.5rem', borderRadius: '8px', border: '1px solid #e2e8f0', background: '#f8fafc' }}>
                   {confirmModal.branchOptions.map(b => {
@@ -4054,9 +4609,14 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
 
               {/* Precios y Cuotas por Sucursal */}
               <div style={{ background: '#f8fafc', border: '1.5px solid #e2e8f0', borderRadius: '12px', padding: '1.1rem' }}>
-                <div style={{ fontSize: '0.85rem', fontWeight: '800', color: '#0f172a', marginBottom: '0.75rem' }}>
+                <div style={{ fontSize: '0.85rem', fontWeight: '800', color: '#0f172a', marginBottom: String(planFormData.code || '').toUpperCase() === 'PRINCIPAL' ? '0.35rem' : '0.75rem' }}>
                   Tarifas y Capacidad por Sucursal Física
                 </div>
+                {String(planFormData.code || '').toUpperCase() === 'PRINCIPAL' && (
+                  <div style={{ fontSize: '0.74rem', color: '#1d4ed8', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '8px', padding: '0.45rem 0.65rem', marginBottom: '0.75rem' }}>
+                    Los cambios de tarifa, usuarios base o asiento extra del <strong>Plan Principal</strong> se sincronizan automáticamente con <strong>Parámetros Comerciales</strong>.
+                  </div>
+                )}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.75rem' }}>
                   <div>
                     <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '600', color: '#64748b', marginBottom: '0.3rem' }}>
@@ -4116,7 +4676,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                     { key: 'cash_registers', label: 'Control de Cajas (Apertura y Cierre)' },
                     { key: 'services_catalog', label: 'Catálogo de Servicios' },
                     { key: 'clients', label: 'Directorio de Clientes / CRM' },
-                    { key: 'memberships', label: 'Suscripciones y Membresías (Add-on independiente US$99/mes c/3 sucursales)', lockedOff: true }
+                    { key: 'memberships', label: `Suscripciones y Membresías (Add-on independiente ${formatMembershipsPricingSummary()})`, lockedOff: true }
                   ].map(f => (
                     <label key={f.key} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: f.lockedOff ? '#94a3b8' : '#334155', cursor: f.lockedOff ? 'not-allowed' : 'pointer' }}>
                       <input
@@ -4211,7 +4771,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid #f1f5f9', paddingBottom: '0.75rem' }}>
               <div>
                 <h3 style={{ fontSize: '1.25rem', fontWeight: '800', margin: 0, color: '#0f172a' }}>
-                  Dar de Alta Nueva empresa Inquilino
+                  Dar de Alta Nueva Empresa Inquilino
                 </h3>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: '#64748b' }}>
                   Registra una empresa y asígnale su plan base comercial y licencias de sucursal.
@@ -4366,15 +4926,9 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                     />
                     <span>🎟️ Activar Add-on Suscripciones/Membresías B2C</span>
                   </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontSize: '0.825rem', color: '#334155' }}>
-                    <input
-                      type="checkbox"
-                      checked={tenantFormData.has_dgii_ecf}
-                      onChange={(e) => setTenantFormData({ ...tenantFormData, has_dgii_ecf: e.target.checked })}
-                      style={{ accentColor: '#10b981', width: '16px', height: '16px' }}
-                    />
-                    <span>🧾 Activar Facturación Electrónica DGII (e-CF)</span>
-                  </label>
+                  <div style={{ fontSize: '0.76rem', color: '#475569', background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.5rem 0.75rem', lineHeight: 1.4 }}>
+                    🧾 <strong>Facturación Electrónica DGII (e-CF):</strong> se configura con RNC y certificado <code>.p12</code> desde el botón <strong>DGII e-CF</strong> una vez creada la empresa.
+                  </div>
                 </div>
               </div>
 
@@ -4818,6 +5372,89 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           </div>
         );
       })()}
+
+      {/* MODAL: RESTABLECER CONTRASEÑA DE VENDEDOR */}
+      {vendedorPasswordModal && (
+        <div
+          onClick={() => !vendedorPasswordModal.saving && setVendedorPasswordModal(null)}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.6)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSubmitVendedorPassword}
+            style={{ background: '#ffffff', borderRadius: '16px', width: '100%', maxWidth: '420px', padding: '1.5rem', boxShadow: '0 24px 48px rgba(15,23,42,0.28)', border: '1px solid #e2e8f0' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: '800', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <KeyRound size={18} color="#1d4ed8" />
+                  Restablecer contraseña
+                </h3>
+                <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: '#64748b' }}>
+                  {vendedorPasswordModal.vendedor?.name} ({vendedorPasswordModal.vendedor?.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={vendedorPasswordModal.saving}
+                onClick={() => setVendedorPasswordModal(null)}
+                style={{ background: '#f1f5f9', border: 'none', borderRadius: '8px', width: '30px', height: '30px', cursor: 'pointer', color: '#475569', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            {vendedorPasswordModal.error && (
+              <div style={{ marginBottom: '0.85rem', padding: '0.6rem 0.8rem', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.8rem', fontWeight: '600' }}>
+                {vendedorPasswordModal.error}
+              </div>
+            )}
+            <div style={{ marginBottom: '0.85rem' }}>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#334155', marginBottom: '0.3rem' }}>
+                Nueva contraseña (mínimo 6 caracteres)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                autoFocus
+                value={vendedorPasswordModal.password}
+                onChange={(e) => setVendedorPasswordModal(prev => ({ ...prev, password: e.target.value, error: '' }))}
+                style={{ width: '100%', padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', boxSizing: 'border-box' }}
+              />
+            </div>
+            <div style={{ marginBottom: '1.15rem' }}>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', color: '#334155', marginBottom: '0.3rem' }}>
+                Confirmar nueva contraseña
+              </label>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={vendedorPasswordModal.confirmPassword}
+                onChange={(e) => setVendedorPasswordModal(prev => ({ ...prev, confirmPassword: e.target.value, error: '' }))}
+                style={{ width: '100%', padding: '0.6rem 0.8rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', boxSizing: 'border-box' }}
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
+              <button
+                type="button"
+                disabled={vendedorPasswordModal.saving}
+                onClick={() => setVendedorPasswordModal(null)}
+                style={{ padding: '0.55rem 1rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', color: '#334155', cursor: 'pointer', fontWeight: '700', fontSize: '0.82rem' }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={vendedorPasswordModal.saving}
+                style={{ padding: '0.55rem 1.1rem', borderRadius: '8px', border: 'none', background: '#0f172a', color: '#fff', cursor: vendedorPasswordModal.saving ? 'not-allowed' : 'pointer', fontWeight: '700', fontSize: '0.82rem' }}
+              >
+                {vendedorPasswordModal.saving ? 'Guardando...' : 'Actualizar contraseña'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
     </div>
   );

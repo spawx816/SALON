@@ -13,6 +13,8 @@ const {
   MEMBERSHIPS_ADDON_DEFAULT_USD,
   EXTRA_USER_DEFAULT_USD,
   getConfiguredPricing,
+  calculateBranchesMonthlyUsd,
+  calculateMembershipsAddonBlocks,
   normalizePlanCode,
   isValidPlanCode
 } = require('../services/saas_catalog.constants');
@@ -88,13 +90,22 @@ function createSaasRouter(pool, options = {}) {
       const [tenantsCount] = await pool.query("SELECT COUNT(*) as total FROM tenants");
       const [activeTenants] = await pool.query("SELECT COUNT(*) as active FROM tenants WHERE status = 'active'");
       const [suspendedTenants] = await pool.query("SELECT COUNT(*) as suspended FROM tenants WHERE status = 'suspended'");
+      const [cancellingTenants] = await pool.query(`
+        SELECT COUNT(*) as cancelling
+        FROM tenants t
+        JOIN tenant_subscriptions ts ON ts.tenant_id = t.id
+        WHERE t.status = 'active'
+          AND (COALESCE(ts.cancel_at_period_end, FALSE) = TRUE OR LOWER(COALESCE(ts.status, '')) = 'cancelled')
+      `);
       const [branchesCount] = await pool.query("SELECT COUNT(b.id) as total FROM branches b JOIN tenants t ON b.tenant_id = t.id");
       const [usersCount] = await pool.query("SELECT COUNT(u.id) as total FROM users u JOIN tenants t ON u.tenant_id = t.id WHERE LOWER(COALESCE(u.role, '')) NOT IN ('superadmin', 'vendedor', 'cliente_b2c', 'client', 'cliente', 'kiosco_asistencia') AND COALESCE(u.is_active, TRUE) = TRUE AND LOWER(COALESCE(u.estado, 'Activo')) != 'inactivo'");
 
+      await getSaasPricingSettings(pool).catch(() => null);
       const configuredPricing = getConfiguredPricing();
-      const defaultPlanUsd = Number(configuredPricing?.plans?.PRINCIPAL?.usd ?? 99);
-      const defaultExtraUsd = Number(configuredPricing?.extraUser?.usd ?? EXTRA_USER_DEFAULT_USD ?? 30);
-      const defaultAddonBlockUsd = Number(configuredPricing?.addons?.memberships?.usdPerBlock ?? MEMBERSHIPS_ADDON_DEFAULT_USD ?? 99);
+      const defaultPlanUsd = Number(configuredPricing?.principal?.usd ?? 99);
+      const defaultExtraUsd = Number(configuredPricing?.principal?.extraUserUsd ?? EXTRA_USER_DEFAULT_USD ?? 30);
+      const defaultAddonBlockUsd = Number(configuredPricing?.addons?.memberships?.usd ?? MEMBERSHIPS_ADDON_DEFAULT_USD ?? 99);
+      const addonBranchesPerBlock = Math.max(1, parseInt(configuredPricing?.addons?.memberships?.branchesPerBlock, 10) || 1);
 
       // Regla explícita de MRR recurrente:
       // - Solo suscripciones/tenants en estado comercial elegible ('active')
@@ -156,14 +167,23 @@ function createSaasRouter(pool, options = {}) {
         const addonBlocksCount = isPaidAddon
           ? (contractedBlocks > 0
             ? contractedBlocks
-            : Math.max(1, Math.ceil(Math.max(1, Number(membershipsAddon?.enabledBranchCount ?? branches)) / 3)))
+            : calculateMembershipsAddonBlocks(
+              Math.max(1, Number(membershipsAddon?.enabledBranchCount ?? branches)),
+              configuredPricing
+            ).blocksRequired)
           : 0;
         const addonUnitCents = isPaidAddon ? Math.round(defaultAddonBlockUsd * 100) : 0;
 
-        let monthlyCents = (planUnitCents * branches) + (extraUnitCents * extraSeats) + (addonUnitCents * addonBlocksCount);
-        if (String(row.billing_cycle).toLowerCase() === 'yearly' && Number(row.plan_price_yearly) > 0) {
+        const isYearly = String(row.billing_cycle).toLowerCase() === 'yearly' && Number(row.plan_price_yearly) > 0;
+        let monthlyCents;
+        if (isYearly) {
           const yearlyPlanCents = Math.round(Number(row.plan_price_yearly) * 100) * branches;
           monthlyCents = Math.round(yearlyPlanCents / 12) + (extraUnitCents * extraSeats) + (addonUnitCents * addonBlocksCount);
+        } else if (isPrincipal) {
+          const branchPricingUsd = calculateBranchesMonthlyUsd(branches, configuredPricing).totalUsd;
+          monthlyCents = Math.round(branchPricingUsd * 100) + (extraUnitCents * extraSeats) + (addonUnitCents * addonBlocksCount);
+        } else {
+          monthlyCents = (planUnitCents * branches) + (extraUnitCents * extraSeats) + (addonUnitCents * addonBlocksCount);
         }
         mrrCentsByCurrency[curr] = (mrrCentsByCurrency[curr] || 0) + monthlyCents;
       }
@@ -177,6 +197,7 @@ function createSaasRouter(pool, options = {}) {
         total_tenants: parseInt(tenantsCount[0]?.total || 0, 10),
         active_tenants: parseInt(activeTenants[0]?.active || 0, 10),
         suspended_tenants: parseInt(suspendedTenants[0]?.suspended || 0, 10),
+        cancelling_tenants: parseInt(cancellingTenants[0]?.cancelling || 0, 10),
         total_branches: parseInt(branchesCount[0]?.total || 0, 10),
         total_users: parseInt(usersCount[0]?.total || 0, 10),
         mrr: mrrByCurrency.USD ?? Object.values(mrrByCurrency)[0] ?? 0,
@@ -968,7 +989,7 @@ function createSaasRouter(pool, options = {}) {
     past_due: ['active', 'suspended', 'cancelled', 'expired'],
     suspended: ['active', 'cancelled'],
     expired: ['active', 'cancelled'],
-    cancelled: ['active']
+    cancelled: ['active', 'suspended']
   });
 
   // PUT /api/saas/tenants/:id/modules - Actualizar módulos habilitados por empresa (Merge parcial validado)
@@ -1218,6 +1239,9 @@ function createSaasRouter(pool, options = {}) {
 
     const conn = await pool.getConnection();
     let tenantId, branchId, userId, subscriptionId;
+    let selectedPlanCode = 'PRINCIPAL';
+    let membershipsActivated = false;
+    const actorId = String(req.auth?.userId || 'superadmin');
     try {
       const [existingSlug] = await conn.query("SELECT id FROM tenants WHERE slug = ?", [cleanSlug]);
       if (existingSlug.length > 0) {
@@ -1245,7 +1269,7 @@ function createSaasRouter(pool, options = {}) {
         const [planRows] = await conn.query("SELECT * FROM saas_plans WHERE UPPER(code) = 'PRINCIPAL' LIMIT 1");
         selectedPlan = planRows[0] || { id: 3, code: 'PRINCIPAL', users_per_branch: 3 };
       }
-      const selectedPlanCode = String(selectedPlan.code || 'PRINCIPAL').trim().toUpperCase();
+      selectedPlanCode = String(selectedPlan.code || 'PRINCIPAL').trim().toUpperCase();
       const usersPerBranch = Number(selectedPlan.users_per_branch) || 3;
       const finalMaxUsers = (branchesNum * usersPerBranch) + extraSeatsNum;
       const finalModules = { ...CANONICAL_PLAN_FEATURES.PRINCIPAL, memberships: false };
@@ -1255,7 +1279,6 @@ function createSaasRouter(pool, options = {}) {
       userId = crypto.randomUUID();
       subscriptionId = crypto.randomUUID();
       const passwordHash = await bcrypt.hash(effectivePassword, 12);
-      const actorId = String(req.auth?.userId || 'superadmin');
 
       await conn.beginTransaction();
       try {
@@ -1319,10 +1342,31 @@ function createSaasRouter(pool, options = {}) {
       }
     } catch (error) {
       console.error('Error creating tenant:', error.message);
-      return res.status(500).json({ error: 'Error interno al crear el nueva empresa' });
+      return res.status(500).json({ error: 'Error interno al crear la nueva empresa' });
     } finally {
       conn.release();
     }
+
+    if (wants_memberships_addon && initialStatus === 'active') {
+      try {
+        await entitlementsService.setAddonStatus(tenantId, 'memberships', {
+          enabled: true,
+          branchIds: [branchId],
+          source: 'commercial_addon',
+          reason: 'Activación de add-on en alta desde Control Plane',
+          actorId,
+        });
+        membershipsActivated = true;
+      } catch (addonErr) {
+        console.warn('[SUPERADMIN CREATE TENANT ADDON WARN]:', addonErr.message);
+      }
+    }
+
+    await logControlPlaneSecurityAccess(
+      req,
+      'CONTROL_PLANE_CREATE_TENANT',
+      `Empresa ${cleanBusinessName} (${cleanSlug}), plan=${selectedPlanCode}, status=${initialStatus}, branches=${branchesNum}`
+    );
 
     let linkResult = null;
     if ((generate_payment_link || initialStatus === 'pending') && options.saasCheckoutService) {
@@ -1364,13 +1408,13 @@ function createSaasRouter(pool, options = {}) {
 
     res.status(201).json({
       success: true,
-      message: 'Empresa registrado exitosamente por SuperAdmin',
+      message: 'Empresa registrada exitosamente por SuperAdmin',
       tenant_id: tenantId,
       branch_id: branchId,
       user_id: userId,
       subscription_id: subscriptionId,
-      plan_code: 'PRINCIPAL',
-      has_memberships: false,
+      plan_code: selectedPlanCode,
+      has_memberships: Boolean(membershipsActivated),
       status: initialStatus,
       generated_password: hasExplicitPassword ? undefined : effectivePassword,
       paymentPath: linkResult?.paymentPath || null,
@@ -1419,7 +1463,19 @@ function createSaasRouter(pool, options = {}) {
 
       await conn.query('UPDATE tenants SET status = ?, updated_at = NOW() WHERE id = ?', [nextStatus, id]);
       if (subRows[0]) {
-        await conn.query('UPDATE tenant_subscriptions SET status = ?, updated_at = NOW() WHERE tenant_id = ?', [nextStatus, id]);
+        if (nextStatus === 'active') {
+          await conn.query(
+            'UPDATE tenant_subscriptions SET status = ?, cancel_at_period_end = FALSE, auto_renew = TRUE, updated_at = NOW() WHERE tenant_id = ?',
+            [nextStatus, id]
+          );
+        } else if (nextStatus === 'suspended' || nextStatus === 'cancelled' || nextStatus === 'expired') {
+          await conn.query(
+            'UPDATE tenant_subscriptions SET status = ?, auto_renew = FALSE, updated_at = NOW() WHERE tenant_id = ?',
+            [nextStatus, id]
+          );
+        } else {
+          await conn.query('UPDATE tenant_subscriptions SET status = ?, updated_at = NOW() WHERE tenant_id = ?', [nextStatus, id]);
+        }
       }
 
       const actorId = String(req.auth?.userId || 'superadmin');
@@ -1431,6 +1487,7 @@ function createSaasRouter(pool, options = {}) {
       );
 
       await conn.commit();
+      await logControlPlaneSecurityAccess(req, 'CONTROL_PLANE_UPDATE_TENANT_STATUS', `Tenant ${id}: ${canonicalCurrent} -> ${nextStatus} (${cleanReason})`);
       if (typeof entitlementsService?.invalidateTenantCache === 'function') {
         entitlementsService.invalidateTenantCache(id);
       }
@@ -1787,11 +1844,15 @@ function createSaasRouter(pool, options = {}) {
       }
 
       await conn.commit();
+      await logControlPlaneSecurityAccess(req, 'CONTROL_PLANE_CREATE_PLAN', `Plan ${name} (${planCode})`);
       res.status(201).json({ success: true, plan: inserted?.[0] || null, message: 'Plan SaaS creado exitosamente' });
     } catch (error) {
       await conn.rollback();
       console.error('Error creating SaaS plan:', error);
-      res.status(500).json({ error: 'Error creando plan SaaS: ' + error.message });
+      if (error.code === '23505') {
+        return res.status(409).json({ error: 'Ya existe un plan con ese código o slug.' });
+      }
+      res.status(500).json({ error: 'Error interno creando plan SaaS' });
     } finally {
       conn.release();
     }
@@ -1939,6 +2000,30 @@ function createSaasRouter(pool, options = {}) {
       }
 
       await conn.commit();
+      if (
+        normCode === 'PRINCIPAL' &&
+        (body.price_per_branch !== undefined || body.users_per_branch !== undefined || body.extra_user_price !== undefined)
+      ) {
+        try {
+          const currentPricing = await getSaasPricingSettings(pool);
+          await upsertSaasPricingSettings(
+            pool,
+            {
+              ...currentPricing,
+              ...(body.price_per_branch !== undefined && nextPricePerBranch > 0 ? { principal_price_usd: nextPricePerBranch } : {}),
+              ...(body.users_per_branch !== undefined ? { users_per_branch: nextUsersPerBranch } : {}),
+              ...(body.extra_user_price !== undefined && nextExtraUserPrice !== null ? { extra_user_price_usd: nextExtraUserPrice } : {}),
+            },
+            {
+              id: req.auth?.userId || null,
+              email: req.auth?.email || null,
+            }
+          );
+        } catch (syncErr) {
+          console.warn('[SUPERADMIN PLAN->PRICING SYNC WARN]:', syncErr.message);
+        }
+      }
+      await logControlPlaneSecurityAccess(req, 'CONTROL_PLANE_UPDATE_PLAN', `Plan ${existing.code} (id=${id}): ${Object.keys(body).join(',')}`);
       res.json({
         success: true,
         plan: updatedRows?.[0] ? { ...updatedRows[0], code: normCode, included_features: mergedFeatures } : null,
@@ -1947,7 +2032,7 @@ function createSaasRouter(pool, options = {}) {
     } catch (error) {
       await conn.rollback();
       console.error('Error updating SaaS plan:', error);
-      res.status(500).json({ error: 'Error actualizando plan SaaS: ' + error.message });
+      res.status(500).json({ error: 'Error interno actualizando plan SaaS' });
     } finally {
       conn.release();
     }
@@ -2167,6 +2252,12 @@ function createSaasRouter(pool, options = {}) {
         });
       }
 
+      await logControlPlaneSecurityAccess(
+        req,
+        'CONTROL_PLANE_CREATE_PAYMENT_LINK',
+        `Tenant ${tenantRows[0].id} (${tenantRows[0].business_name || ''}), orden=${result?.order?.order_number || 'n/a'}, branches=${branchesCount}, extraUsers=${extraUsersCount}, addon=${Boolean(wantsMembershipsAddon)}`
+      );
+
       res.status(201).json({
         success: true,
         tenantName: tenantRows[0].business_name || tenantRows[0].legal_name || '',
@@ -2203,6 +2294,11 @@ function createSaasRouter(pool, options = {}) {
         email: req.auth?.email || req.user?.email || null,
       };
       const updated = await upsertSaasPricingSettings(pool, req.body || {}, actor);
+      await logControlPlaneSecurityAccess(
+        req,
+        'CONTROL_PLANE_UPDATE_PRICING_SETTINGS',
+        `Actualización parámetros comerciales: principal=$${updated?.principal_price_usd}, extraBranch=$${updated?.extra_branch_price_usd}, extraUser=$${updated?.extra_user_price_usd}, addon=$${updated?.memberships_addon_price_usd}/${updated?.memberships_addon_branches_per_block}`
+      );
       res.json({
         success: true,
         message: 'Parámetros comerciales actualizados correctamente.',
@@ -2326,12 +2422,23 @@ function createSaasRouter(pool, options = {}) {
         return res.status(400).json({ error: 'Completa servidor SMTP, usuario y contraseña antes de probar.' });
       }
 
+      const safeHost = host.replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+      }[ch]));
+
       const transporter = nodemailer.createTransport({
         host,
         port,
         secure,
         auth: { user, pass },
         tls: { rejectUnauthorized: false },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
       });
 
       const info = await transporter.sendMail({
@@ -2343,7 +2450,7 @@ function createSaasRouter(pool, options = {}) {
           <div style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
             <h2 style="margin-top: 0; color: #0f172a;">Correo del Sistema Activo</h2>
             <p style="color: #475569; line-height: 1.6;">El servidor SMTP global de <strong>Etereas</strong> aceptó este mensaje de prueba para recuperación de contraseña, bienvenidas, facturas y notificaciones.</p>
-            <p style="font-size: 12px; color: #94a3b8; margin-bottom: 0;">Servidor: ${host}:${port}</p>
+            <p style="font-size: 12px; color: #94a3b8; margin-bottom: 0;">Servidor: ${safeHost}:${port}</p>
           </div>
         `,
       });
@@ -2434,6 +2541,8 @@ function createSaasRouter(pool, options = {}) {
         [userId, cleanName, cleanName, cleanEmail, passwordHash]
       );
 
+      await logControlPlaneSecurityAccess(req, 'CONTROL_PLANE_CREATE_VENDEDOR', `Vendedor creado: ${cleanName} (${cleanEmail}, id=${userId})`);
+
       res.status(201).json({
         success: true,
         message: 'Vendedor creado exitosamente.',
@@ -2450,7 +2559,7 @@ function createSaasRouter(pool, options = {}) {
       });
     } catch (error) {
       console.error('[SUPERADMIN VENDEDORES CREATE ERROR]:', error.message);
-      res.status(500).json({ error: error.message || 'No se pudo crear el vendedor.' });
+      res.status(500).json({ error: 'No se pudo crear el vendedor.' });
     }
   });
 
@@ -2475,6 +2584,7 @@ function createSaasRouter(pool, options = {}) {
           [String(id)]
         ).catch(() => { });
       }
+      await logControlPlaneSecurityAccess(req, 'CONTROL_PLANE_UPDATE_VENDEDOR_STATUS', `Vendedor id=${id} estado=${estado}`);
       res.json({ success: true, is_active: isActive, estado });
     } catch (error) {
       console.error('[SUPERADMIN VENDEDORES STATUS ERROR]:', error.message);
@@ -2504,6 +2614,7 @@ function createSaasRouter(pool, options = {}) {
         'UPDATE user_sessions SET is_active = 0 WHERE user_id = ? AND is_active = 1',
         [String(id)]
       ).catch(() => { });
+      await logControlPlaneSecurityAccess(req, 'CONTROL_PLANE_RESET_VENDEDOR_PASSWORD', `Contraseña restablecida para vendedor id=${id}`);
       res.json({ success: true, message: 'Contraseña actualizada correctamente.' });
     } catch (error) {
       console.error('[SUPERADMIN VENDEDORES PASSWORD ERROR]:', error.message);

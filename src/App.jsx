@@ -27,7 +27,6 @@ import NotFoundPage from './components/common/NotFoundPage';
 import Login from './pages/Login';
 import Dashboard from './components/admin/Dashboard';
 import VisitRecorder from './components/visits/VisitRecorder';
-import SuperAdminDashboard from './components/admin/SuperAdminDashboard';
 import ReceptionMotivationalModal from './components/common/ReceptionMotivationalModal';
 import ReceptionDashboard from './components/reception/ReceptionDashboard';
 import GiftCardValidator from './components/admin/GiftCardValidator';
@@ -73,6 +72,7 @@ const ExpensesModule = lazyWithRetry(() => import('./components/admin/ExpensesMo
 const PayrollModule = lazyWithRetry(() => import('./components/payroll/PayrollModule'), 'PayrollModule');
 const SecurityModule = lazyWithRetry(() => import('./components/admin/SecurityModule'), 'SecurityModule');
 const TenantCustomizationModule = lazyWithRetry(() => import('./components/admin/TenantCustomizationModule'), 'TenantCustomizationModule');
+const SuperAdminDashboard = lazyWithRetry(() => import('./components/admin/SuperAdminDashboard'), 'SuperAdminDashboard');
 
 import './index.css';
 import Landing from './pages/Landing';
@@ -771,6 +771,13 @@ const AppContent = () => {
                   active={location.pathname === '/saas/pagos'}
                   onClick={closeMobileMenu}
                 />
+                <SidebarLink
+                  to="/saas/seguridad"
+                  icon={Shield}
+                  label="Seguridad y Auditoría"
+                  active={location.pathname === '/saas/seguridad'}
+                  onClick={closeMobileMenu}
+                />
               </div>
             </div>
           ) : isClient ? (
@@ -1460,6 +1467,7 @@ const AppContent = () => {
                   <Route path="/saas/planes" element={isSuperAdmin ? <SuperAdminDashboard initialTab="plans" /> : <Navigate to="/" replace />} />
                   <Route path="/saas/facturacion" element={isSuperAdmin ? <SuperAdminDashboard initialTab="invoices" /> : <Navigate to="/" replace />} />
                   <Route path="/saas/pagos" element={isSuperAdmin ? <SuperAdminDashboard initialTab="payments" /> : <Navigate to="/" replace />} />
+                  <Route path="/saas/seguridad" element={isSuperAdmin ? <SuperAdminDashboard initialTab="security" /> : <Navigate to="/" replace />} />
                   <Route path="/facturacion" element={<Navigate to={isSuperAdmin ? "/saas" : "/visitas"} replace />} />
                   <Route path="/personalizacion" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isAdmin ? <TenantCustomizationModule /> : <Navigate to="/" replace />)} />
                   <Route path="/registro-cliente" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isClient ? <Navigate to="/" replace /> : (!canCreateClients ? <Navigate to="/" replace /> : (!hasClients ? <FeatureForbiddenGate featureName="El registro de Clientas" /> : <ClientRegistration />)))} />

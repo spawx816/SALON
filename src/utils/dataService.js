@@ -3464,6 +3464,24 @@ export const dataService = {
       body: JSON.stringify({ status, reason })
     }),
 
+  getSaasSecurityLoginAttempts: async (limit = 100) =>
+    saasFetch(`/saas/security/login-attempts?limit=${encodeURIComponent(limit)}`),
+
+  unblockSaasIp: async (ip_address) =>
+    saasFetch('/saas/security/unblock-ip', {
+      method: 'POST',
+      body: JSON.stringify({ ip_address })
+    }),
+
+  unblockSaasAccount: async (account_identifier) =>
+    saasFetch('/saas/security/unblock-account', {
+      method: 'POST',
+      body: JSON.stringify({ account_identifier })
+    }),
+
+  getSaasSecurityAuditLogs: async (limit = 150) =>
+    saasFetch(`/saas/security/audit-logs?limit=${encodeURIComponent(limit)}`),
+
   getTenantProfile: async (targetTenantId = null) => {
     const userStr = typeof window !== 'undefined' ? localStorage.getItem('salon_pro_user') : null;
     const user = userStr ? JSON.parse(userStr) : null;
