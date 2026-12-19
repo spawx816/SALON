@@ -21,6 +21,43 @@ const format12h = (timeStr) => {
   return `${hours}:${minutes} ${ampm}`;
 };
 
+const toDateInputVal = (val) => {
+  if (!val) return '';
+  const str = String(val).trim();
+  const m = str.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (m) return m[1];
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().split('T')[0];
+};
+
+const formatDateOnly = (val) => {
+  const iso = toDateInputVal(val);
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+};
+
+const formatDayMonth = (val) => {
+  const iso = toDateInputVal(val);
+  if (!iso) return '';
+  const [, m, d] = iso.split('-');
+  return `${d}/${m}`;
+};
+
+const isBirthdayTodayLocal = (val) => {
+  const iso = toDateInputVal(val);
+  if (!iso) return false;
+  const [, bm, bd] = iso.split('-').map((n) => parseInt(n, 10));
+  const now = new Date();
+  const cm = now.getMonth() + 1;
+  const cd = now.getDate();
+  if (bm === cm && bd === cd) return true;
+  const cy = now.getFullYear();
+  const isLeap = (cy % 4 === 0 && cy % 100 !== 0) || cy % 400 === 0;
+  return bm === 2 && bd === 29 && !isLeap && cm === 2 && cd === 28;
+};
+
 const RoleManagement = () => {
   const navigate = useNavigate();
   const [staff, setStaff] = useState([]);
@@ -37,7 +74,7 @@ const RoleManagement = () => {
   
   const [newStaff, setNewStaff] = useState({ 
     nombre: '', cedula: '', contacto: '', posicion: '', email: '',
-    direccion: '', localidad: '', salon_id: '', commission_scheme_id: '', fecha_entrada: new Date().toISOString().split('T')[0],
+    direccion: '', localidad: '', salon_id: '', commission_scheme_id: '', fecha_entrada: new Date().toISOString().split('T')[0], fecha_nacimiento: '',
     profile_photo: null, hora_entrada: '', hora_salida: '', dias_laborables: '', tolerancia_minutos: 15,
     tipo_salario: 'fijo_mas_comision', salario_base: 20000
   });
@@ -226,7 +263,7 @@ const RoleManagement = () => {
         setEditingStaff(null);
         setNewStaff({ 
           nombre: '', cedula: '', contacto: '', posicion: '', email: '',
-          direccion: '', localidad: '', salon_id: '', commission_scheme_id: '', fecha_entrada: new Date().toISOString().split('T')[0],
+          direccion: '', localidad: '', salon_id: '', commission_scheme_id: '', fecha_entrada: new Date().toISOString().split('T')[0], fecha_nacimiento: '',
           profile_photo: null, hora_entrada: '', hora_salida: '', dias_laborables: '', tolerancia_minutos: 15,
           tipo_salario: 'fijo_mas_comision', salario_base: 20000
         });
@@ -305,6 +342,7 @@ const RoleManagement = () => {
       salon_id: member.salon_id || '',
       commission_scheme_id: member.commission_scheme_id || '',
       fecha_entrada: member.fecha_entrada ? new Date(member.fecha_entrada).toISOString().split('T')[0] : '',
+      fecha_nacimiento: toDateInputVal(member.fecha_nacimiento),
       fecha_salida: member.fecha_salida ? new Date(member.fecha_salida).toISOString().split('T')[0] : '',
       status: member.status,
       profile_photo: member.profile_photo || null,
@@ -348,6 +386,7 @@ const RoleManagement = () => {
       "Dirección Residencial",
       "Localidad / Sucursal",
       "Fecha de Ingreso",
+      "Fecha de Cumpleaños",
       "Fecha de Salida",
       "Estado Laboral"
     ];
@@ -365,6 +404,8 @@ const RoleManagement = () => {
 
       const sucursalName = salons.find(s => String(s.id) === String(member.salon_id))?.name || member.localidad || 'Global / Sin asignar';
 
+      const formattedBirth = toDateInputVal(member.fecha_nacimiento) || 'N/A';
+
       return [
         member.id,
         member.nombre,
@@ -374,6 +415,7 @@ const RoleManagement = () => {
         member.direccion || 'N/A',
         sucursalName,
         formattedEntry,
+        formattedBirth,
         formattedExit,
         member.status || 'Activo'
       ];
@@ -856,12 +898,24 @@ const RoleManagement = () => {
                     )}
                   </div>
 
-                  <div className="input-group">
-                    <label>Fecha de Entrada</label>
-                    <input 
-                      type="date" className="input-field" required
-                      value={newStaff.fecha_entrada} onChange={e => setNewStaff({...newStaff, fecha_entrada: e.target.value})}
-                    />
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                    <div className="input-group">
+                      <label>Fecha de Entrada</label>
+                      <input 
+                        type="date" className="input-field" required
+                        value={newStaff.fecha_entrada} onChange={e => setNewStaff({...newStaff, fecha_entrada: e.target.value})}
+                      />
+                    </div>
+                    <div className="input-group">
+                      <label>🎂 Fecha de Cumpleaños</label>
+                      <input 
+                        type="date" className="input-field"
+                        value={newStaff.fecha_nacimiento || ''} onChange={e => setNewStaff({...newStaff, fecha_nacimiento: e.target.value})}
+                      />
+                      <span style={{ fontSize: '0.68rem', color: '#64748b', marginTop: '0.25rem', display: 'block' }}>
+                        Se notificará por correo al administrador de su sucursal ese día.
+                      </span>
+                    </div>
                   </div>
 
                   {editingStaff && (
@@ -949,7 +1003,7 @@ const RoleManagement = () => {
                   Sábado: { active: false, entrada: '08:00', salida: '18:00' },
                   Domingo: { active: false, entrada: '08:00', salida: '18:00' }
                 });
-                setNewStaff({ nombre: '', cedula: '', contacto: '', posicion: '', email: '', direccion: '', localidad: '', salon_id: '', fecha_entrada: new Date().toISOString().split('T')[0], profile_photo: null, hora_entrada: '', hora_salida: '', dias_laborables: '', tolerancia_minutos: 15 });
+                setNewStaff({ nombre: '', cedula: '', contacto: '', posicion: '', email: '', direccion: '', localidad: '', salon_id: '', fecha_entrada: new Date().toISOString().split('T')[0], fecha_nacimiento: '', profile_photo: null, hora_entrada: '', hora_salida: '', dias_laborables: '', tolerancia_minutos: 15 });
               }}
               className="btn-primary"
               style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.875rem 1.5rem', borderRadius: '12px' }}
@@ -1147,6 +1201,11 @@ const RoleManagement = () => {
                       </span>
                     </div>
                     <p style={{ fontSize: '0.85rem', color: '#64748b', marginTop: '0.5rem' }}>Entrada: {member.fecha_entrada ? new Date(member.fecha_entrada).toLocaleDateString() : 'N/A'}</p>
+                    {member.fecha_nacimiento && (
+                      <p style={{ fontSize: '0.82rem', color: isBirthdayTodayLocal(member.fecha_nacimiento) ? '#b45309' : '#64748b', fontWeight: isBirthdayTodayLocal(member.fecha_nacimiento) ? 800 : 500, marginTop: '0.2rem' }}>
+                        🎂 Cumpleaños: {formatDateOnly(member.fecha_nacimiento)}{isBirthdayTodayLocal(member.fecha_nacimiento) ? ' · ¡Hoy!' : ''}
+                      </p>
+                    )}
                     <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '0.2rem' }}>ID: {member.cedula}</p>
                   </div>
 
@@ -1278,7 +1337,22 @@ const RoleManagement = () => {
                           </div>
                           <div>
                             <p style={{ margin: 0, fontWeight: 800, color: '#09090b' }}>{member.nombre}</p>
-                            <p style={{ margin: 0, fontSize: '0.75rem', color: '#94a3b8' }}>{member.email || 'Sin email'}</p>
+                            <p style={{ margin: 0, fontSize: '0.75rem', color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                              <span>{member.email || 'Sin email'}</span>
+                              {member.fecha_nacimiento && (
+                                <span style={{
+                                  padding: '0.08rem 0.4rem',
+                                  borderRadius: '999px',
+                                  fontSize: '0.68rem',
+                                  fontWeight: 700,
+                                  background: isBirthdayTodayLocal(member.fecha_nacimiento) ? '#fef3c7' : '#f1f5f9',
+                                  color: isBirthdayTodayLocal(member.fecha_nacimiento) ? '#b45309' : '#475569',
+                                  border: isBirthdayTodayLocal(member.fecha_nacimiento) ? '1px solid #fcd34d' : '1px solid #e2e8f0',
+                                }}>
+                                  🎂 {formatDayMonth(member.fecha_nacimiento)}{isBirthdayTodayLocal(member.fecha_nacimiento) ? ' · ¡Hoy!' : ''}
+                                </span>
+                              )}
+                            </p>
                           </div>
                         </div>
                       </td>
@@ -1432,6 +1506,13 @@ const RoleManagement = () => {
                       <span style={{ display: 'block', fontSize: '0.7rem', color: '#64748b', fontWeight: 700 }}>FECHA INGRESO</span>
                       <strong style={{ fontSize: '0.85rem', color: '#09090b' }}>
                         {selectedStaffDetail.fecha_entrada ? new Date(selectedStaffDetail.fecha_entrada).toLocaleDateString() : 'N/A'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span style={{ display: 'block', fontSize: '0.7rem', color: '#64748b', fontWeight: 700 }}>CUMPLEAÑOS</span>
+                      <strong style={{ fontSize: '0.85rem', color: isBirthdayTodayLocal(selectedStaffDetail.fecha_nacimiento) ? '#b45309' : '#09090b' }}>
+                        {selectedStaffDetail.fecha_nacimiento ? `🎂 ${formatDateOnly(selectedStaffDetail.fecha_nacimiento)}` : 'No registrada'}
+                        {isBirthdayTodayLocal(selectedStaffDetail.fecha_nacimiento) ? ' · ¡Hoy!' : ''}
                       </strong>
                     </div>
                     <div>

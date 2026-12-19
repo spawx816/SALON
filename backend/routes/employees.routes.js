@@ -1,5 +1,10 @@
 const express = require('express');
 const { getPrivateStorageAdapter } = require('../services/private_storage_adapter');
+const {
+  normalizeBirthDate,
+  notifyIfEmployeeBirthdayToday,
+  processStaffBirthdays,
+} = require('../services/staff_birthday.service');
 
 /**
  * Employees, Staff Records and Positions Router (Scoped strictly by tenant_id)
@@ -31,6 +36,7 @@ function createEmployeesRouter(pool) {
       `, [tenantId]);
       const hydrated = (rows || []).map((row) => ({
         ...row,
+        fecha_nacimiento: normalizeBirthDate(row.fecha_nacimiento),
         has_profile_photo: Boolean(row.profile_photo_file_id || row.profile_photo),
         profile_photo: row.profile_photo_file_id
           ? `/api/employees/${encodeURIComponent(row.id)}/photo?v=${encodeURIComponent(row.profile_photo_file_id)}`
@@ -155,12 +161,26 @@ function createEmployeesRouter(pool) {
     }
   });
 
+  // POST /api/employees/birthdays/check-today
+  router.post('/birthdays/check-today', async (req, res) => {
+    try {
+      const tenantId = req.tenantId;
+      if (!tenantId) return res.status(403).json({ error: 'Contexto de empresa requerido.' });
+      const summary = await processStaffBirthdays(pool, { tenantId });
+      res.json({ success: true, ...summary });
+    } catch (err) {
+      console.error('Error checking staff birthdays:', err);
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // POST /api/employees
   router.post('/', async (req, res) => {
-    const { nombre, posicion, localidad, salon_id, status, cedula, telefono, contacto, direccion, email, fecha_entrada, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, salario_base, tipo_salario, commission_scheme_id, scheme_effective_date, profile_photo } = req.body;
+    const { nombre, posicion, localidad, salon_id, status, cedula, telefono, contacto, direccion, email, fecha_entrada, fecha_nacimiento, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, salario_base, tipo_salario, commission_scheme_id, scheme_effective_date, profile_photo } = req.body;
     try {
       const tenantId = req.tenantId;
       const cleanDate = fecha_entrada && fecha_entrada.trim() !== '' ? fecha_entrada : null;
+      const cleanBirthDate = normalizeBirthDate(fecha_nacimiento);
       const cleanSchemeDate = scheme_effective_date && scheme_effective_date.trim() !== '' ? scheme_effective_date : null;
       const contactValue = contacto !== undefined ? contacto : (telefono !== undefined ? telefono : null);
 
@@ -176,7 +196,7 @@ function createEmployeesRouter(pool) {
       }
 
       const [result] = await pool.query(
-        'INSERT INTO staff_records (tenant_id, nombre, posicion, localidad, salon_id, status, cedula, contacto, direccion, email, fecha_entrada, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, salario_base, tipo_salario, commission_scheme_id, scheme_effective_date, profile_photo, profile_photo_file_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) RETURNING id',
+        'INSERT INTO staff_records (tenant_id, nombre, posicion, localidad, salon_id, status, cedula, contacto, direccion, email, fecha_entrada, fecha_nacimiento, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, salario_base, tipo_salario, commission_scheme_id, scheme_effective_date, profile_photo, profile_photo_file_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::date, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?) RETURNING id',
         [
           tenantId,
           nombre,
@@ -189,6 +209,7 @@ function createEmployeesRouter(pool) {
           direccion || null,
           email || null,
           cleanDate,
+          cleanBirthDate,
           hora_entrada || '09:00:00',
           hora_salida || '18:00:00',
           typeof dias_laborables === 'object' ? JSON.stringify(dias_laborables) : (dias_laborables || null),
@@ -200,7 +221,12 @@ function createEmployeesRouter(pool) {
           profilePhotoFileId
         ]
       );
-      res.json({ id: result.insertId || result[0]?.id, profile_photo_file_id: profilePhotoFileId, success: true });
+      const insertedId = result.insertId || result[0]?.id;
+      if (cleanBirthDate && insertedId != null) {
+        notifyIfEmployeeBirthdayToday(pool, { tenantId, staffId: insertedId })
+          .catch((e) => console.warn('[STAFF BIRTHDAY WARN]:', e.message));
+      }
+      res.json({ id: insertedId, profile_photo_file_id: profilePhotoFileId, success: true });
     } catch (err) {
       console.error('Error creating employee:', err);
       res.status(500).json({ error: err.message });
@@ -210,10 +236,12 @@ function createEmployeesRouter(pool) {
   // PUT /api/employees/:id
   router.put('/:id', async (req, res) => {
     const { id } = req.params;
-    const { nombre, posicion, localidad, salon_id, status, cedula, telefono, contacto, direccion, email, fecha_entrada, fecha_salida, motivo_salida, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, salario_base, tipo_salario, commission_scheme_id, scheme_effective_date, profile_photo } = req.body;
+    const { nombre, posicion, localidad, salon_id, status, cedula, telefono, contacto, direccion, email, fecha_entrada, fecha_nacimiento, fecha_salida, motivo_salida, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, salario_base, tipo_salario, commission_scheme_id, scheme_effective_date, profile_photo } = req.body;
     try {
       const tenantId = req.tenantId;
       const cleanDate = fecha_entrada !== undefined ? (fecha_entrada && String(fecha_entrada).trim() !== '' ? (String(fecha_entrada).includes('T') ? String(fecha_entrada).split('T')[0] : fecha_entrada) : null) : undefined;
+      const hasBirthDateUpdate = fecha_nacimiento !== undefined;
+      const cleanBirthDate = hasBirthDateUpdate ? normalizeBirthDate(fecha_nacimiento) : undefined;
       const cleanExitDate = fecha_salida !== undefined ? (fecha_salida && String(fecha_salida).trim() !== '' ? (String(fecha_salida).includes('T') ? String(fecha_salida).split('T')[0] : fecha_salida) : null) : undefined;
       const cleanSchemeDate = scheme_effective_date !== undefined ? (scheme_effective_date && String(scheme_effective_date).trim() !== '' ? (String(scheme_effective_date).includes('T') ? String(scheme_effective_date).split('T')[0] : scheme_effective_date) : null) : undefined;
       const contactValue = contacto !== undefined ? contacto : telefono;
@@ -244,6 +272,7 @@ function createEmployeesRouter(pool) {
           direccion = COALESCE(?, direccion),
           email = COALESCE(?, email), 
           fecha_entrada = COALESCE(?, fecha_entrada),
+          fecha_nacimiento = CASE WHEN ? THEN ?::date ELSE fecha_nacimiento END,
           fecha_salida = COALESCE(?, fecha_salida),
           motivo_salida = COALESCE(?, motivo_salida),
           hora_entrada = COALESCE(?, hora_entrada),
@@ -268,6 +297,8 @@ function createEmployeesRouter(pool) {
           direccion ?? null,
           email !== undefined ? email : null,
           cleanDate !== undefined ? cleanDate : null,
+          hasBirthDateUpdate,
+          hasBirthDateUpdate ? cleanBirthDate : null,
           cleanExitDate !== undefined ? cleanExitDate : null,
           motivo_salida ?? null,
           hora_entrada ?? null,
@@ -286,6 +317,10 @@ function createEmployeesRouter(pool) {
           tenantId
         ]
       );
+      if (cleanBirthDate) {
+        notifyIfEmployeeBirthdayToday(pool, { tenantId, staffId: id })
+          .catch((e) => console.warn('[STAFF BIRTHDAY WARN]:', e.message));
+      }
       res.json({ success: true, profile_photo_file_id: newProfilePhotoFileId });
     } catch (err) {
       console.error('Error updating employee:', err);
