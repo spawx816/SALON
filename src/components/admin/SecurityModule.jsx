@@ -196,13 +196,18 @@ export default function SecurityModule() {
         alert('Debes seleccionar una sucursal obligatoria para el usuario Kiosco de Asistencia.');
         return;
       }
-      const primaryBranchId = userForm.salon_id ? String(userForm.salon_id) : null;
+      const validBranchIds = new Set((salons || []).map(s => String(s.id)));
+      const hasLoadedSalons = validBranchIds.size > 0;
+      const rawPrimaryBranchId = userForm.salon_id ? String(userForm.salon_id) : null;
+      const primaryBranchId = rawPrimaryBranchId && (!hasLoadedSalons || validBranchIds.has(rawPrimaryBranchId))
+        ? rawPrimaryBranchId
+        : (hasLoadedSalons ? String(salons[0].id) : rawPrimaryBranchId);
       const normalizedAuthorizedBranches = isKioskReserved
         ? (primaryBranchId ? [primaryBranchId] : [])
         : Array.from(new Set([
             ...(Array.isArray(userForm.authorized_branch_ids) ? userForm.authorized_branch_ids.map(String) : []),
             ...(primaryBranchId ? [primaryBranchId] : []),
-          ].filter(Boolean)));
+          ].filter(id => Boolean(id) && (!hasLoadedSalons || validBranchIds.has(String(id))))));
       const effectiveAllBranches = isKioskReserved
         ? false
         : (isCurrentUserOwner ? Boolean(userForm.all_branches_access) : undefined);
@@ -275,7 +280,14 @@ export default function SecurityModule() {
   const startEditUser = (u) => {
     setEditingUser(u);
     const isKioskUser = String(u.role || '').toLowerCase() === 'kiosco_asistencia';
-    const primaryBranch = u.branch_id || u.salon_id || '';
+    const validBranchIds = new Set((salons || []).map(s => String(s.id)));
+    const hasLoadedSalons = validBranchIds.size > 0;
+    const rawPrimaryBranch = u.branch_id || u.salon_id || '';
+    const primaryBranch = rawPrimaryBranch && (!hasLoadedSalons || validBranchIds.has(String(rawPrimaryBranch)))
+      ? String(rawPrimaryBranch)
+      : (hasLoadedSalons ? String(salons[0].id) : '');
+    const parsedAuth = parseAuthorizedBranches(u.authorized_branch_ids, primaryBranch)
+      .filter(id => !hasLoadedSalons || validBranchIds.has(String(id)));
     setUserForm({
       nombre: u.nombre || '',
       email: u.email || '',
@@ -284,7 +296,7 @@ export default function SecurityModule() {
       salon_id: primaryBranch ? String(primaryBranch) : '',
       authorized_branch_ids: isKioskUser
         ? (primaryBranch ? [String(primaryBranch)] : [])
-        : parseAuthorizedBranches(u.authorized_branch_ids, primaryBranch),
+        : parsedAuth,
       all_branches_access: isKioskUser ? false : Boolean(u.all_branches_access),
       staff_id: u.staff_id ? String(u.staff_id) : '',
       profile_photo: u.profile_photo || null

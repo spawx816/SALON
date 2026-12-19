@@ -743,33 +743,82 @@ function createAuthRouter(pool, options = {}) {
     return { valid: true, roleRow: rows[0] };
   }
 
-  async function validateTenantBranches({ branch_id, salon_id, authorized_branch_ids }, tenantId) {
-    const validateSingle = async (candidate) => {
+  function parseBranchIdArray(raw) {
+    if (Array.isArray(raw)) {
+      return Array.from(new Set(raw.map(String).map(s => s.trim()).filter(Boolean)));
+    }
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.map(String).map(s => s.trim()).filter(Boolean)));
+        }
+      } catch {
+        return Array.from(new Set(raw.split(',').map(s => s.trim()).filter(Boolean)));
+      }
+    }
+    return [];
+  }
+
+  async function validateTenantBranches({ branch_id, salon_id, authorized_branch_ids }, tenantId, options = {}) {
+    const existingAuthSet = new Set((options.existingAuthorizedIds || []).map(String));
+    const existingPrimary = options.existingPrimaryBranchId ? String(options.existingPrimaryBranchId) : null;
+
+    const resolveFallbackBranchId = async () => {
+      const [fallbackRows] = await pool.query(
+        'SELECT id FROM branches WHERE tenant_id = ? ORDER BY is_main DESC, created_at ASC LIMIT 1',
+        [tenantId]
+      );
+      return fallbackRows?.[0]?.id ?? null;
+    };
+
+    const validateSingle = async (candidate, { allowOrphanPrune = false, allowPrimaryFallback = false } = {}) => {
       if (candidate === undefined || candidate === null || candidate === '' || String(candidate) === 'all') {
         return null;
       }
+      const candidateStr = String(candidate).trim();
+      if (!candidateStr) return null;
+
       const [rows] = await pool.query(
-        'SELECT id FROM branches WHERE id::text = ? AND tenant_id = ? LIMIT 1',
-        [String(candidate), tenantId]
+        'SELECT id, tenant_id FROM branches WHERE id::text = ? LIMIT 1',
+        [candidateStr]
       );
-      if (!rows || rows.length === 0) {
-        const err = new Error('La sucursal especificada no existe o pertenece a otra empresa.');
-        err.code = 'INVALID_OR_CROSS_TENANT_BRANCH';
-        err.statusCode = 403;
-        throw err;
+      if (rows && rows.length > 0) {
+        if (String(rows[0].tenant_id) !== String(tenantId)) {
+          const err = new Error('La sucursal especificada no existe o pertenece a otra empresa.');
+          err.code = 'INVALID_OR_CROSS_TENANT_BRANCH';
+          err.statusCode = 403;
+          throw err;
+        }
+        return rows[0].id;
       }
-      return rows[0].id;
+
+      // La sucursal no existe en la tabla branches (p. ej. fue eliminada previamente).
+      if (allowOrphanPrune && existingAuthSet.has(candidateStr)) {
+        return null;
+      }
+      if (allowPrimaryFallback && existingPrimary && candidateStr === existingPrimary) {
+        return await resolveFallbackBranchId();
+      }
+
+      const err = new Error('La sucursal especificada no existe o pertenece a otra empresa.');
+      err.code = 'INVALID_OR_CROSS_TENANT_BRANCH';
+      err.statusCode = 403;
+      throw err;
     };
 
-    const resolvedBranchId = await validateSingle(branch_id ?? salon_id);
+    const resolvedBranchId = await validateSingle(branch_id ?? salon_id, { allowPrimaryFallback: true });
     let resolvedAuthList = undefined;
     if (Array.isArray(authorized_branch_ids)) {
       resolvedAuthList = [];
       for (const bId of authorized_branch_ids) {
-        const verified = await validateSingle(bId);
+        const verified = await validateSingle(bId, { allowOrphanPrune: true });
         if (verified !== null) resolvedAuthList.push(String(verified));
       }
       resolvedAuthList = Array.from(new Set(resolvedAuthList));
+      if (resolvedBranchId && !resolvedAuthList.includes(String(resolvedBranchId))) {
+        resolvedAuthList.unshift(String(resolvedBranchId));
+      }
     }
     return { resolvedBranchId, resolvedAuthList };
   }
@@ -811,7 +860,22 @@ function createAuthRouter(pool, options = {}) {
         WHERE u.tenant_id = ? AND (u.role IS NULL OR u.role != 'superadmin')
         ORDER BY u.created_at DESC
       `, [tenantId]);
-      res.json(rows);
+      const [validBranches] = await pool.query(
+        'SELECT id::text AS id FROM branches WHERE tenant_id = ?',
+        [tenantId]
+      );
+      const validBranchIdSet = new Set((validBranches || []).map(b => String(b.id)));
+      const cleanedRows = (rows || []).map((row) => {
+        const parsedAuth = parseBranchIdArray(row.authorized_branch_ids)
+          .filter(bId => validBranchIdSet.has(String(bId)));
+        return {
+          ...row,
+          authorized_branch_ids: Array.isArray(row.authorized_branch_ids)
+            ? parsedAuth
+            : JSON.stringify(parsedAuth),
+        };
+      });
+      res.json(cleanedRows);
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -1135,7 +1199,7 @@ function createAuthRouter(pool, options = {}) {
           if (txClient) await txClient.query('BEGIN');
 
           const [existing] = await runner.query(
-            'SELECT id, tenant_id, role, role_id, branch_id, is_active, estado FROM users WHERE id::text = ? AND tenant_id = ? LIMIT 1',
+            'SELECT id, tenant_id, role, role_id, branch_id, salon_id, authorized_branch_ids, is_active, estado FROM users WHERE id::text = ? AND tenant_id = ? LIMIT 1',
             [String(id), tenantId]
           );
           if (!existing || existing.length === 0) {
@@ -1209,7 +1273,11 @@ function createAuthRouter(pool, options = {}) {
 
           const { resolvedBranchId, resolvedAuthList } = await validateTenantBranches(
             { branch_id, salon_id, authorized_branch_ids },
-            tenantId
+            tenantId,
+            {
+              existingAuthorizedIds: parseBranchIdArray(targetUser.authorized_branch_ids),
+              existingPrimaryBranchId: targetUser.branch_id || targetUser.salon_id || null,
+            }
           );
 
           const isActive = estado !== undefined ? (String(estado).toLowerCase() !== 'inactivo') : undefined;

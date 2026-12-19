@@ -431,9 +431,64 @@ function createSalonsRouter(poolOrOptions, options = {}) {
   router.delete('/:id', async (req, res) => {
     const { id } = req.params;
     const tenantId = req.tenantId;
+    const deletedId = String(id);
     try {
-      await pool.query('DELETE FROM branches WHERE id::text = ? AND tenant_id = ? AND is_main = false', [String(id), tenantId]);
-      await pool.query('DELETE FROM salons WHERE id::text = ? AND tenant_id = ?', [String(id), tenantId]);
+      const [branchRows] = await pool.query(
+        'SELECT id::text AS id, is_main FROM branches WHERE id::text = ? AND tenant_id = ? LIMIT 1',
+        [deletedId, tenantId]
+      );
+      if (branchRows && branchRows.length > 0 && branchRows[0].is_main) {
+        return res.status(400).json({ error: 'No se puede eliminar la sucursal principal.' });
+      }
+
+      await pool.query('DELETE FROM branches WHERE id::text = ? AND tenant_id = ? AND is_main = false', [deletedId, tenantId]);
+      await pool.query('DELETE FROM salons WHERE id::text = ? AND tenant_id = ?', [deletedId, tenantId]);
+
+      // Limpiar referencias huérfanas de la sucursal eliminada en usuarios del mismo tenant
+      const [fallbackRows] = await pool.query(
+        'SELECT id::text AS id FROM branches WHERE tenant_id = ? ORDER BY is_main DESC, created_at ASC LIMIT 1',
+        [tenantId]
+      );
+      const fallbackBranchId = fallbackRows?.[0]?.id ? String(fallbackRows[0].id) : null;
+
+      if (fallbackBranchId) {
+        await pool.query(
+          'UPDATE users SET branch_id = ? WHERE tenant_id = ? AND branch_id::text = ?',
+          [fallbackBranchId, tenantId, deletedId]
+        );
+        await pool.query(
+          'UPDATE users SET salon_id = ? WHERE tenant_id = ? AND salon_id::text = ?',
+          [fallbackBranchId, tenantId, deletedId]
+        );
+      }
+
+      const [tenantUsers] = await pool.query(
+        'SELECT id, authorized_branch_ids, all_branches_access FROM users WHERE tenant_id = ? AND authorized_branch_ids IS NOT NULL',
+        [tenantId]
+      );
+      for (const u of (tenantUsers || [])) {
+        let list = [];
+        if (Array.isArray(u.authorized_branch_ids)) {
+          list = u.authorized_branch_ids.map(String);
+        } else if (typeof u.authorized_branch_ids === 'string' && u.authorized_branch_ids.trim()) {
+          try {
+            const parsed = JSON.parse(u.authorized_branch_ids);
+            if (Array.isArray(parsed)) list = parsed.map(String);
+          } catch {
+            list = u.authorized_branch_ids.split(',').map(s => s.trim()).filter(Boolean);
+          }
+        }
+        if (!list.includes(deletedId)) continue;
+        const cleaned = Array.from(new Set(list.filter(bId => bId !== deletedId)));
+        if (cleaned.length === 0 && !u.all_branches_access && fallbackBranchId) {
+          cleaned.push(fallbackBranchId);
+        }
+        await pool.query(
+          'UPDATE users SET authorized_branch_ids = ? WHERE id::text = ? AND tenant_id = ?',
+          [JSON.stringify(cleaned), String(u.id), tenantId]
+        );
+      }
+
       res.json({ success: true });
     } catch (err) {
       res.status(500).json({ error: err.message });
