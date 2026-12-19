@@ -189,6 +189,18 @@ async function ensureTenantDgiiTables(pool) {
   if (tablesInitPromise) return tablesInitPromise;
 
   tablesInitPromise = (async () => {
+    try {
+      const checkRes = await pool.query(
+        "SELECT to_regclass('public.tenant_dgii_configs') AS cfg_tbl, to_regclass('public.dgii_ecf_transmissions') AS tx_tbl"
+      );
+      const checkRow = extractRows(checkRes)[0];
+      if (checkRow?.cfg_tbl && checkRow?.tx_tbl) {
+        tablesReady = true;
+        return;
+      }
+    } catch (_) {
+      // Continuar con migración idempotente si el motor no soporta to_regclass
+    }
     const { up } = require('../migrations/20261219_tenant_dgii_configs.cjs');
     await up(pool);
     tablesReady = true;
