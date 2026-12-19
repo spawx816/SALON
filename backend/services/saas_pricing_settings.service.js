@@ -143,7 +143,6 @@ async function getSaasPricingSettings(pool) {
 }
 
 async function loadSaasPricingSettingsIntoCache(pool) {
-  await ensurePricingSettingsTable(pool);
   return getSaasPricingSettings(pool);
 }
 
@@ -184,13 +183,10 @@ async function upsertSaasPricingSettings(pool, payload = {}, actor = {}) {
     { max: 100 }
   );
 
-  await ensurePricingSettingsTable(pool);
-
   const actorUserId = actor?.id !== undefined && actor?.id !== null ? String(actor.id).slice(0, 100) : null;
   const actorEmail = actor?.email ? String(actor.email).slice(0, 255) : null;
 
-  const res = await pool.query(
-    `INSERT INTO saas_pricing_settings (
+  const upsertSql = `INSERT INTO saas_pricing_settings (
        id,
        principal_price_usd,
        principal_reference_price_usd,
@@ -220,20 +216,31 @@ async function upsertSaasPricingSettings(pool, payload = {}, actor = {}) {
      RETURNING principal_price_usd, principal_reference_price_usd, principal_branches_included,
                extra_branch_price_usd, users_per_branch, extra_user_price_usd,
                memberships_addon_price_usd, memberships_addon_branches_per_block,
-               updated_by_user_id, updated_by_email, updated_at`,
-    [
-      principal_price_usd,
-      principal_reference_price_usd,
-      principal_branches_included,
-      extra_branch_price_usd,
-      users_per_branch,
-      extra_user_price_usd,
-      memberships_addon_price_usd,
-      memberships_addon_branches_per_block,
-      actorUserId,
-      actorEmail,
-    ]
-  );
+               updated_by_user_id, updated_by_email, updated_at`;
+  const upsertParams = [
+    principal_price_usd,
+    principal_reference_price_usd,
+    principal_branches_included,
+    extra_branch_price_usd,
+    users_per_branch,
+    extra_user_price_usd,
+    memberships_addon_price_usd,
+    memberships_addon_branches_per_block,
+    actorUserId,
+    actorEmail,
+  ];
+
+  let res;
+  try {
+    res = await pool.query(upsertSql, upsertParams);
+  } catch (err) {
+    if (err?.code === '42P01') {
+      await ensurePricingSettingsTable(pool);
+      res = await pool.query(upsertSql, upsertParams);
+    } else {
+      throw err;
+    }
+  }
 
   // Mantener sincronizada la fila PRINCIPAL de saas_plans si existe
   try {

@@ -3301,10 +3301,8 @@ const VisitRecorder = () => {
 
       for (let idx = 0; idx < lineItems.length; idx++) {
         const item = lineItems[idx];
-        if (item.precioAplicado !== undefined && item.precioAplicado < item.precioBase && !item.isPriceAuthorized) {
-          if (isEmployeeClient && isLavadoSencillo(item.nombre) && item.precioAplicado >= LAVADO_SENCILLO_PRICE) {
-            continue;
-          }
+        const isExemptEmployeeLavadoPrice = isEmployeeClient && isLavadoSencillo(item.nombre) && item.precioAplicado >= LAVADO_SENCILLO_PRICE;
+        if (item.precioAplicado !== undefined && item.precioAplicado < item.precioBase && !item.isPriceAuthorized && !isExemptEmployeeLavadoPrice) {
           unauthorizedItemInfo = {
             type: 'price',
             index: idx,

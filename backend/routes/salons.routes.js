@@ -1,7 +1,8 @@
 const express = require('express');
 const crypto = require('crypto');
 const { createQuarantineGuard } = require('../middleware/quarantine.middleware.cjs');
-const { getConfiguredPricing } = require('../services/saas_catalog.constants');
+const { getConfiguredPricing, resolveTenantEffectivePricing } = require('../services/saas_catalog.constants');
+const { getSaasPricingSettings } = require('../services/saas_pricing_settings.service');
 const { getEffectiveRole, getBranchScope, requirePermission } = require('../middleware/rbac.middleware');
 
 /**
@@ -60,7 +61,41 @@ function createSalonsRouter(poolOrOptions, options = {}) {
       const currentBranches = Number(branchCountRows[0]?.total ?? branchCountRows[0]?.count ?? 0);
       const availableLicenses = Math.max(0, licensedBranches - currentBranches);
 
-      const pricing = getConfiguredPricing();
+      let pricing;
+      if (checkoutService && typeof checkoutService._resolveTenantPricing === 'function') {
+        pricing = await checkoutService._resolveTenantPricing(tenantId, pool);
+      } else {
+        await getSaasPricingSettings(pool).catch(() => null);
+        const basePricing = getConfiguredPricing();
+        try {
+          const [planRows] = await pool.query(
+            `SELECT t.plan_id AS tenant_plan_id,
+                    ts.saas_plan_id,
+                    ts.plan_code AS raw_plan_code,
+                    sp.id AS resolved_plan_id,
+                    sp.code AS sp_code,
+                    sp.name AS plan_name,
+                    sp.description AS plan_description,
+                    COALESCE(sp.price_per_branch, sp.price_monthly, sp.price) AS plan_price_per_branch,
+                    COALESCE(sp.price_monthly, sp.price_per_branch, sp.price) AS plan_price_monthly,
+                    sp.extra_user_price AS plan_extra_user_price,
+                    sp.users_per_branch AS plan_users_per_branch,
+                    sp.is_public AS plan_is_public
+             FROM tenants t
+             LEFT JOIN tenant_subscriptions ts ON ts.tenant_id = t.id
+             LEFT JOIN saas_plans sp ON (
+               (COALESCE(ts.saas_plan_id, t.plan_id) IS NOT NULL AND sp.id = COALESCE(ts.saas_plan_id, t.plan_id))
+               OR (COALESCE(ts.saas_plan_id, t.plan_id) IS NULL AND ts.plan_code IS NOT NULL AND UPPER(sp.code) = UPPER(ts.plan_code))
+             )
+             WHERE t.id = ?
+             LIMIT 1`,
+            [tenantId]
+          );
+          pricing = resolveTenantEffectivePricing(planRows?.[0] || null, basePricing);
+        } catch (_) {
+          pricing = basePricing;
+        }
+      }
       let defaultPaymentMethod = null;
       if (getEffectiveRole(req) === 'propietario' && billingRepo && typeof billingRepo.getDefaultPaymentMethod === 'function') {
         const pm = await billingRepo.getDefaultPaymentMethod(tenantId);
@@ -84,6 +119,7 @@ function createSalonsRouter(poolOrOptions, options = {}) {
           branchMonthlyUsd: Number(pricing?.principal?.extraBranchUsd ?? pricing?.principal?.usd ?? 99),
           addonMonthlyUsd: Number(pricing?.addons?.memberships?.usd ?? 99),
           usersIncludedPerBranch: Number(pricing?.principal?.usersPerBranch ?? 3),
+          assignedPlan: pricing?.assignedPlan || null,
         },
         defaultPaymentMethod,
       });
@@ -408,7 +444,7 @@ function createSalonsRouter(poolOrOptions, options = {}) {
   });
 
   // PUT /api/salons/:id
-  router.put('/:id', async (req, res) => {
+  router.put('/:id', requireOwnerOrAdmin, async (req, res) => {
     const { id } = req.params;
     const { name, address, phone, status } = req.body;
     const tenantId = req.tenantId;
@@ -428,7 +464,7 @@ function createSalonsRouter(poolOrOptions, options = {}) {
   });
 
   // DELETE /api/salons/:id
-  router.delete('/:id', async (req, res) => {
+  router.delete('/:id', requireOwnerOrAdmin, async (req, res) => {
     const { id } = req.params;
     const tenantId = req.tenantId;
     const deletedId = String(id);
