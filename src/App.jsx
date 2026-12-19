@@ -240,7 +240,7 @@ const AppContent = () => {
   const isAdmin = !isSuperAdmin && (isOwner || (!user?.role_id && (user?.role?.toLowerCase() === 'admin' || user?.role?.toLowerCase() === 'administrador')));
   const isClient = user?.role?.toLowerCase() === 'client' || user?.role?.toLowerCase() === 'cliente';
   const isAccountant = !user?.role_id && (user?.role?.toLowerCase() === 'contador' || user?.role_name?.toLowerCase() === 'contador');
-  const canAccessAccounting = isAdmin || isAccountant || hasUiPermission(
+  const canAccessAccounting = !isSuperAdmin && !isClient && (isAdmin || isAccountant || hasUiPermission(
     user,
     'accounting.view',
     'accounting.expenses.manage',
@@ -251,7 +251,7 @@ const AppContent = () => {
     'accounting.sequences.manage',
     'accounting.it1.manage',
     'accounting.export'
-  );
+  ));
   const canViewSecurity = isAdmin || hasUiPermission(user, 'security.view', 'security.manage', 'manage_security');
   const canViewPayroll = isAdmin || hasUiPermission(user, 'payroll.view', 'payroll.generate', 'payroll.approve', 'payroll.pay', 'manage_payroll', 'staff.view', 'commissions.view');
   const canViewAnalytics = isAdmin || hasUiPermission(user, 'analytics.view', 'analytics.export', 'view_analytics');
@@ -1243,7 +1243,7 @@ const AppContent = () => {
           )}
 
           {/* Módulo Contable controlado por permisos granulares de Contabilidad */}
-          {canAccessAccounting && (
+          {!isSuperAdmin && !isClient && canAccessAccounting && (
             <>
               {isAccountant && <p className="nav-group-title">Módulo Contable</p>}
               {/* Menú Desplegable Contabilidad */}
