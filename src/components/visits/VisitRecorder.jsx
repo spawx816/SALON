@@ -695,36 +695,6 @@ const VisitRecorder = () => {
     setLineItems(updated);
   };
 
-  // Aplicar 20% de descuento global a todos los servicios para empleados (excepto Lavado Sencillo que va a $200)
-
-  const handleApply20PercentEmployeeDiscount = () => {
-    if (!lineItems || lineItems.length === 0) {
-      alert('Agrega servicios a la lista para aplicar el 20% de descuento de colaborador.');
-      return;
-    }
-    const updated = lineItems.map(item => {
-      if (item.isPlanWash || item.precioBase === 0) return item;
-      // Lavado Sencillo: precio fijo $200 sin aplicar 20%
-      if (isLavadoSencillo(item.nombre)) {
-        return {
-          ...item,
-          precioAplicado: LAVADO_SENCILLO_PRICE,
-          descuento: 0,
-          descuentoPercent: '0'
-        };
-      }
-      const baseTotal = (Number(item.precioAplicado !== undefined ? item.precioAplicado : item.precioBase) || 0) * (Number(item.cantidad) || 1);
-      const discountVal = Number((baseTotal * 0.20).toFixed(2));
-      return {
-        ...item,
-        descuentoPercent: '20',
-        descuento: discountVal
-      };
-    });
-    setLineItems(updated);
-    setEmployeeDiscountApplied(true);
-  };
-
   // Modal: Facturas de la Caja Activa
   const [showCajaInvoicesModal, setShowCajaInvoicesModal] = useState(false);
   const [cajaInvoices, setCajaInvoices] = useState([]);
@@ -1714,7 +1684,7 @@ const VisitRecorder = () => {
     );
 
     if (isEmpTicket) {
-      setEmployeeDiscountApplied(true);
+      setEmployeeDiscountApplied(false);
       setBirthdayDiscountActive(false);
       const rawEmpId = String(ticket.client_id || '').replace('EMP-', '');
       const matchedEmp = employees.find(e => String(e.id) === rawEmpId || (e.nombre && e.nombre === ticket.client_name));
@@ -1732,26 +1702,6 @@ const VisitRecorder = () => {
       });
       setActivePlans([]);
       setClientVisitsHistory([]);
-
-      // Auto-apply 20% discount to all services for employee ticket, except Lavado Sencillo which is fixed at $200
-      sanitizedItems = sanitizedItems.map(it => {
-        if (it.isPlanWash || it.precioBase === 0) return it;
-        // Lavado Sencillo: fixed at $200, no 20% discount
-        if (isLavadoSencillo(it.nombre)) {
-          return {
-            ...it,
-            precioAplicado: LAVADO_SENCILLO_PRICE,
-            descuento: 0,
-            descuentoPercent: '0'
-          };
-        }
-        const p = Number(it.precioAplicado !== undefined ? it.precioAplicado : it.precioBase) || 0;
-        return {
-          ...it,
-          descuentoPercent: '20',
-          descuento: Number((p * (it.cantidad || 1) * 0.20).toFixed(2))
-        };
-      });
     } else {
       setEmployeeDiscountApplied(false);
       const isGuest = !ticket.client_id || ticket.client_id === 'INVITADO' || String(ticket.client_id).startsWith('INVITADO');
@@ -2482,16 +2432,13 @@ const VisitRecorder = () => {
     const isLavadoSencilloItem = isLavadoSencillo(realName);
     const isBirthday = (birthdayDiscountActive || checkClientBirthday(clientFound)) && !isEmployee && !isCoveredByPlan && !isLavadoSencilloItem;
 
-    // Employee: Lavado Sencillo fixed at $200, no 20% discount on it
+    // Employee: Lavado Sencillo fixed at $200; general services bill at regular price by default (no automatic 20% discount)
     const basePrice = isCoveredByPlan ? 0 : (isEmployee && isLavadoSencilloItem ? LAVADO_SENCILLO_PRICE : realPrice);
 
     let autoDiscountVal = 0;
     let autoDiscountPercent = '0';
 
-    if (isEmployee && !isCoveredByPlan && !isLavadoSencilloItem) {
-      autoDiscountPercent = '20';
-      autoDiscountVal = Number((basePrice * 0.20).toFixed(2));
-    } else if (isBirthday) {
+    if (isBirthday) {
       autoDiscountPercent = '15';
       autoDiscountVal = Number((basePrice * 0.15).toFixed(2));
     }
@@ -3348,13 +3295,16 @@ const VisitRecorder = () => {
     }
 
     // Ensure each item with unauthorized discount or reduced price is authorized individually
-    // Employee discounts (20% or $200 lavado), birthday discounts (15%), or plan discounts paying via regular methods do NOT require admin PIN
-    if (!isEmployeeClient && !employeeDiscountApplied) {
+    // Birthday discounts (15%), plan discounts paying via regular methods, or Lavado Sencillo ($200) for employees do NOT require admin PIN
+    {
       let unauthorizedItemInfo = null;
 
       for (let idx = 0; idx < lineItems.length; idx++) {
         const item = lineItems[idx];
         if (item.precioAplicado !== undefined && item.precioAplicado < item.precioBase && !item.isPriceAuthorized) {
+          if (isEmployeeClient && isLavadoSencillo(item.nombre) && item.precioAplicado >= LAVADO_SENCILLO_PRICE) {
+            continue;
+          }
           unauthorizedItemInfo = {
             type: 'price',
             index: idx,
@@ -4418,7 +4368,7 @@ const VisitRecorder = () => {
                         {isEmployeeClient ? 'Facturación a Colaborador' : 'Facturación Directa POS'}
                       </span>
                       <span style={{ fontSize: '0.72rem', color: '#64748b' }}>
-                        {isEmployeeClient ? 'Descuento de empleado habilitado' : 'Consumidor Final / Atención Rápida'}
+                        {isEmployeeClient ? 'Consumo interno de colaborador' : 'Consumidor Final / Atención Rápida'}
                       </span>
                     </div>
                   )}
@@ -4612,30 +4562,7 @@ const VisitRecorder = () => {
                 </h3>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                {/* INDICADOR 20% DESCUENTO EMPLEADO (SOLO CUANDO EL TICKET ES DE UN EMPLEADO) */}
-                {isEmployeeClient && lineItems.length > 0 && (
-                  <div
-                    style={{
-                      background: 'linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%)',
-                      border: '1.5px solid #3b82f6',
-                      color: '#1d4ed8',
-                      padding: '0.35rem 0.85rem',
-                      borderRadius: '8px',
-                      fontSize: '0.75rem',
-                      fontWeight: 800,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.35rem',
-                      boxShadow: '0 2px 5px rgba(59,130,246,0.12)'
-                    }}
-                    title="Beneficio de colaborador: 20% de descuento aplicado automáticamente en todos los servicios"
-                  >
-                    <Percent size={13} color="#1d4ed8" />
-                    <span>20% Desc. Empleado (Automático)</span>
-                  </div>
-                )}
-              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }} />
             </div>
 
             <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, border: '1px solid #f4f4f5', borderRadius: '12px' }}>
@@ -5919,7 +5846,7 @@ const VisitRecorder = () => {
 
                     <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '0.65rem 0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#1d4ed8', fontSize: '0.775rem', fontWeight: 600 }}>
                       <span>ⓘ</span>
-                      <span>Se aplicará el descuento correspondiente según la política de empleados.</span>
+                      <span>Los servicios se facturan a precio regular por defecto; cualquier descuento manual requiere PIN de administrador.</span>
                     </div>
                   </div>
                 )}

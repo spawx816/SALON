@@ -86,7 +86,7 @@ const EmployeeDiscountsModule = () => {
   });
   const [saving, setSaving] = useState(false);
   const saveInFlightRef = useRef(false);
-  const [useEmployee20Discount, setUseEmployee20Discount] = useState(true);
+  const [useEmployee20Discount, setUseEmployee20Discount] = useState(false);
   const [serviceBasePrice, setServiceBasePrice] = useState('');
 
   useEffect(() => {
@@ -171,7 +171,7 @@ const EmployeeDiscountsModule = () => {
       notes: '',
       status: 'Pendiente'
     });
-    setUseEmployee20Discount(true);
+    setUseEmployee20Discount(false);
     setServiceBasePrice('');
     setShowModal(true);
   };
@@ -358,22 +358,6 @@ const EmployeeDiscountsModule = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.45rem',
-            background: 'rgba(219, 39, 119, 0.15)',
-            border: '1px solid rgba(244, 114, 182, 0.3)',
-            color: '#f472b6',
-            padding: '0.55rem 0.95rem',
-            borderRadius: '12px',
-            fontSize: '0.78rem',
-            fontWeight: 800
-          }}>
-            <Sparkles size={15} color="#f472b6" />
-            <span>Beneficio Nómina: 20% en Servicios</span>
-          </div>
-
           <button
             type="button"
             onClick={handleExportCSV}
@@ -869,7 +853,7 @@ const EmployeeDiscountsModule = () => {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                       <Sparkles size={16} color="#be185d" />
                       <strong style={{ fontSize: '0.82rem', color: '#be185d' }}>
-                        Calculadora de Beneficio Colaborador (-20%)
+                        Descuento opcional en servicio (desactivado por defecto)
                       </strong>
                     </div>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 800, color: '#be185d' }}>
@@ -891,7 +875,7 @@ const EmployeeDiscountsModule = () => {
                           }
                         }}
                       />
-                      Aplicar -20%
+                      Aplicar -20% (opcional)
                     </label>
                   </div>
 
