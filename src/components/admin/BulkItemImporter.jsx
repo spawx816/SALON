@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { Upload, FileSpreadsheet, CheckCircle2, AlertCircle, RefreshCw, Layers } from 'lucide-react';
 import { dataService } from '../../utils/dataService';
+import {
+  parseFlexiblePrice,
+  splitDelimitedRow,
+  mergeUnquotedThousandsAt
+} from '../../utils/serviceExcelTemplate';
 
 const BulkItemImporter = () => {
   const [fileContent, setFileContent] = useState('');
@@ -26,28 +31,34 @@ const BulkItemImporter = () => {
       const lines = text.split(/\r?\n/).filter(line => line.trim() !== '');
       if (lines.length === 0) return;
 
-      const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
+      const headerRow = splitDelimitedRow(lines[0]);
+      const headers = headerRow.cols.map(h => h.trim().toLowerCase());
       const items = [];
 
+      const nameIdx = headers.indexOf('nombre') !== -1 ? headers.indexOf('nombre') : headers.indexOf('name');
+      const priceIdx = headers.indexOf('precio') !== -1 ? headers.indexOf('precio') : headers.indexOf('price');
+      const catIdx = headers.indexOf('categoria') !== -1 ? headers.indexOf('categoria') : headers.indexOf('category');
+      const resolvedPriceIdx = priceIdx !== -1 ? priceIdx : 1;
+
       for (let i = 1; i < lines.length; i++) {
-        const values = lines[i].split(',').map(v => v.trim());
+        const parsedRow = splitDelimitedRow(lines[i]);
+        const values = parsedRow.delimiter === ','
+          ? mergeUnquotedThousandsAt(parsedRow.cols, resolvedPriceIdx)
+          : parsedRow.cols;
         if (values.length < 2) continue;
 
         let name = values[0] || '';
-        let price = parseFloat(values[1] || 0);
+        let price = parseFlexiblePrice(values[1], 0);
         let category = values[2] || 'General';
 
         // Check if header matched specific names
-        if (headers.includes('nombre') || headers.includes('name')) {
-          const nameIdx = headers.indexOf('nombre') !== -1 ? headers.indexOf('nombre') : headers.indexOf('name');
+        if (nameIdx !== -1) {
           name = values[nameIdx] || name;
         }
-        if (headers.includes('precio') || headers.includes('price')) {
-          const priceIdx = headers.indexOf('precio') !== -1 ? headers.indexOf('precio') : headers.indexOf('price');
-          price = parseFloat(values[priceIdx] || price);
+        if (priceIdx !== -1) {
+          price = parseFlexiblePrice(values[priceIdx], price);
         }
-        if (headers.includes('categoria') || headers.includes('category')) {
-          const catIdx = headers.indexOf('categoria') !== -1 ? headers.indexOf('categoria') : headers.indexOf('category');
+        if (catIdx !== -1) {
           category = values[catIdx] || category;
         }
 

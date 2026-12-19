@@ -21,17 +21,108 @@ const parseItbisFlag = (val) => {
   return normalized === '1' || normalized === 'si' || normalized === 'sí' || normalized === 'true' || normalized === 's' ? 1 : 0;
 };
 
-const parseNumeric = (val, fallback = 0) => {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  const cleaned = String(val ?? '')
-    .replace(/RD\$/gi, '')
-    .replace(/\$/g, '')
-    .replace(/,/g, '')
+export function parseFlexiblePrice(val, fallback = 0) {
+  let raw = val;
+  if (raw !== null && raw !== undefined && typeof raw === 'object') {
+    if (typeof raw.result === 'number' || typeof raw.result === 'string') {
+      raw = raw.result;
+    } else if (Array.isArray(raw.richText)) {
+      raw = raw.richText.map((t) => t.text || '').join('');
+    } else if (raw.text !== undefined) {
+      raw = raw.text;
+    } else {
+      return fallback;
+    }
+  }
+
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : fallback;
+  }
+
+  let cleaned = String(raw ?? '')
+    .replace(/RD\$|US\$|DOP|\$|€/gi, '')
+    .replace(/[\s\u00A0]+/g, '')
     .trim();
+
   if (!cleaned) return fallback;
+
+  const lastComma = cleaned.lastIndexOf(',');
+  const lastDot = cleaned.lastIndexOf('.');
+
+  if (lastComma !== -1 && lastDot !== -1) {
+    if (lastComma > lastDot) {
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (lastComma !== -1) {
+    const commaCount = (cleaned.match(/,/g) || []).length;
+    if (commaCount > 1 || /^-?\d{1,3}(,\d{3})+$/.test(cleaned)) {
+      cleaned = cleaned.replace(/,/g, '');
+    } else {
+      cleaned = cleaned.replace(',', '.');
+    }
+  } else if (lastDot !== -1) {
+    if (/^-?\d{1,3}(\.\d{3}){2,}$/.test(cleaned) || /^-?[1-9]\d{0,2}\.\d{3}$/.test(cleaned)) {
+      cleaned = cleaned.replace(/\./g, '');
+    }
+  }
+
   const num = Number(cleaned);
   return Number.isFinite(num) ? num : fallback;
-};
+}
+
+export function splitDelimitedRow(line) {
+  const str = String(line ?? '');
+  let delimiter = ',';
+  if (str.includes('\t')) delimiter = '\t';
+  else if (str.includes(';')) delimiter = ';';
+
+  const cols = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '"') {
+      if (inQuotes && str[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      cols.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  cols.push(current.trim());
+
+  return { cols, delimiter };
+}
+
+export function mergeUnquotedThousandsAt(cols, priceColIndex) {
+  if (!Array.isArray(cols) || priceColIndex < 0 || priceColIndex >= cols.length - 1) {
+    return cols;
+  }
+  const result = [...cols];
+  if (!/^\d{1,3}$/.test(result[priceColIndex])) return result;
+
+  while (
+    priceColIndex + 1 < result.length &&
+    /^\d{3}(\.\d{1,2})?$/.test(result[priceColIndex + 1])
+  ) {
+    const nextPart = result[priceColIndex + 1];
+    result[priceColIndex] = `${result[priceColIndex]}${nextPart}`;
+    result.splice(priceColIndex + 1, 1);
+    if (nextPart.includes('.')) break;
+  }
+  return result;
+}
+
+const parseNumeric = (val, fallback = 0) => parseFlexiblePrice(val, fallback);
 
 const extractCellText = (cellValue) => {
   if (cellValue === null || cellValue === undefined) return '';

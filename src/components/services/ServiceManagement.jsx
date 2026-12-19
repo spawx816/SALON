@@ -9,7 +9,13 @@ import {
 import { dataService } from '../../utils/dataService';
 import { useAuth } from '../../context/AuthContext';
 import { hasUiPermission } from '../../utils/rbacCatalog';
-import { downloadServicesExcelTemplate, parseServicesExcelFile } from '../../utils/serviceExcelTemplate';
+import {
+  downloadServicesExcelTemplate,
+  parseServicesExcelFile,
+  parseFlexiblePrice,
+  splitDelimitedRow,
+  mergeUnquotedThousandsAt
+} from '../../utils/serviceExcelTemplate';
 
 const ServiceManagement = () => {
   const { user, isAdmin } = useAuth();
@@ -290,16 +296,14 @@ const ServiceManagement = () => {
         return;
       }
 
-      // Split by comma, semicolon, or tab
-      let cols = [];
-      if (line.includes('\t')) cols = line.split('\t');
-      else if (line.includes(';')) cols = line.split(';');
-      else cols = line.split(',');
+      // Split respecting quoted CSV values and handle tab, semicolon, or comma delimiters
+      const parsedRow = splitDelimitedRow(line);
+      const cols = parsedRow.delimiter === ',' ? mergeUnquotedThousandsAt(parsedRow.cols, 2) : parsedRow.cols;
 
       if (cols.length >= 2) {
         const nombre = cols[0].trim();
         const categoria = cols[1] && cols[1].trim() ? cols[1].trim() : defaultCategory;
-        const precio = parseFloat(cols[2]) || 0;
+        const precio = parseFlexiblePrice(cols[2], 0);
 
         let tipoItem = 'Servicio';
         let aplicaItbis = 0;

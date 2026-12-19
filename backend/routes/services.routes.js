@@ -314,6 +314,39 @@ function createServicesRouter(pool) {
     }
   });
 
+  const parseBulkNumber = (raw, fallback = NaN) => {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : fallback;
+    if (raw === null || raw === undefined) return fallback;
+    let cleaned = String(raw)
+      .replace(/RD\$|US\$|DOP|\$|€/gi, '')
+      .replace(/[\s\u00A0]+/g, '')
+      .trim();
+    if (!cleaned) return fallback;
+
+    const lastComma = cleaned.lastIndexOf(',');
+    const lastDot = cleaned.lastIndexOf('.');
+    if (lastComma !== -1 && lastDot !== -1) {
+      if (lastComma > lastDot) {
+        cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+      } else {
+        cleaned = cleaned.replace(/,/g, '');
+      }
+    } else if (lastComma !== -1) {
+      const commaCount = (cleaned.match(/,/g) || []).length;
+      if (commaCount > 1 || /^-?\d{1,3}(,\d{3})+$/.test(cleaned)) {
+        cleaned = cleaned.replace(/,/g, '');
+      } else {
+        cleaned = cleaned.replace(',', '.');
+      }
+    } else if (lastDot !== -1) {
+      if (/^-?\d{1,3}(\.\d{3}){2,}$/.test(cleaned) || /^-?[1-9]\d{0,2}\.\d{3}$/.test(cleaned)) {
+        cleaned = cleaned.replace(/\./g, '');
+      }
+    }
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : fallback;
+  };
+
   // Importación masiva de servicios (scoped al tenant autenticado, mismas validaciones canónicas y reporte por fila)
   router.post('/bulk-import', async (req, res) => {
     try {
@@ -337,14 +370,14 @@ function createServicesRouter(pool) {
         }
 
         const rawPrice = item.precio !== undefined ? item.precio : item.price;
-        const precio = rawPrice !== undefined && rawPrice !== '' ? Number(rawPrice) : NaN;
+        const precio = rawPrice !== undefined && rawPrice !== '' ? parseBulkNumber(rawPrice, NaN) : NaN;
         if (!Number.isFinite(precio) || precio < 0) {
           errors.push({ row: rowNum, nombre, code: 'INVALID_PRICE', error: 'El precio debe ser un número mayor o igual a 0.' });
           continue;
         }
 
         const rawCost = item.costo !== undefined ? item.costo : item.cost;
-        const costo = rawCost !== undefined && rawCost !== '' ? Number(rawCost) : 0;
+        const costo = rawCost !== undefined && rawCost !== '' ? parseBulkNumber(rawCost, NaN) : 0;
         if (!Number.isFinite(costo) || costo < 0) {
           errors.push({ row: rowNum, nombre, code: 'INVALID_COST', error: 'El costo debe ser un número mayor o igual a 0.' });
           continue;
