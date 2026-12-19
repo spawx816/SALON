@@ -28,7 +28,8 @@ class TenantSubscriptionRepository {
       if (rows && rows.length > 0) {
         return {
           ...rows[0],
-          plan_code: normalizePlanCode(rows[0].plan_code)
+          raw_plan_code: rows[0].plan_code,
+          plan_code: normalizePlanCode(rows[0].plan_code) || (rows[0].saas_plan_id ? SAAS_PLANS.PRINCIPAL : null)
         };
       }
       // Fallback de retrocompatibilidad con tabla tenants

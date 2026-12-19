@@ -48,7 +48,7 @@ class EntitlementsService {
         };
       }
 
-      const planCode = normalizePlanCode(sub.plan_code);
+      const planCode = normalizePlanCode(sub.plan_code) || (sub.saas_plan_id ? SAAS_PLANS.PRINCIPAL : null);
       const rawStatus = sub.status || SUBSCRIPTION_STATUSES.ACTIVE;
       const now = typeof this.clock === 'function' ? this.clock() : new Date();
       const isPeriodExpired = Boolean(sub.current_period_end && new Date(sub.current_period_end) < now);
@@ -212,7 +212,7 @@ class EntitlementsService {
         tenantId,
         plan: planCode,
         currentPlan: planCode,
-        rawPlanCode: sub.plan_code,
+        rawPlanCode: sub.raw_plan_code || sub.plan_code,
         status: effectiveStatus,
         subscriptionStatus: effectiveStatus,
         isActive: isSubscriptionActive,
