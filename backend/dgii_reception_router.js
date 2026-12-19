@@ -310,16 +310,16 @@ function createDgiiReceptionRouter(pool) {
       '<?xml version="1.0" encoding="utf-8"?><Error><Mensaje>En modo multi-tenant debes usar la URL específica de la empresa: /fe/{slug}/...</Mensaje></Error>'
     );
   };
-  router.all('/autenticacion/*', rejectLegacy);
-  router.all('/recepcion/*', rejectLegacy);
-  router.all('/aprobacioncomercial/*', rejectLegacy);
-  router.all('/aprobacionComercial/*', rejectLegacy);
+  router.use('/autenticacion', rejectLegacy);
+  router.use('/recepcion', rejectLegacy);
+  router.use('/aprobacioncomercial', rejectLegacy);
+  router.use('/aprobacionComercial', rejectLegacy);
 
   return router;
 }
 
 const fallbackRouter = express.Router();
-fallbackRouter.all('*', (req, res) => {
+fallbackRouter.use((req, res) => {
   res.set('Content-Type', 'application/xml; charset=utf-8');
   return res.status(400).send(
     '<?xml version="1.0" encoding="utf-8"?><Error><Mensaje>Router de recepción DGII no inicializado en modo multi-tenant.</Mensaje></Error>'
