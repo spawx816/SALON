@@ -4,6 +4,7 @@ const path = require('path');
 const { createQuarantineGuard } = require('../middleware/quarantine.middleware.cjs');
 const { requirePermission, getBranchScope } = require('../middleware/rbac.middleware');
 const { extractVisitPaymentsCents } = require('../services/cash_register_aggregation.service');
+const { isTenantDgiiEnabled, getTenantDgiiMetadata } = require('../services/tenant_dgii_config.service');
 
 let forge = null;
 try { forge = require('node-forge'); } catch (e) {}
@@ -140,7 +141,7 @@ function createDgiiRouter(pool) {
       if (!tenantId) {
         return res.status(403).json({ error: 'Contexto de empresa requerido.' });
       }
-      const electronicEnabled = isDgiiElectronicEnabled();
+      const electronicEnabled = await isTenantDgiiEnabled(pool, tenantId);
       const [rows] = await pool.query(
         `SELECT id, tipo_comprobante, serie, nombre_comprobante,
                 secuencia_desde, secuencia_hasta, secuencia_actual,
@@ -156,6 +157,29 @@ function createDgiiRouter(pool) {
     }
   });
 
+  // 1b. GET /api/dgii/status - Estado de facturación electrónica e-CF del tenant autenticado (solo lectura)
+  router.get('/status', requirePermission('accounting.view', 'accounting.sequences.manage', 'pos.visits.view', 'pos.invoices.view'), async (req, res) => {
+    try {
+      const tenantId = req.tenantId;
+      if (!tenantId) {
+        return res.status(403).json({ error: 'Contexto de empresa requerido.' });
+      }
+      const meta = await getTenantDgiiMetadata(pool, tenantId);
+      res.json({
+        enabled: meta.enabled,
+        environment: meta.environment,
+        rnc_emisor: meta.rnc_emisor,
+        razon_social: meta.razon_social,
+        has_cert: meta.has_cert,
+        cert_expires_at: meta.cert_expires_at,
+        days_to_expiry: meta.cert_days_remaining,
+        cert_expiring_soon: meta.cert_expiring_soon,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // 2. GET /api/dgii/sequences/availability - Quick check for POS checkout within the authenticated tenant
   router.get('/sequences/availability', requirePermission('accounting.view', 'accounting.sequences.manage', 'pos.visits.view', 'pos.visits.create', 'pos.invoices.view'), async (req, res) => {
     try {
@@ -163,7 +187,7 @@ function createDgiiRouter(pool) {
       if (!tenantId) {
         return res.status(403).json({ error: 'Contexto de empresa requerido.' });
       }
-      const electronicEnabled = isDgiiElectronicEnabled();
+      const electronicEnabled = await isTenantDgiiEnabled(pool, tenantId);
       const [rows] = await pool.query(
         `SELECT id, tipo_comprobante, serie, nombre_comprobante,
                 secuencia_desde, secuencia_hasta, secuencia_actual,

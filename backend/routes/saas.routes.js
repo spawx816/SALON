@@ -28,6 +28,12 @@ const {
   isPlaceholderPassword,
 } = require('../services/platform_email.service');
 const {
+  getTenantDgiiMetadata,
+  listTenantDgiiStatuses,
+  upsertTenantDgiiConfig,
+  testTenantDgiiCertificate,
+} = require('../services/tenant_dgii_config.service');
+const {
   generateSecureTempPassword,
   resolvePublicAppOrigin,
   sendTenantWelcomeAndPaymentEmail,
@@ -220,6 +226,7 @@ function createSaasRouter(pool, options = {}) {
       const configuredPricing = getConfiguredPricing();
       const defaultPlanUsd = Number(configuredPricing?.plans?.PRINCIPAL?.usd ?? 99);
       const defaultExtraUsd = Number(configuredPricing?.extraUser?.usd ?? EXTRA_USER_DEFAULT_USD ?? 30);
+      const dgiiStatusMap = await listTenantDgiiStatuses(pool);
 
       const enrichedTenants = await Promise.all((tenants || []).map(async (row) => {
         const [ent, tenantBranches] = await Promise.all([
@@ -246,9 +253,20 @@ function createSaasRouter(pool, options = {}) {
           ? Number(row.plan_extra_user_price)
           : (isPrincipal ? defaultExtraUsd : 0);
         const modulesObj = (row.modules_config && typeof row.modules_config === 'object') ? row.modules_config : {};
-        const resolvedDgiiEcf = modulesObj.dgii_ecf !== undefined
-          ? Boolean(modulesObj.dgii_ecf)
-          : Boolean(row.has_dgii_ecf);
+        const dgiiStatus = dgiiStatusMap.get(String(row.id)) || {
+          enabled: false,
+          environment: 'disabled',
+          rnc_emisor: '',
+          reception_slug: '',
+          has_cert: false,
+          cert_expires_at: null,
+          cert_days_remaining: null,
+          cert_expiring_soon: false,
+          cert_expired: false,
+        };
+        const resolvedDgiiEcf = Boolean(
+          dgiiStatus.enabled || (modulesObj.dgii_ecf !== undefined ? modulesObj.dgii_ecf : row.has_dgii_ecf)
+        );
 
         return {
           ...row,
@@ -257,6 +275,7 @@ function createSaasRouter(pool, options = {}) {
           plan_price_per_branch: resolvedPlanPrice,
           plan_extra_user_price: resolvedExtraPrice,
           has_dgii_ecf: resolvedDgiiEcf,
+          dgii_status: dgiiStatus,
           has_memberships: Boolean(addon.active),
           memberships_source: addon.source || 'none',
           memberships_reason: addon.reason || null,
@@ -1572,6 +1591,59 @@ function createSaasRouter(pool, options = {}) {
       const errorId = `err_${crypto.randomBytes(4).toString('hex')}`;
       console.error(`[SUPERADMIN PRICING PUT ERROR] error_id=${errorId}:`, error.message);
       res.status(500).json({ error: 'No se pudieron guardar los parámetros comerciales.', error_id: errorId });
+    }
+  });
+
+  // === FACTURACIÓN ELECTRÓNICA MULTI-TENANT (DGII e-CF POR EMPRESA) ===
+  router.get('/tenants/:tenantId/dgii-config', authenticate, requireSuperAdmin, async (req, res) => {
+    try {
+      const baseUrl = resolvePublicAppOrigin(req);
+      const metadata = await getTenantDgiiMetadata(pool, req.params.tenantId, baseUrl);
+      res.json(metadata);
+    } catch (error) {
+      if (error.statusCode) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
+      const errorId = `err_${crypto.randomBytes(4).toString('hex')}`;
+      console.error(`[SUPERADMIN DGII GET ERROR] error_id=${errorId}:`, error.message);
+      res.status(500).json({ error: 'No se pudo cargar la configuración e-CF de la empresa.', error_id: errorId });
+    }
+  });
+
+  router.put('/tenants/:tenantId/dgii-config', authenticate, requireSuperAdmin, async (req, res) => {
+    try {
+      const actor = {
+        id: req.auth?.userId || req.user?.id || null,
+        email: req.auth?.email || req.user?.email || null,
+        baseUrl: resolvePublicAppOrigin(req),
+      };
+      const updated = await upsertTenantDgiiConfig(pool, req.params.tenantId, req.body || {}, actor);
+      res.json({
+        success: true,
+        message: 'Configuración de facturación electrónica (e-CF) guardada correctamente.',
+        config: updated,
+      });
+    } catch (error) {
+      if (error.statusCode) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
+      const errorId = `err_${crypto.randomBytes(4).toString('hex')}`;
+      console.error(`[SUPERADMIN DGII PUT ERROR] error_id=${errorId}:`, error.message);
+      res.status(500).json({ error: 'No se pudo guardar la configuración e-CF de la empresa.', error_id: errorId });
+    }
+  });
+
+  router.post('/tenants/:tenantId/dgii-config/test', authenticate, requireSuperAdmin, async (req, res) => {
+    try {
+      const result = await testTenantDgiiCertificate(pool, req.params.tenantId);
+      res.json({ success: true, result });
+    } catch (error) {
+      if (error.statusCode) {
+        return res.status(error.statusCode).json({ error: error.message, code: error.code });
+      }
+      const errorId = `err_${crypto.randomBytes(4).toString('hex')}`;
+      console.error(`[SUPERADMIN DGII TEST ERROR] error_id=${errorId}:`, error.message);
+      res.status(500).json({ error: 'No se pudo probar el certificado digital de la empresa.', error_id: errorId });
     }
   });
 

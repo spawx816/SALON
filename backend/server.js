@@ -10,6 +10,7 @@ const { createApp } = require('./app');
 const { processSubscriptionsInternal } = require('./routes/contracts.routes');
 const { syncDistAssetsCache } = require('./utils/static_assets');
 const { loadSaasPricingSettingsIntoCache } = require('./services/saas_pricing_settings.service');
+const { ensureTenantDgiiTables } = require('./services/tenant_dgii_config.service');
 
 // Instantiate Express application with production database pool
 const app = createApp({ pool });
@@ -23,6 +24,9 @@ const setupDB = async () => {
     console.log(`✅ [DB] PostgreSQL activo en ${process.env.DB_HOST}:${process.env.DB_PORT || '5432'}: Esquema gestionado nativamente.`);
     await loadSaasPricingSettingsIntoCache(pool).catch((err) => {
       console.warn('⚠️ [PRICING] No se pudo precargar saas_pricing_settings:', err.message);
+    });
+    await ensureTenantDgiiTables(pool).catch((err) => {
+      console.warn('⚠️ [DGII MULTI-TENANT] No se pudo inicializar tenant_dgii_configs:', err.message);
     });
     return;
   }

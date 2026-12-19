@@ -3400,6 +3400,20 @@ export const dataService = {
       body: JSON.stringify(payload)
     }),
 
+  getTenantDgiiConfig: async (tenantId) =>
+    saasFetch(`/saas/tenants/${encodeURIComponent(tenantId)}/dgii-config`),
+
+  updateTenantDgiiConfig: async (tenantId, payload) =>
+    saasFetch(`/saas/tenants/${encodeURIComponent(tenantId)}/dgii-config`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+
+  testTenantDgiiConfig: async (tenantId) =>
+    saasFetch(`/saas/tenants/${encodeURIComponent(tenantId)}/dgii-config/test`, {
+      method: 'POST'
+    }),
+
   createSaasTenant: async (tenantData) =>
     saasFetch('/saas/tenants', {
       method: 'POST',

@@ -27,7 +27,7 @@ try {
 }
 
 // Modular Routers & Services
-const { dgiiReceptionRouter } = require('./dgii_reception_router');
+const { createDgiiReceptionRouter } = require('./dgii_reception_router');
 const { createDgiiService } = require('./services/dgii.service');
 const { requireRole, requirePermission } = require('./middleware/rbac.middleware');
 const { createDashboardRouter } = require('./routes/dashboard.routes');
@@ -266,11 +266,10 @@ function createApp(dependencies = {}) {
     });
   });
 
-  // DGII Reception Router
-  if (dgiiReceptionRouter) {
-    app.use('/fe', dgiiReceptionRouter);
-    app.use('/api/fe', dgiiReceptionRouter);
-  }
+  // DGII Multi-Tenant Reception Router (/fe/:tenantSlug/...)
+  const dgiiReceptionRouterInstance = createDgiiReceptionRouter(pool);
+  app.use('/fe', dgiiReceptionRouterInstance);
+  app.use('/api/fe', dgiiReceptionRouterInstance);
 
   // Canonical Redirects & SEO headers (production + staging defense-in-depth)
   app.use((req, res, next) => {
@@ -872,7 +871,7 @@ function createApp(dependencies = {}) {
   const expensesRouter = createExpensesRouter(pool);
   app.use('/api/expenses', rejectControlPlaneRoleOnTenantRoutes, rejectClientRoleOnStaffRoutes, expensesRouter);
 
-  const { router: invoicesRouter } = createInvoicesRouter(pool);
+  const { router: invoicesRouter } = createInvoicesRouter(pool, { dgiiService });
   app.use('/api/invoices', rejectControlPlaneRoleOnTenantRoutes, rejectClientRoleOnStaffRoutes, requirePermission('pos.invoices.view', 'pos.visits.create'), invoicesRouter);
 
   const { router: authRouter } = createAuthRouter(pool, { sendSurveyEmail, entitlementsService });

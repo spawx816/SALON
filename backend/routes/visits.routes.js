@@ -1512,19 +1512,19 @@ function createVisitsRouter(pool, helpers = {}) {
       let assignedNcfName = null;
       const normalizedNcfType = String(ncf_type || '').trim().toUpperCase();
       const isElectronicType = /^E\d{2}$/i.test(normalizedNcfType);
-      const dgiiEmissionEnabled =
-        process.env.DGII_ENABLED === 'true' &&
-        String(process.env.DGII_MODE || '').toLowerCase() !== 'disabled' &&
-        String(process.env.DGII_ENV || '').toLowerCase() !== 'disabled';
 
       if (normalizedNcfType && normalizedNcfType !== 'NONE' && normalizedNcfType !== '00') {
-        if (isElectronicType && !dgiiEmissionEnabled) {
-          if (txConn) await txConn.query('ROLLBACK');
-          return res.status(409).json({
-            error: `La emisión de comprobantes electrónicos (${normalizedNcfType}) requiere la integración de facturación electrónica DGII contratada y habilitada por separado. Utilice un comprobante comercial/NCF tradicional (ej. B02, B01) o facture sin comprobante.`,
-            code: 'NCF_ECF_INTEGRATION_REQUIRED',
-            tipo_comprobante: normalizedNcfType,
-          });
+        if (isElectronicType) {
+          const { isTenantDgiiEnabled } = require('../services/tenant_dgii_config.service');
+          const dgiiEmissionEnabled = await isTenantDgiiEnabled(pool, tenantId);
+          if (!dgiiEmissionEnabled) {
+            if (txConn) await txConn.query('ROLLBACK');
+            return res.status(409).json({
+              error: `La emisión de comprobantes electrónicos (${normalizedNcfType}) requiere la integración de facturación electrónica DGII contratada y habilitada para tu empresa. Utilice un comprobante comercial/NCF tradicional (ej. B02, B01) o facture sin comprobante.`,
+              code: 'NCF_ECF_INTEGRATION_REQUIRED',
+              tipo_comprobante: normalizedNcfType,
+            });
+          }
         }
 
         const [allTypeSeqs] = await db.query(

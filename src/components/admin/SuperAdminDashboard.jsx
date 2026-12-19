@@ -60,6 +60,144 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmModal, setConfirmModal] = useState(null); // { title, description, requireReason, reason, onConfirm }
   const [graceModal, setGraceModal] = useState(null); // { tenantId, businessName, additionalDays, reason }
+  const [dgiiModalTenant, setDgiiModalTenant] = useState(null);
+  const [dgiiConfigMeta, setDgiiConfigMeta] = useState(null);
+  const [dgiiForm, setDgiiForm] = useState({
+    enabled: false,
+    environment: 'disabled',
+    rnc_emisor: '',
+    razon_social: '',
+    nombre_comercial: '',
+    sucursal_code: '01',
+    direccion_emisor: '',
+    municipio: '',
+    provincia: '',
+    telefono_emisor: '',
+    correo_emisor: '',
+    reception_slug: '',
+    cert_password: '',
+    cert_p12_base64: '',
+    cert_filename: '',
+    clear_certificate: false,
+  });
+  const [dgiiLoading, setDgiiLoading] = useState(false);
+  const [dgiiSaving, setDgiiSaving] = useState(false);
+  const [dgiiTesting, setDgiiTesting] = useState(false);
+  const [dgiiTestResult, setDgiiTestResult] = useState(null);
+  const [dgiiError, setDgiiError] = useState('');
+  const [dgiiMessage, setDgiiMessage] = useState('');
+
+  const handleOpenDgiiModal = async (tenant) => {
+    setDgiiModalTenant(tenant);
+    setDgiiConfigMeta(null);
+    setDgiiTestResult(null);
+    setDgiiError('');
+    setDgiiMessage('');
+    setDgiiLoading(true);
+    try {
+      const meta = await dataService.getTenantDgiiConfig(tenant.id);
+      setDgiiConfigMeta(meta);
+      setDgiiForm({
+        enabled: Boolean(meta.enabled),
+        environment: meta.environment || 'disabled',
+        rnc_emisor: meta.rnc_emisor || '',
+        razon_social: meta.razon_social || tenant.business_name || '',
+        nombre_comercial: meta.nombre_comercial || tenant.business_name || '',
+        sucursal_code: meta.sucursal_code || '01',
+        direccion_emisor: meta.direccion_emisor || '',
+        municipio: meta.municipio || '',
+        provincia: meta.provincia || '',
+        telefono_emisor: meta.telefono_emisor || '',
+        correo_emisor: meta.correo_emisor || '',
+        reception_slug: meta.reception_slug || tenant.slug || '',
+        cert_password: '',
+        cert_p12_base64: '',
+        cert_filename: '',
+        clear_certificate: false,
+      });
+    } catch (err) {
+      setDgiiError(err?.message || 'No se pudo cargar la configuración e-CF de esta empresa.');
+    } finally {
+      setDgiiLoading(false);
+    }
+  };
+
+  const handleDgiiP12File = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 380 * 1024) {
+      setDgiiError('El archivo .p12/.pfx excede el tamaño máximo permitido (380 KB).');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const base64 = result.includes(',') ? result.split(',')[1] : result;
+      setDgiiForm((prev) => ({
+        ...prev,
+        cert_p12_base64: base64,
+        cert_filename: file.name,
+        clear_certificate: false,
+      }));
+      setDgiiError('');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveDgiiConfig = async (e) => {
+    e.preventDefault();
+    if (!dgiiModalTenant) return;
+    setDgiiSaving(true);
+    setDgiiError('');
+    setDgiiMessage('');
+    try {
+      const payload = { ...dgiiForm };
+      if (!payload.cert_p12_base64) delete payload.cert_p12_base64;
+      if (!payload.cert_filename) delete payload.cert_filename;
+      if (!payload.cert_password) delete payload.cert_password;
+      const res = await dataService.updateTenantDgiiConfig(dgiiModalTenant.id, payload);
+      setDgiiConfigMeta(res.config);
+      setDgiiForm((prev) => ({
+        ...prev,
+        enabled: Boolean(res.config?.enabled),
+        environment: res.config?.environment || prev.environment,
+        reception_slug: res.config?.reception_slug || prev.reception_slug,
+        cert_password: '',
+        cert_p12_base64: '',
+        cert_filename: '',
+        clear_certificate: false,
+      }));
+      setDgiiMessage(res.message || 'Configuración e-CF guardada correctamente.');
+      await loadAllData();
+    } catch (err) {
+      setDgiiError(err?.message || 'Error guardando la configuración e-CF.');
+    } finally {
+      setDgiiSaving(false);
+    }
+  };
+
+  const handleTestDgiiConfig = async () => {
+    if (!dgiiModalTenant) return;
+    setDgiiTesting(true);
+    setDgiiError('');
+    setDgiiTestResult(null);
+    try {
+      const res = await dataService.testTenantDgiiConfig(dgiiModalTenant.id);
+      setDgiiTestResult(res.result);
+    } catch (err) {
+      setDgiiError(err?.message || 'Error probando el certificado digital.');
+    } finally {
+      setDgiiTesting(false);
+    }
+  };
+
+  const copyToClipboard = (text, label) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => {
+      setDgiiMessage(`${label} copiado al portapapeles.`);
+    }).catch(() => {});
+  };
 
   // Formulario nueva empresa
   const [tenantFormData, setTenantFormData] = useState({
@@ -1616,26 +1754,46 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
 
                         {/* Switch DGII e-CF */}
                         <td style={{ padding: '1.15rem 1rem', textAlign: 'center' }}>
-                          <button
-                            onClick={() => handleToggleModule(t.id, t, 'has_dgii_ecf')}
-                            title={t.has_dgii_ecf ? 'Desactivar DGII e-CF' : 'Activar DGII e-CF'}
-                            style={{
-                              background: t.has_dgii_ecf ? '#eff6ff' : '#f8fafc',
-                              border: `1.5px solid ${t.has_dgii_ecf ? '#3b82f6' : '#cbd5e1'}`,
-                              color: t.has_dgii_ecf ? '#1d4ed8' : '#64748b',
-                              padding: '0.35rem 0.75rem',
-                              borderRadius: '20px',
-                              cursor: 'pointer',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '0.4rem',
-                              fontSize: '0.78rem',
-                              fontWeight: '700'
-                            }}
-                          >
-                            {t.has_dgii_ecf ? <ToggleRight size={17} color="#3b82f6" /> : <ToggleLeft size={17} color="#94a3b8" />}
-                            {t.has_dgii_ecf ? 'Activo' : 'Inactivo'}
-                          </button>
+                          {(() => {
+                            const ds = t.dgii_status || {};
+                            const isLive = Boolean(ds.enabled);
+                            const envLabel = ds.environment === 'prod'
+                              ? 'e-CF Prod'
+                              : ds.environment === 'cert'
+                                ? 'e-CF Cert'
+                                : ds.environment === 'test'
+                                  ? 'e-CF Test'
+                                  : 'Inactivo';
+                            const expiringSoon = Boolean(ds.cert_expiring_soon && !ds.cert_expired);
+                            return (
+                              <button
+                                onClick={() => handleOpenDgiiModal(t)}
+                                title="Configurar Facturación Electrónica DGII (e-CF)"
+                                style={{
+                                  background: ds.cert_expired
+                                    ? '#fef2f2'
+                                    : expiringSoon
+                                      ? '#fffbeb'
+                                      : isLive
+                                        ? '#eff6ff'
+                                        : '#f8fafc',
+                                  border: `1.5px solid ${ds.cert_expired ? '#ef4444' : expiringSoon ? '#f59e0b' : isLive ? '#3b82f6' : '#cbd5e1'}`,
+                                  color: ds.cert_expired ? '#b91c1c' : expiringSoon ? '#b45309' : isLive ? '#1d4ed8' : '#64748b',
+                                  padding: '0.35rem 0.75rem',
+                                  borderRadius: '20px',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.4rem',
+                                  fontSize: '0.78rem',
+                                  fontWeight: '700'
+                                }}
+                              >
+                                {isLive ? <ToggleRight size={17} color="#3b82f6" /> : <ToggleLeft size={17} color="#94a3b8" />}
+                                {envLabel}
+                              </button>
+                            );
+                          })()}
                         </td>
 
                         {/* Estado */}
@@ -1673,6 +1831,22 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         {/* Acciones */}
                         <td style={{ padding: '1.15rem 1.25rem', textAlign: 'right' }}>
                           <div style={{ display: 'inline-flex', gap: '0.45rem', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDgiiModal(t)}
+                              style={{
+                                background: '#f5f3ff',
+                                border: '1px solid #ddd6fe',
+                                color: '#6d28d9',
+                                borderRadius: '8px',
+                                padding: '0.35rem 0.7rem',
+                                cursor: 'pointer',
+                                fontSize: '0.75rem',
+                                fontWeight: '700'
+                              }}
+                            >
+                              e-CF DGII
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleGeneratePaymentLink(t)}
@@ -3678,6 +3852,262 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CONFIGURACIÓN FACTURACIÓN ELECTRÓNICA MULTI-TENANT (DGII e-CF) */}
+      {dgiiModalTenant && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.55)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <div style={{ background: '#ffffff', borderRadius: '18px', width: '100%', maxWidth: '760px', maxHeight: '92vh', overflowY: 'auto', padding: '1.5rem', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.3)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.75rem' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800', color: '#0f172a' }}>
+                  Facturación Electrónica DGII (e-CF) — {dgiiModalTenant.business_name}
+                </h2>
+                <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: '#64748b' }}>
+                  Certificado digital (.p12), datos fiscales y URLs de recepción aislados para esta empresa.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDgiiModalTenant(null)}
+                style={{ background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '0.35rem 0.65rem', cursor: 'pointer', fontWeight: '700', color: '#475569' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {dgiiError && (
+              <div style={{ marginBottom: '0.85rem', padding: '0.7rem 0.9rem', borderRadius: '10px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.82rem', fontWeight: '600' }}>
+                {dgiiError}
+              </div>
+            )}
+            {dgiiMessage && (
+              <div style={{ marginBottom: '0.85rem', padding: '0.7rem 0.9rem', borderRadius: '10px', background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46', fontSize: '0.82rem', fontWeight: '600' }}>
+                {dgiiMessage}
+              </div>
+            )}
+
+            {dgiiLoading ? (
+              <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>Cargando configuración e-CF...</div>
+            ) : (
+              <form onSubmit={handleSaveDgiiConfig} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                {/* Estado y Ambiente */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.75rem', background: '#f8fafc', padding: '0.85rem', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', fontWeight: '700', color: '#0f172a', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={dgiiForm.enabled}
+                      onChange={(e) => setDgiiForm((prev) => ({
+                        ...prev,
+                        enabled: e.target.checked,
+                        environment: e.target.checked && prev.environment === 'disabled' ? 'test' : prev.environment,
+                      }))}
+                      style={{ width: '16px', height: '16px' }}
+                    />
+                    Habilitar e-CF para esta empresa
+                  </label>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Ambiente DGII</label>
+                    <select
+                      value={dgiiForm.environment}
+                      onChange={(e) => setDgiiForm((prev) => ({ ...prev, environment: e.target.value }))}
+                      style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                    >
+                      <option value="disabled">Deshabilitado</option>
+                      <option value="test">Pruebas (TesteCF)</option>
+                      <option value="cert">Certificación (CerteCF)</option>
+                      <option value="prod">Producción (eCF)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Slug de recepción (/fe/:slug/...)</label>
+                    <input
+                      type="text"
+                      value={dgiiForm.reception_slug}
+                      onChange={(e) => setDgiiForm((prev) => ({ ...prev, reception_slug: e.target.value }))}
+                      placeholder="mi-empresa"
+                      style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                    />
+                  </div>
+                </div>
+
+                {/* Datos Fiscales del Emisor */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.7rem' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>RNC / Cédula Emisor *</label>
+                    <input type="text" value={dgiiForm.rnc_emisor} onChange={(e) => setDgiiForm((p) => ({ ...p, rnc_emisor: e.target.value }))} placeholder="101000000" style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Razón Social</label>
+                    <input type="text" value={dgiiForm.razon_social} onChange={(e) => setDgiiForm((p) => ({ ...p, razon_social: e.target.value }))} style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Nombre Comercial</label>
+                    <input type="text" value={dgiiForm.nombre_comercial} onChange={(e) => setDgiiForm((p) => ({ ...p, nombre_comercial: e.target.value }))} style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Código Sucursal</label>
+                    <input type="text" value={dgiiForm.sucursal_code} onChange={(e) => setDgiiForm((p) => ({ ...p, sucursal_code: e.target.value }))} style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Dirección Emisor</label>
+                    <input type="text" value={dgiiForm.direccion_emisor} onChange={(e) => setDgiiForm((p) => ({ ...p, direccion_emisor: e.target.value }))} style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Municipio</label>
+                    <input type="text" value={dgiiForm.municipio} onChange={(e) => setDgiiForm((p) => ({ ...p, municipio: e.target.value }))} style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Provincia</label>
+                    <input type="text" value={dgiiForm.provincia} onChange={(e) => setDgiiForm((p) => ({ ...p, provincia: e.target.value }))} style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Teléfono</label>
+                    <input type="text" value={dgiiForm.telefono_emisor} onChange={(e) => setDgiiForm((p) => ({ ...p, telefono_emisor: e.target.value }))} style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>Correo Emisor</label>
+                    <input type="email" value={dgiiForm.correo_emisor} onChange={(e) => setDgiiForm((p) => ({ ...p, correo_emisor: e.target.value }))} style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }} />
+                  </div>
+                </div>
+
+                {/* Certificado Digital (.p12/.pfx) cifrado AES-256-GCM */}
+                <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '0.9rem' }}>
+                  <div style={{ fontSize: '0.86rem', fontWeight: '800', color: '#0f172a', marginBottom: '0.5rem' }}>
+                    Certificado Digital (.p12 / .pfx) — Cifrado AES-256-GCM
+                  </div>
+                  {dgiiConfigMeta?.has_cert && !dgiiForm.clear_certificate ? (
+                    <div style={{ marginBottom: '0.65rem', padding: '0.55rem 0.75rem', borderRadius: '8px', background: dgiiConfigMeta.cert_expired ? '#fef2f2' : (dgiiConfigMeta.cert_expiring_soon ? '#fffbeb' : '#ecfdf5'), border: `1px solid ${dgiiConfigMeta.cert_expired ? '#fecaca' : (dgiiConfigMeta.cert_expiring_soon ? '#fde68a' : '#a7f3d0')}`, fontSize: '0.79rem', color: '#0f172a', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <div>
+                        <strong>Cargado:</strong> {dgiiConfigMeta.cert_filename || 'certificado.p12'}
+                        {dgiiConfigMeta.cert_subject ? ` · Titular: ${dgiiConfigMeta.cert_subject}` : ''}
+                        {dgiiConfigMeta.cert_expires_at ? ` · Vence: ${String(dgiiConfigMeta.cert_expires_at).slice(0, 10)} (${dgiiConfigMeta.cert_days_remaining} días)` : ''}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDgiiForm((p) => ({ ...p, clear_certificate: true }))}
+                        style={{ background: '#fff', border: '1px solid #fecaca', color: '#dc2626', borderRadius: '6px', padding: '0.2rem 0.55rem', fontSize: '0.72rem', fontWeight: '700', cursor: 'pointer' }}
+                      >
+                        Eliminar cert.
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ marginBottom: '0.55rem', fontSize: '0.78rem', color: '#64748b' }}>
+                      {dgiiForm.clear_certificate ? 'El certificado actual se eliminará al guardar.' : 'Aún no hay certificado digital cargado para esta empresa.'}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.65rem' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>
+                        {dgiiConfigMeta?.has_cert ? 'Reemplazar archivo .p12 / .pfx' : 'Subir archivo .p12 / .pfx'}
+                      </label>
+                      <input type="file" accept=".p12,.pfx" onChange={handleDgiiP12File} style={{ fontSize: '0.8rem', width: '100%' }} />
+                      {dgiiForm.cert_filename && (
+                        <div style={{ fontSize: '0.72rem', color: '#0369a1', marginTop: '0.2rem' }}>Listo para subir: {dgiiForm.cert_filename}</div>
+                      )}
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: '700', color: '#475569', marginBottom: '0.2rem' }}>
+                        Contraseña del certificado {dgiiForm.cert_p12_base64 ? '*' : '(solo si reemplazas)'}
+                      </label>
+                      <input
+                        type="password"
+                        value={dgiiForm.cert_password}
+                        onChange={(e) => setDgiiForm((p) => ({ ...p, cert_password: e.target.value }))}
+                        placeholder="••••••••"
+                        style={{ width: '100%', padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* URLs de Recepción DGII de esta empresa */}
+                {dgiiConfigMeta?.reception_urls && (
+                  <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '0.85rem' }}>
+                    <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#1e3a8a', marginBottom: '0.45rem' }}>
+                      URLs de Recepción DGII exclusivas para esta empresa
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', fontSize: '0.74rem', color: '#1e40af' }}>
+                      {[
+                        ['Semilla', dgiiConfigMeta.reception_urls.semilla],
+                        ['Validación Cert.', dgiiConfigMeta.reception_urls.validacion_certificado],
+                        ['Recepción e-CF', dgiiConfigMeta.reception_urls.recepcion_ecf],
+                        ['Aprob. Comercial', dgiiConfigMeta.reception_urls.aprobacion_comercial],
+                      ].map(([label, url]) => (
+                        <div key={label} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#fff', padding: '0.3rem 0.55rem', borderRadius: '6px', border: '1px solid #dbeafe' }}>
+                          <strong style={{ minWidth: '105px' }}>{label}:</strong>
+                          <code style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{url}</code>
+                          <button type="button" onClick={() => copyToClipboard(url, label)} style={{ background: '#dbeafe', border: 'none', color: '#1d4ed8', borderRadius: '5px', padding: '0.18rem 0.45rem', fontSize: '0.7rem', fontWeight: '700', cursor: 'pointer' }}>
+                            Copiar
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Resultado de Prueba */}
+                {dgiiTestResult && (
+                  <div style={{ padding: '0.75rem 0.9rem', borderRadius: '10px', background: dgiiTestResult.dgii_auth_ok === false ? '#fffbeb' : '#ecfdf5', border: `1px solid ${dgiiTestResult.dgii_auth_ok === false ? '#fde68a' : '#a7f3d0'}`, fontSize: '0.8rem', color: '#0f172a' }}>
+                    <strong>Certificado OK:</strong> {dgiiTestResult.subject || 'X.509 válido'} · Vence: {dgiiTestResult.expires_at ? String(dgiiTestResult.expires_at).slice(0, 10) : 'N/A'} ({dgiiTestResult.days_remaining} días).
+                    <div style={{ marginTop: '0.2rem' }}>{dgiiTestResult.dgii_auth_message}</div>
+                  </div>
+                )}
+
+                {/* Últimas Transmisiones */}
+                {Array.isArray(dgiiConfigMeta?.recent_transmissions) && dgiiConfigMeta.recent_transmissions.length > 0 && (
+                  <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', overflow: 'hidden' }}>
+                    <div style={{ background: '#f8fafc', padding: '0.45rem 0.75rem', fontSize: '0.78rem', fontWeight: '800', color: '#334155' }}>
+                      Últimas transmisiones e-CF ({dgiiConfigMeta.recent_transmissions.length})
+                    </div>
+                    <div style={{ maxHeight: '140px', overflowY: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.74rem' }}>
+                        <tbody>
+                          {dgiiConfigMeta.recent_transmissions.map((tx) => (
+                            <tr key={tx.id} style={{ borderTop: '1px solid #f1f5f9' }}>
+                              <td style={{ padding: '0.35rem 0.65rem', fontFamily: 'monospace', fontWeight: '700' }}>{tx.encf}</td>
+                              <td style={{ padding: '0.35rem 0.65rem', color: '#475569' }}>{tx.direction}</td>
+                              <td style={{ padding: '0.35rem 0.65rem', fontWeight: '700', color: tx.status === 'error' ? '#dc2626' : '#059669' }}>{tx.status}</td>
+                              <td style={{ padding: '0.35rem 0.65rem', color: '#64748b' }}>{tx.track_id || tx.error_message || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap', paddingTop: '0.5rem', borderTop: '1px solid #e2e8f0' }}>
+                  <button
+                    type="button"
+                    onClick={handleTestDgiiConfig}
+                    disabled={dgiiTesting || !dgiiConfigMeta?.has_cert}
+                    style={{ background: '#eff6ff', border: '1px solid #93c5fd', color: '#1d4ed8', padding: '0.6rem 1rem', borderRadius: '10px', fontWeight: '700', cursor: dgiiTesting || !dgiiConfigMeta?.has_cert ? 'not-allowed' : 'pointer', fontSize: '0.82rem' }}
+                  >
+                    {dgiiTesting ? 'Probando...' : 'Probar Certificado / DGII'}
+                  </button>
+                  <div style={{ display: 'flex', gap: '0.6rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => setDgiiModalTenant(null)}
+                      style={{ background: '#f1f5f9', border: '1px solid #e2e8f0', color: '#475569', padding: '0.6rem 1.1rem', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.82rem' }}
+                    >
+                      Cerrar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={dgiiSaving}
+                      style={{ background: '#0f172a', border: 'none', color: '#ffffff', padding: '0.6rem 1.35rem', borderRadius: '10px', fontWeight: '700', cursor: 'pointer', fontSize: '0.82rem' }}
+                    >
+                      {dgiiSaving ? 'Guardando...' : 'Guardar Configuración e-CF'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

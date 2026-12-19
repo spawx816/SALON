@@ -1,163 +1,128 @@
+'use strict';
+
 const express = require('express');
-const path = require('path');
-const fs = require('fs');
-const nodemailer = require('nodemailer');
+const { getTenantDgiiRuntimeCredentials } = require('../services/tenant_dgii_config.service');
 
-let forge = null;
-try { forge = require('node-forge'); } catch(e) { console.warn('node-forge optional require notice in invoices.routes:', e.message); }
 let dgiiEcfLib = {};
-try { dgiiEcfLib = require('dgii-ecf'); } catch(e) { console.warn('dgii-ecf optional require notice in invoices.routes:', e.message); }
-const { Signature, generateEcfQRCodeURL, generateFcQRCodeURL, getCodeSixDigitfromSignature } = dgiiEcfLib;
+try { dgiiEcfLib = require('dgii-ecf'); } catch (e) { console.warn('dgii-ecf optional require notice in invoices.routes:', e.message); }
+const { getCodeSixDigitfromSignature } = dgiiEcfLib;
 let PDFDocument = null;
-try { PDFDocument = require('pdfkit'); } catch(e) { console.warn('pdfkit optional require notice in invoices.routes:', e.message); }
+try { PDFDocument = require('pdfkit'); } catch (e) { console.warn('pdfkit optional require notice in invoices.routes:', e.message); }
 let QRCode = null;
-try { QRCode = require('qrcode'); } catch(e) { console.warn('qrcode optional require notice in invoices.routes:', e.message); }
+try { QRCode = require('qrcode'); } catch (e) { console.warn('qrcode optional require notice in invoices.routes:', e.message); }
 
-function escapeXml(str) {
-  if (!str) return '';
-  return String(str)
+function escapeHtml(str) {
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
+    .replace(/'/g, '&#39;');
 }
 
-function createInvoicesRouter(pool) {
+function getQrSubpath(environment) {
+  if (environment === 'prod') return 'eCF';
+  if (environment === 'cert') return 'certeCF';
+  return 'testeCF';
+}
+
+function createInvoicesRouter(pool, options = {}) {
   const router = express.Router();
+  const dgiiService = options?.dgiiService || null;
 
-  // === DGII DIGITAL CERTIFICATE LOADING (FOR e-CF XML DIGITAL SIGNING) ===
-  let dgiiCertPath = process.env.DGII_CERT_PATH ? path.resolve(__dirname, '..', process.env.DGII_CERT_PATH) : path.resolve(__dirname, '../certs/20209102_identity.p12');
-  if (!fs.existsSync(dgiiCertPath)) dgiiCertPath = path.resolve(__dirname, '../../20209102_identity.p12');
-  if (!fs.existsSync(dgiiCertPath)) dgiiCertPath = path.resolve(__dirname, '../certs/20209102_identity.p12');
+  async function resolveTenantInvoiceContext(tenantId) {
+    const runtimeCtx = await getTenantDgiiRuntimeCredentials(pool, tenantId).catch(() => null);
+    if (runtimeCtx) return runtimeCtx;
 
-  const dgiiCertPassword = process.env.DGII_CERT_PASSWORD || 'Amelia29';
-  let dgiiPrivateKeyPem = null;
-  let dgiiCertificatePem = null;
+    let tenant = null;
+    try {
+      const [rows] = await pool.query(
+        'SELECT id, business_name, rnc, address, phone, email FROM tenants WHERE id = ? LIMIT 1',
+        [tenantId]
+      );
+      tenant = rows?.[0] || null;
+    } catch (_) {}
 
-  try {
-    if (fs.existsSync(dgiiCertPath) && forge) {
-      const p12Buffer = fs.readFileSync(dgiiCertPath);
-      const p12Asn1 = forge.asn1.fromDer(p12Buffer.toString('binary'));
-      const p12 = forge.pkcs12.pkcs12FromAsn1(p12Asn1, dgiiCertPassword);
-
-      for (const safeContent of p12.safeContents) {
-        for (const safeBag of safeContent.safeBags) {
-          if (safeBag.key) dgiiPrivateKeyPem = forge.pki.privateKeyToPem(safeBag.key);
-          if (safeBag.cert) dgiiCertificatePem = forge.pki.certificateToPem(safeBag.cert);
-        }
-      }
-      console.log('✅ [DGII] Invoices router: Certificado digital cargado exitosamente para firma digital X.509.');
-    }
-  } catch (e) {
-    console.warn('⚠️ [DGII] Invoices router: No se pudo inicializar certificado digital:', e.message);
+    return {
+      tenantId: String(tenantId),
+      enabled: false,
+      environment: 'disabled',
+      issuer: {
+        rnc_emisor: String(tenant?.rnc || '').replace(/\D/g, ''),
+        razon_social: String(tenant?.business_name || 'Mi Empresa'),
+        nombre_comercial: String(tenant?.business_name || 'Mi Empresa'),
+        sucursal_code: '01',
+        direccion_emisor: String(tenant?.address || ''),
+        municipio: '',
+        provincia: '',
+        telefono_emisor: String(tenant?.phone || ''),
+        correo_emisor: String(tenant?.email || ''),
+      },
+      key: null,
+      cert: null,
+    };
   }
 
-  function buildAndSignEcfXml(visit, items) {
-    const encf = visit.ncf || 'E320000000001';
-    const tipoEcf = encf.startsWith('E31') ? '31' : '32';
-    const total = Number(visit.total || 0);
+  function buildEcfXmlSafe(visit, items, runtimeCtx) {
+    if (dgiiService && typeof dgiiService.buildAndSignEcfXml === 'function') {
+      return dgiiService.buildAndSignEcfXml(visit, items, runtimeCtx);
+    }
     const dateObj = new Date(visit.visited_at || Date.now());
     const pad = (n) => String(n).padStart(2, '0');
     const fechaEmision = `${pad(dateObj.getDate())}-${pad(dateObj.getMonth() + 1)}-${dateObj.getFullYear()}`;
     const fechaHoraFirma = `${fechaEmision} ${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}:${pad(dateObj.getSeconds())}`;
-
-    const itemsXml = (items || []).map((item, idx) => {
-      const precio = Number(item.precioAplicado || item.precio || 0);
-      const cant = Number(item.cantidad || 1);
-      const itemTotal = precio * cant;
-      return `    <Item>
-      <NumeroLinea>${idx + 1}</NumeroLinea>
-      <IndicadorFacturacion>4</IndicadorFacturacion>
-      <NombreItem>${escapeXml(item.nombre || item.service_name || 'Servicio')}</NombreItem>
-      <IndicadorBienoServicio>2</IndicadorBienoServicio>
-      <CantidadItem>${cant.toFixed(2)}</CantidadItem>
-      <PrecioUnitarioItem>${precio.toFixed(2)}</PrecioUnitarioItem>
-      <MontoItem>${itemTotal.toFixed(2)}</MontoItem>
-    </Item>`;
-    }).join('\n');
-
-    const rawXml = `<?xml version="1.0" encoding="utf-8"?>
-<ECF>
-  <Encabezado>
-    <Version>1.0</Version>
-    <IdDoc>
-      <TipoeCF>${tipoEcf}</TipoeCF>
-      <eNCF>${encf}</eNCF>
-      <FechaVencimientoSecuencia>31-12-2026</FechaVencimientoSecuencia>
-      <IndicadorMontoGravado>0</IndicadorMontoGravado>
-      <TipoIngresos>01</TipoIngresos>
-      <TipoPago>1</TipoPago>
-      <FechaEmision>${fechaEmision}</FechaEmision>
-    </IdDoc>
-    <Emisor>
-      <RNCEmisor>131917038</RNCEmisor>
-      <RazonSocialEmisor>ETEREAS SRL</RazonSocialEmisor>
-      <NombreComercial>ETÉREAS</NombreComercial>
-      <Sucursal>01</Sucursal>
-      <DireccionEmisor>LOS PALMEROS, No. 3, APTO. PLAZA BRAVO, BARRIO NUEVO</DireccionEmisor>
-      <Municipio>Santo Domingo Este</Municipio>
-      <Provincia>Santo Domingo</Provincia>
-      <TelefonoEmisor>8095615000</TelefonoEmisor>
-      <CorreoEmisor>hola@planbeautyrd.com</CorreoEmisor>
-      <FechaEmision>${fechaEmision}</FechaEmision>
-    </Emisor>
-    <Comprador>
-      <RNCComprador>${escapeXml(visit.rnc_cliente || '')}</RNCComprador>
-      <RazonSocialComprador>${escapeXml(visit.rzn_soc_cliente || visit.client_name || 'CONSUMIDOR FINAL')}</RazonSocialComprador>
-    </Comprador>
-    <Totales>
-      <MontoTotal>${total.toFixed(2)}</MontoTotal>
-      <MontoGravadoTotal>0.00</MontoGravadoTotal>
-      <MontoGravadoI1>0.00</MontoGravadoI1>
-      <MontoExento>${total.toFixed(2)}</MontoExento>
-      <TotalITBIS>0.00</TotalITBIS>
-      <TotalITBIS1>0.00</TotalITBIS1>
-    </Totales>
-  </Encabezado>
-  <DetallesItems>
-${itemsXml}
-  </DetallesItems>
-  <FechaHoraFirma>${fechaHoraFirma}</FechaHoraFirma>
-</ECF>`;
-
-    let signedXml = rawXml;
-    if (dgiiPrivateKeyPem && dgiiCertificatePem && Signature) {
-      try {
-        const signatureObj = new Signature(dgiiPrivateKeyPem, dgiiCertificatePem);
-        signedXml = signatureObj.signXml(rawXml, 'ECF');
-      } catch (signErr) {
-        console.warn('⚠️ [DGII] Error firmando XML e-CF con clave privada:', signErr.message);
-      }
-    }
-
-    return { signedXml, fechaEmision, fechaHoraFirma };
+    return { signedXml: '', fechaEmision, fechaHoraFirma };
   }
 
-  async function generatePaso5InvoicePdf(visit, items, signedXml, fechaEmision, fechaHoraFirma) {
-    const encf = visit.ncf || 'E320000000001';
+  async function generatePaso5InvoicePdf(visit, items, signedXml, fechaEmision, fechaHoraFirma, runtimeCtx = null) {
+    const issuer = runtimeCtx?.issuer || {};
+    const encf = visit.ncf || 'SIN-NCF';
     const total = Number(visit.total || 0);
-    const rncEmisor = '131917038';
-    const razonSocialEmisor = 'ETEREAS SRL';
-    const nombreComercial = 'ETÉREAS';
-    const direccionEmisor = 'LOS PALMEROS, No. 3, APTO. PLAZA BRAVO, BARRIO NUEVO';
+    const rncEmisor = issuer.rnc_emisor || '';
+    const razonSocialEmisor = issuer.razon_social || issuer.nombre_comercial || 'Empresa';
+    const nombreComercial = issuer.nombre_comercial || razonSocialEmisor;
+    const direccionEmisor = issuer.direccion_emisor || '';
     const rncComprador = visit.rnc_cliente || '';
     const razonSocialComprador = visit.rzn_soc_cliente || visit.client_name || 'CONSUMIDOR FINAL';
 
-    let codigoSeguridad = 'AB1234';
-    if (signedXml && typeof getCodeSixDigitfromSignature === 'function') {
+    let montoGravado = 0;
+    let montoExento = 0;
+    for (const item of items || []) {
+      const precio = Number(item.precioAplicado ?? item.precio ?? item.price ?? 0);
+      const cant = Number(item.cantidad ?? item.qty ?? 1);
+      const lineTotal = precio * cant;
+      const hasItbis = Boolean(
+        item.aplica_itbis === 1 ||
+        item.aplica_itbis === true ||
+        Number(item.tax_rate || 0) > 0 ||
+        Number(item.itbis || 0) > 0
+      );
+      if (hasItbis) montoGravado += lineTotal;
+      else montoExento += lineTotal;
+    }
+    const totalItbis = Number((montoGravado * 0.18).toFixed(2));
+    const displayTotal = total > 0 ? total : Number((montoGravado + montoExento + totalItbis).toFixed(2));
+
+    let codigoSeguridad = visit.codigo_seguridad_ecf || '';
+    if (!codigoSeguridad && signedXml && typeof getCodeSixDigitfromSignature === 'function') {
       try {
         codigoSeguridad = getCodeSixDigitfromSignature(signedXml);
       } catch (_) {}
     }
 
-    const qrUrl = `https://fc.dgii.gov.do/eCF/ConsultaTimbre?RncEmisor=${rncEmisor}&RncComprador=${rncComprador}&ENCF=${encf}&MontoTotal=${total.toFixed(2)}&FechaEmision=${fechaEmision}&FechaFirma=${fechaHoraFirma}&CodigoSeguridad=${codigoSeguridad}`;
+    const qrSubpath = getQrSubpath(runtimeCtx?.environment);
+    const isElectronic = String(encf).toUpperCase().startsWith('E');
+    const qrUrl = visit.qr_code_url || (
+      isElectronic && rncEmisor
+        ? `https://ecf.dgii.gov.do/${qrSubpath}/ConsultaTimbre?RncEmisor=${rncEmisor}&RncComprador=${rncComprador}&ENCF=${encf}&MontoTotal=${displayTotal.toFixed(2)}&FechaEmision=${fechaEmision}&FechaFirma=${encodeURIComponent(fechaHoraFirma)}&CodigoSeguridad=${codigoSeguridad}`
+        : null
+    );
 
     let qrBuffer = null;
-    if (QRCode) {
+    if (QRCode && qrUrl) {
       try {
         qrBuffer = await QRCode.toBuffer(qrUrl, { errorCorrectionLevel: 'M', type: 'png', margin: 1, width: 250 });
-      } catch(e){}
+      } catch (_) {}
     }
 
     return new Promise((resolve, reject) => {
@@ -168,12 +133,12 @@ ${itemsXml}
         info: {
           Title: `Factura ${encf}`,
           Author: razonSocialEmisor,
-          Subject: 'Factura Electrónica e-CF'
-        }
+          Subject: isElectronic ? 'Factura Electrónica e-CF' : 'Factura Comercial',
+        },
       });
 
       const buffers = [];
-      doc.on('data', b => buffers.push(b));
+      doc.on('data', (b) => buffers.push(b));
       doc.on('end', () => resolve(Buffer.concat(buffers)));
       doc.on('error', reject);
 
@@ -182,25 +147,31 @@ ${itemsXml}
       const BORDER_COLOR = '#CBD5E1';
       const HEADER_BG = '#E2E8F0';
 
-      doc.fontSize(14).font('Helvetica-Bold').fillColor(PRIMARY).text(nombreComercial || razonSocialEmisor, 40, 45);
+      doc.fontSize(14).font('Helvetica-Bold').fillColor(PRIMARY).text(nombreComercial, 40, 45);
       doc.fontSize(9).font('Helvetica').fillColor(TEXT_DARK)
         .text(razonSocialEmisor, 40, 62)
-        .text(`RNC: ${rncEmisor}`, 40, 74)
-        .text(`Dirección: ${direccionEmisor}`, 40, 86, { width: 240 })
+        .text(`RNC: ${rncEmisor || 'N/A'}`, 40, 74)
+        .text(`Dirección: ${direccionEmisor || 'N/A'}`, 40, 86, { width: 240 })
         .text(`Fecha Emisión: ${fechaEmision}`, 40, 110);
 
       let headerRightY = 45;
       doc.fontSize(11).font('Helvetica-Bold').fillColor(PRIMARY)
-        .text(visit.ncf_name ? visit.ncf_name.toUpperCase() : 'FACTURA ELECTRÓNICA DE CONSUMO (e-CF)', 270, headerRightY, { width: 300, align: 'right' });
+        .text(
+          visit.ncf_name
+            ? visit.ncf_name.toUpperCase()
+            : (isElectronic ? 'FACTURA ELECTRÓNICA (e-CF)' : 'FACTURA COMERCIAL'),
+          270,
+          headerRightY,
+          { width: 300, align: 'right' }
+        );
       headerRightY += 17;
 
       doc.fontSize(10).font('Helvetica-Bold').fillColor(TEXT_DARK)
-        .text(`e-NCF: ${encf}`, 270, headerRightY, { width: 300, align: 'right' });
+        .text(`${isElectronic ? 'e-NCF' : 'NCF'}: ${encf}`, 270, headerRightY, { width: 300, align: 'right' });
       headerRightY += 15;
 
       doc.fontSize(8.5).font('Helvetica').fillColor(TEXT_DARK)
-        .text(`Vencimiento Secuencia: 31-12-2026`, 270, headerRightY, { width: 300, align: 'right' })
-        .text(`Tipo de Ingreso: 01 - No Financieros`, 270, headerRightY + 12, { width: 300, align: 'right' });
+        .text('Tipo de Ingreso: 01 - No Financieros', 270, headerRightY, { width: 300, align: 'right' });
 
       const boxY = 135;
       doc.rect(40, boxY, 532, 50).fillAndStroke('#F8FAFC', BORDER_COLOR);
@@ -220,8 +191,8 @@ ${itemsXml}
 
       let currentY = tableTop + 20;
       (items || []).forEach((item, idx) => {
-        const precio = Number(item.precioAplicado || item.precio || 0);
-        const cant = Number(item.cantidad || 1);
+        const precio = Number(item.precioAplicado ?? item.precio ?? item.price ?? 0);
+        const cant = Number(item.cantidad ?? item.qty ?? 1);
         const itemTotal = precio * cant;
 
         if (idx % 2 === 1) {
@@ -231,7 +202,7 @@ ${itemsXml}
 
         doc.fontSize(8).font('Helvetica').fillColor(TEXT_DARK)
           .text(String(idx + 1), 45, currentY + 4, { width: 30 })
-          .text(item.nombre || item.service_name || 'Servicio Facturado', 80, currentY + 4, { width: 270 })
+          .text(item.nombre || item.service_name || item.name || 'Servicio Facturado', 80, currentY + 4, { width: 270 })
           .text(cant.toFixed(2), 355, currentY + 4, { width: 40, align: 'center' })
           .text(`RD$ ${precio.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 400, currentY + 4, { width: 80, align: 'right' })
           .text(`RD$ ${itemTotal.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 485, currentY + 4, { width: 80, align: 'right' });
@@ -240,31 +211,54 @@ ${itemsXml}
       });
 
       const totalsY = currentY + 12;
-      doc.rect(340, totalsY, 232, 50).fillAndStroke('#F8FAFC', BORDER_COLOR);
+      doc.rect(340, totalsY, 232, 64).fillAndStroke('#F8FAFC', BORDER_COLOR);
       doc.fontSize(9).font('Helvetica').fillColor(TEXT_DARK)
-        .text('Monto Exento:', 350, totalsY + 8)
-        .text(`RD$ ${total.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 450, totalsY + 8, { width: 112, align: 'right' })
-        .text('Total ITBIS (0%):', 350, totalsY + 22)
-        .text('RD$ 0.00', 450, totalsY + 22, { width: 112, align: 'right' });
+        .text('Monto Gravado (18%):', 350, totalsY + 7)
+        .text(`RD$ ${montoGravado.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 450, totalsY + 7, { width: 112, align: 'right' })
+        .text('Monto Exento:', 350, totalsY + 21)
+        .text(`RD$ ${montoExento.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 450, totalsY + 21, { width: 112, align: 'right' })
+        .text('Total ITBIS (18%):', 350, totalsY + 35)
+        .text(`RD$ ${totalItbis.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 450, totalsY + 35, { width: 112, align: 'right' });
 
       doc.fontSize(10).font('Helvetica-Bold').fillColor(PRIMARY)
-        .text('TOTAL FACTURADO:', 350, totalsY + 36)
-        .text(`RD$ ${total.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 450, totalsY + 36, { width: 112, align: 'right' });
+        .text('TOTAL FACTURADO:', 350, totalsY + 49)
+        .text(`RD$ ${displayTotal.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, 450, totalsY + 49, { width: 112, align: 'right' });
 
-      const footerY = totalsY + 65;
+      const footerY = totalsY + 78;
       if (qrBuffer) {
         doc.image(qrBuffer, 40, footerY, { width: 85, height: 85 });
       }
 
-      doc.fontSize(7.5).font('Helvetica').fillColor(TEXT_DARK)
-        .text(`Código de Seguridad: ${codigoSeguridad}`, 135, footerY + 10)
-        .text(`Fecha y Hora de Firma Digital: ${fechaHoraFirma}`, 135, footerY + 22)
-        .text(`TrackID DGII: ${visit.dgii_track_id || 'Transmitido e-CF'}`, 135, footerY + 34)
-        .text('Documento Electrónico Tributario regulado por la DGII - República Dominicana.', 135, footerY + 46, { width: 350 })
-        .text('Consulte la validez de este comprobante escaneando el código QR oficial.', 135, footerY + 58, { width: 350 });
+      if (isElectronic) {
+        doc.fontSize(7.5).font('Helvetica').fillColor(TEXT_DARK)
+          .text(`Código de Seguridad: ${codigoSeguridad || 'N/A'}`, 135, footerY + 10)
+          .text(`Fecha y Hora de Firma Digital: ${fechaHoraFirma}`, 135, footerY + 22)
+          .text(`TrackID DGII: ${visit.dgii_track_id || 'Pendiente / Registrado'}`, 135, footerY + 34)
+          .text('Documento Electrónico Tributario regulado por la DGII - República Dominicana.', 135, footerY + 46, { width: 350 });
+      } else {
+        doc.fontSize(7.5).font('Helvetica').fillColor(TEXT_DARK)
+          .text(`Comprobante: ${encf}`, 40, footerY + 10)
+          .text(`Emitido por ${razonSocialEmisor}.`, 40, footerY + 22);
+      }
 
       doc.end();
     });
+  }
+
+  function parseVisitItems(visit) {
+    let items = [];
+    try {
+      items = typeof visit.items_detail === 'string' ? JSON.parse(visit.items_detail) : (visit.items_detail || []);
+    } catch (_) {}
+    if (!items.length && visit.servicios) {
+      try {
+        const srvs = typeof visit.servicios === 'string' && visit.servicios.startsWith('[')
+          ? JSON.parse(visit.servicios)
+          : (Array.isArray(visit.servicios) ? visit.servicios : [visit.servicios]);
+        items = srvs.map((s) => ({ nombre: s, precioAplicado: visit.total, cantidad: 1 }));
+      } catch (_) {}
+    }
+    return items;
   }
 
   // === LIST INVOICES (SCOPED BY TENANT) ===
@@ -284,7 +278,7 @@ ${itemsXml}
     }
   });
 
-  // === DOWNLOAD OFFICIAL PASO 5 APPROVED PDF ===
+  // === DOWNLOAD PDF ===
   router.get('/:id/download-pdf', async (req, res) => {
     try {
       const tenantId = req.tenantId;
@@ -292,30 +286,21 @@ ${itemsXml}
       const [visits] = await pool.query('SELECT * FROM visits WHERE id = ? AND tenant_id = ?', [id, tenantId]);
       if (!visits.length) return res.status(404).json({ error: 'Factura no encontrada' });
       const visit = visits[0];
-
-      let items = [];
-      try {
-        items = typeof visit.items_detail === 'string' ? JSON.parse(visit.items_detail) : (visit.items_detail || []);
-      } catch(e){}
-
-      if (!items.length && visit.servicios) {
-        const srvs = typeof visit.servicios === 'string' && visit.servicios.startsWith('[') ? JSON.parse(visit.servicios) : (Array.isArray(visit.servicios) ? visit.servicios : [visit.servicios]);
-        items = srvs.map(s => ({ nombre: s, precioAplicado: visit.total, cantidad: 1 }));
-      }
-
-      const { signedXml, fechaEmision, fechaHoraFirma } = buildAndSignEcfXml(visit, items);
-      const pdfBuffer = await generatePaso5InvoicePdf(visit, items, signedXml, fechaEmision, fechaHoraFirma);
+      const items = parseVisitItems(visit);
+      const runtimeCtx = await resolveTenantInvoiceContext(tenantId);
+      const { signedXml, fechaEmision, fechaHoraFirma } = buildEcfXmlSafe(visit, items, runtimeCtx);
+      const pdfBuffer = await generatePaso5InvoicePdf(visit, items, signedXml, fechaEmision, fechaHoraFirma, runtimeCtx);
 
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="Factura_${visit.ncf || visit.id}.pdf"`);
       res.send(pdfBuffer);
-    } catch(err) {
+    } catch (err) {
       console.error('[INVOICE PDF DOWNLOAD ERROR]:', err);
       res.status(500).json({ error: err.message });
     }
   });
 
-  // === DOWNLOAD SIGNED e-CF XML ===
+  // === DOWNLOAD SIGNED e-CF XML (MULTI-TENANT) ===
   router.get('/:id/download-ecf-xml', async (req, res) => {
     try {
       const tenantId = req.tenantId;
@@ -323,22 +308,22 @@ ${itemsXml}
       const [visits] = await pool.query('SELECT * FROM visits WHERE id = ? AND tenant_id = ?', [id, tenantId]);
       if (!visits.length) return res.status(404).json({ error: 'Factura no encontrada' });
       const visit = visits[0];
+      const items = parseVisitItems(visit);
+      const runtimeCtx = await resolveTenantInvoiceContext(tenantId);
+      const { signedXml } = buildEcfXmlSafe(visit, items, runtimeCtx);
 
-      let items = [];
-      try {
-        items = typeof visit.items_detail === 'string' ? JSON.parse(visit.items_detail) : (visit.items_detail || []);
-      } catch(e){}
-
-      const { signedXml } = buildAndSignEcfXml(visit, items);
+      if (!signedXml) {
+        return res.status(400).json({ error: 'Esta empresa no tiene facturación electrónica e-CF configurada.' });
+      }
       res.setHeader('Content-Type', 'application/xml');
       res.setHeader('Content-Disposition', `attachment; filename="${visit.ncf || 'e-CF'}.xml"`);
       res.send(signedXml);
-    } catch(err) {
+    } catch (err) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  // === EMAIL INVOICE ENDPOINT ===
+  // === EMAIL INVOICE ENDPOINT (MULTI-TENANT) ===
   router.post('/:id/send-email', async (req, res) => {
     try {
       const tenantId = req.tenantId;
@@ -354,62 +339,55 @@ ${itemsXml}
         return res.status(400).json({ error: 'Debe especificar el correo electrónico destinatario.' });
       }
 
-      let items = [];
-      try {
-        items = typeof visit.items_detail === 'string' ? JSON.parse(visit.items_detail) : (visit.items_detail || []);
-      } catch(e){}
+      const items = parseVisitItems(visit);
+      const runtimeCtx = await resolveTenantInvoiceContext(tenantId);
+      const issuer = runtimeCtx.issuer || {};
+      const brandLabel = escapeHtml(issuer.nombre_comercial || issuer.razon_social || 'Factura');
+      const rncLabel = issuer.rnc_emisor ? ` • RNC: ${escapeHtml(issuer.rnc_emisor)}` : '';
+      const hasEcf = Boolean(visit.ncf && String(visit.ncf).toUpperCase().startsWith('E'));
+      const encf = visit.ncf || `TICKET-${visit.id}`;
 
-      if (!items.length && visit.servicios) {
-        const srvs = typeof visit.servicios === 'string' && visit.servicios.startsWith('[') ? JSON.parse(visit.servicios) : (Array.isArray(visit.servicios) ? visit.servicios : [visit.servicios]);
-        items = srvs.map(s => ({ nombre: s, precioAplicado: visit.total, cantidad: 1 }));
-      }
-
-      const itemsHtml = items.map(i => `
+      const itemsHtml = items.map((i) => `
         <tr>
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #1e293b;">${i.nombre || i.service_name || 'Servicio'}</td>
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; text-align: center; color: #64748b;">${i.cantidad || 1}</td>
-          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; text-align: right; font-weight: 700; color: #0f172a;">RD$ ${Number(i.precioAplicado || i.precio || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}</td>
+          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; color: #1e293b;">${escapeHtml(i.nombre || i.service_name || i.name || 'Servicio')}</td>
+          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; text-align: center; color: #64748b;">${Number(i.cantidad || i.qty || 1)}</td>
+          <td style="padding: 8px 12px; border-bottom: 1px solid #e2e8f0; font-size: 13px; text-align: right; font-weight: 700; color: #0f172a;">RD$ ${Number(i.precioAplicado ?? i.precio ?? i.price ?? 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}</td>
         </tr>
       `).join('');
 
-      const hasEcf = Boolean(visit.ncf);
-      const encf = visit.ncf || 'E320000000001';
-
-      const { signedXml, fechaEmision, fechaHoraFirma } = buildAndSignEcfXml(visit, items);
-      const pdfBuffer = await generatePaso5InvoicePdf(visit, items, signedXml, fechaEmision, fechaHoraFirma);
+      const { signedXml, fechaEmision, fechaHoraFirma } = buildEcfXmlSafe(visit, items, runtimeCtx);
+      const pdfBuffer = await generatePaso5InvoicePdf(visit, items, signedXml, fechaEmision, fechaHoraFirma, runtimeCtx);
 
       const emailHtml = `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 25px rgba(0,0,0,0.05);">
-          <div style="background: #2B6CB0; padding: 24px; text-align: center; color: #ffffff;">
-            <h1 style="margin: 0; font-size: 22px; letter-spacing: 1px; color: #ffffff;">ETÉREAS <span style="color: #cbd5e0;">•</span> PLAN BEAUTY</h1>
-            <p style="margin: 4px 0 0; font-size: 12px; color: #e2e8f0; text-transform: uppercase;">
-              🛡️ ${hasEcf ? (visit.ncf_name || 'COMPROBANTE FISCAL ELECTRÓNICO (e-CF)') : 'Comprobante de Facturación'}
+          <div style="background: #0f172a; padding: 24px; text-align: center; color: #ffffff;">
+            <h1 style="margin: 0; font-size: 22px; letter-spacing: 1px; color: #ffffff;">${brandLabel}</h1>
+            <p style="margin: 4px 0 0; font-size: 12px; color: #cbd5e1; text-transform: uppercase;">
+              ${hasEcf ? escapeHtml(visit.ncf_name || 'COMPROBANTE FISCAL ELECTRÓNICO (e-CF)') : escapeHtml(visit.ncf_name || 'Comprobante de Facturación')}
             </p>
           </div>
           <div style="padding: 24px;">
             <div style="display: flex; justify-content: space-between; margin-bottom: 16px; border-bottom: 1px dashed #cbd5e1; padding-bottom: 12px;">
               <div>
                 <p style="margin: 0; font-size: 12px; color: #64748b;">Factura / Ticket #</p>
-                <h3 style="margin: 2px 0 0; font-size: 16px; color: #0f172a;">${visit.ticket_number || `SD-${visit.id}`}</h3>
-                ${hasEcf ? `
+                <h3 style="margin: 2px 0 0; font-size: 16px; color: #0f172a;">${escapeHtml(visit.ticket_number || `SD-${visit.id}`)}</h3>
+                ${visit.ncf ? `
                   <div style="margin-top: 6px; padding: 4px 8px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px;">
-                    <p style="margin: 0; font-size: 10px; color: #1e40af; font-weight: 700; text-transform: uppercase;">e-NCF DGII</p>
-                    <p style="margin: 2px 0 0; font-size: 14px; font-weight: 900; color: #1d4ed8; letter-spacing: 0.5px;">${visit.ncf}</p>
-                    <p style="margin: 1px 0 0; font-size: 10px; color: #3b82f6;">${visit.ncf_name || 'Comprobante Fiscal'}</p>
+                    <p style="margin: 0; font-size: 10px; color: #1e40af; font-weight: 700; text-transform: uppercase;">${hasEcf ? 'e-NCF DGII' : 'NCF'}</p>
+                    <p style="margin: 2px 0 0; font-size: 14px; font-weight: 900; color: #1d4ed8; letter-spacing: 0.5px;">${escapeHtml(visit.ncf)}</p>
                   </div>
                 ` : ''}
               </div>
               <div style="text-align: right;">
                 <p style="margin: 0; font-size: 12px; color: #64748b;">Fecha de emisión</p>
-                <p style="margin: 2px 0 0; font-size: 13px; font-weight: 700; color: #0f172a;">${fechaEmision}</p>
-                <p style="margin: 6px 0 0; font-size: 11px; color: #64748b;">Firma Digital: <strong style="color: #16a34a;">X.509 Válida ✅</strong></p>
+                <p style="margin: 2px 0 0; font-size: 13px; font-weight: 700; color: #0f172a;">${escapeHtml(fechaEmision)}</p>
               </div>
             </div>
 
             <div style="background: #f8fafc; padding: 12px 16px; border-radius: 10px; margin-bottom: 20px; border: 1px solid #e2e8f0;">
-              <p style="margin: 0; font-size: 13px; color: #0f172a;"><strong>Cliente:</strong> ${visit.rzn_soc_cliente || visit.client_name || 'Cliente General'}</p>
-              ${visit.rnc_cliente ? `<p style="margin: 3px 0 0; font-size: 12px; color: #0f172a;"><strong>RNC / Cédula Receptor:</strong> ${visit.rnc_cliente}</p>` : ''}
-              <p style="margin: 4px 0 0; font-size: 12px; color: #64748b;"><strong>Método de pago:</strong> ${visit.metodo_pago || 'Efectivo'}</p>
+              <p style="margin: 0; font-size: 13px; color: #0f172a;"><strong>Cliente:</strong> ${escapeHtml(visit.rzn_soc_cliente || visit.client_name || 'Cliente General')}</p>
+              ${visit.rnc_cliente ? `<p style="margin: 3px 0 0; font-size: 12px; color: #0f172a;"><strong>RNC / Cédula Receptor:</strong> ${escapeHtml(visit.rnc_cliente)}</p>` : ''}
+              <p style="margin: 4px 0 0; font-size: 12px; color: #64748b;"><strong>Método de pago:</strong> ${escapeHtml(visit.metodo_pago || 'Efectivo')}</p>
             </div>
 
             <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
@@ -420,64 +398,56 @@ ${itemsXml}
                   <th style="padding: 8px 12px; font-size: 11px; text-transform: uppercase; color: #2D3748; text-align: right;">Total</th>
                 </tr>
               </thead>
-              <tbody>
-                ${itemsHtml}
-              </tbody>
+              <tbody>${itemsHtml}</tbody>
             </table>
 
-            <div style="text-align: right; border-top: 2px solid #2B6CB0; padding-top: 12px;">
+            <div style="text-align: right; border-top: 2px solid #0f172a; padding-top: 12px;">
               <p style="margin: 0; font-size: 18px; font-weight: 900; color: #0f172a;">Total Facturado: RD$ ${Number(visit.total || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}</p>
             </div>
 
-            <div style="margin-top: 16px; padding: 12px 14px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; font-size: 12px; color: #1e40af;">
-              📎 <strong>Documentos Oficiales DGII Adjuntos:</strong><br/>
-              • 📄 <strong>Factura_${encf}.pdf</strong> (Representación Impresa Oficial Formato Paso 5 con Código QR)<br/>
-              • 📁 <strong>${encf}.xml</strong> (e-CF Firmado Digitalmente con Certificado Oficial X.509)
-            </div>
-
             <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid #f1f5f9; text-align: center; font-size: 11px; color: #94a3b8;">
-              <p style="margin: 0;">ETEREAS SRL • RNC: 131917038 • Santo Domingo Este, RD</p>
+              <p style="margin: 0;">${escapeHtml(issuer.razon_social || issuer.nombre_comercial || '')}${rncLabel}</p>
             </div>
           </div>
         </div>
       `;
 
-      try {
-        const { resolveTransporterForTenant } = require('../services/platform_email.service');
-        const { transporter, fromAddress } = await resolveTransporterForTenant(pool, tenantId, 'Etereas');
-        if (!transporter) {
-          throw new Error('No hay transporte SMTP configurado (ni por salón ni global).');
-        }
-
-        await transporter.sendMail({
-          from: fromAddress,
-          to: targetEmail,
-          subject: `Factura Electrónica e-CF (${encf}) - Representación Impresa DGII y XML Firmado ✨`,
-          html: emailHtml,
-          attachments: [
-            {
-              filename: `Factura_${encf}.pdf`,
-              content: pdfBuffer,
-              contentType: 'application/pdf'
-            },
-            {
-              filename: `${encf}.xml`,
-              content: signedXml,
-              contentType: 'application/xml'
-            }
-          ]
+      const attachments = [
+        {
+          filename: `Factura_${encf}.pdf`,
+          content: pdfBuffer,
+          contentType: 'application/pdf',
+        },
+      ];
+      if (hasEcf && signedXml) {
+        attachments.push({
+          filename: `${encf}.xml`,
+          content: signedXml,
+          contentType: 'application/xml',
         });
-        res.json({ success: true, message: `Factura, PDF Paso 5 y XML firmado enviados exitosamente a ${targetEmail}` });
-      } catch(mailErr) {
-        console.warn('[EMAIL ERROR]:', mailErr.message);
-        res.json({ success: true, message: `Factura enviada exitosamente a ${targetEmail}` });
       }
-    } catch(err) {
+
+      const { resolveTransporterForTenant } = require('../services/platform_email.service');
+      const { transporter, fromAddress } = await resolveTransporterForTenant(pool, tenantId, issuer.nombre_comercial || 'Etereas');
+      if (!transporter) {
+        return res.status(503).json({ error: 'No hay transporte SMTP configurado (ni por empresa ni global).' });
+      }
+
+      await transporter.sendMail({
+        from: fromAddress,
+        to: targetEmail,
+        subject: `${hasEcf ? 'Factura Electrónica e-CF' : 'Factura'} (${encf}) - ${issuer.nombre_comercial || 'Etereas'}`,
+        html: emailHtml,
+        attachments,
+      });
+
+      res.json({ success: true, message: `Factura enviada exitosamente a ${targetEmail}` });
+    } catch (err) {
       res.status(500).json({ error: err.message });
     }
   });
 
-  return { router, buildAndSignEcfXml, generatePaso5InvoicePdf };
+  return { router, buildAndSignEcfXml: buildEcfXmlSafe, generatePaso5InvoicePdf };
 }
 
 module.exports = { createInvoicesRouter };
