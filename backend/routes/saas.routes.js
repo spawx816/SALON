@@ -107,7 +107,7 @@ function createSaasRouter(pool, options = {}) {
           t.slug,
           t.email,
           t.status as tenant_status,
-          COALESCE(ts.plan_code, sp.code, 'PRINCIPAL') as plan_code,
+          COALESCE(sp.code, ts.plan_code, 'PRINCIPAL') as plan_code,
           COALESCE(ts.status, t.status) as commercial_status,
           'USD' as plan_currency,
           COALESCE(ts.billing_cycle, sp.billing_cycle, 'monthly') as billing_cycle,
@@ -121,8 +121,8 @@ function createSaasRouter(pool, options = {}) {
         FROM tenants t
         LEFT JOIN tenant_subscriptions ts ON ts.tenant_id = t.id
         LEFT JOIN saas_plans sp ON (
-          (ts.plan_code IS NOT NULL AND UPPER(sp.code) = UPPER(ts.plan_code))
-          OR (ts.plan_code IS NULL AND sp.id = t.plan_id)
+          (COALESCE(ts.saas_plan_id, t.plan_id) IS NOT NULL AND sp.id = COALESCE(ts.saas_plan_id, t.plan_id))
+          OR (COALESCE(ts.saas_plan_id, t.plan_id) IS NULL AND ts.plan_code IS NOT NULL AND UPPER(sp.code) = UPPER(ts.plan_code))
         )
         WHERE t.status = 'active'
           AND COALESCE(ts.status, 'active') IN ('active', 'past_due')
@@ -194,7 +194,8 @@ function createSaasRouter(pool, options = {}) {
       const [tenants] = await pool.query(`
         SELECT 
           t.*,
-          COALESCE(ts.plan_code, sp.code, 'PRINCIPAL') as plan_code,
+          COALESCE(t.plan_id, ts.saas_plan_id, sp.id) as plan_id,
+          COALESCE(sp.code, ts.plan_code, 'PRINCIPAL') as plan_code,
           COALESCE(ts.status, t.status) as subscription_status,
           sp.name as plan_name,
           sp.slug as plan_slug,
@@ -217,8 +218,8 @@ function createSaasRouter(pool, options = {}) {
         LEFT JOIN users creator_u ON creator_u.id::text = t.created_by_user_id
         LEFT JOIN tenant_subscriptions ts ON ts.tenant_id = t.id
         LEFT JOIN saas_plans sp ON (
-          (ts.plan_code IS NOT NULL AND UPPER(sp.code) = UPPER(ts.plan_code))
-          OR (ts.plan_code IS NULL AND sp.id = t.plan_id)
+          (COALESCE(ts.saas_plan_id, t.plan_id) IS NOT NULL AND sp.id = COALESCE(ts.saas_plan_id, t.plan_id))
+          OR (COALESCE(ts.saas_plan_id, t.plan_id) IS NULL AND ts.plan_code IS NOT NULL AND UPPER(sp.code) = UPPER(ts.plan_code))
         )
         ORDER BY t.created_at DESC
       `);
@@ -245,7 +246,7 @@ function createSaasRouter(pool, options = {}) {
           enabledBranchCount: 0,
           isLegacyTransition: false
         };
-        const isPrincipal = normalizePlanCode(row.plan_code) === 'PRINCIPAL';
+        const isPrincipal = String(row.plan_code || '').trim().toUpperCase() === 'PRINCIPAL';
         const resolvedPlanPrice = Number(row.plan_price_per_branch || 0) > 0
           ? Number(row.plan_price_per_branch)
           : (isPrincipal ? defaultPlanUsd : 0);
@@ -493,7 +494,7 @@ function createSaasRouter(pool, options = {}) {
       let targetPlan = null;
       if (parsedPlanId !== null) {
         const [planRows] = await conn.query(
-          'SELECT id, code, name, users_per_branch FROM saas_plans WHERE id = ? LIMIT 1',
+          'SELECT id, code, name, users_per_branch, price_per_branch, is_public FROM saas_plans WHERE id = ? LIMIT 1',
           [parsedPlanId]
         );
         if (!planRows || planRows.length === 0) {
@@ -519,12 +520,12 @@ function createSaasRouter(pool, options = {}) {
       );
 
       if (targetPlan) {
-        const canonicalPlanCode = normalizePlanCode(targetPlan.code) || String(targetPlan.code || 'PRINCIPAL').toUpperCase();
+        const assignedPlanCode = String(targetPlan.code || 'PRINCIPAL').trim().toUpperCase();
         await conn.query(
           `UPDATE tenant_subscriptions
            SET saas_plan_id = ?, plan_code = ?, updated_at = NOW()
            WHERE tenant_id = ?`,
-          [targetPlan.id, canonicalPlanCode, id]
+          [targetPlan.id, assignedPlanCode, id]
         );
       }
 
@@ -545,7 +546,10 @@ function createSaasRouter(pool, options = {}) {
         extra_user_seats: nextExtraSeats,
         max_users: nextMaxUsers,
         plan_id: nextPlanId,
+        plan_code: targetPlan ? String(targetPlan.code || 'PRINCIPAL').trim().toUpperCase() : undefined,
         plan_name: targetPlan?.name || undefined,
+        plan_price_per_branch: targetPlan?.price_per_branch !== undefined ? Number(targetPlan.price_per_branch) : undefined,
+        plan_is_public: targetPlan?.is_public !== undefined ? Boolean(targetPlan.is_public) : undefined,
         modules_config: current.modules_config,
         has_memberships: current.has_memberships
       });
@@ -569,6 +573,7 @@ function createSaasRouter(pool, options = {}) {
       admin_password,
       rnc,
       address,
+      plan_id,
       licensed_branches = 1,
       extra_user_seats = 0,
       status = 'active',
@@ -620,9 +625,24 @@ function createSaasRouter(pool, options = {}) {
         return res.status(400).json({ error: 'El correo electrónico ya está registrado en la plataforma' });
       }
 
-      const [planRows] = await conn.query("SELECT * FROM saas_plans WHERE UPPER(code) = 'PRINCIPAL' LIMIT 1");
-      const principalPlan = planRows[0] || { id: 3, users_per_branch: 3 };
-      const usersPerBranch = Number(principalPlan.users_per_branch) || 3;
+      let selectedPlan = null;
+      const hasRequestedPlanId = plan_id !== undefined && plan_id !== null && String(plan_id).trim() !== '';
+      if (hasRequestedPlanId) {
+        const parsedPlanId = Number(plan_id);
+        if (!Number.isInteger(parsedPlanId) || parsedPlanId < 1) {
+          return res.status(400).json({ error: 'plan_id debe ser un entero válido mayor o igual a 1' });
+        }
+        const [reqPlanRows] = await conn.query('SELECT * FROM saas_plans WHERE id = ? LIMIT 1', [parsedPlanId]);
+        if (!reqPlanRows || reqPlanRows.length === 0) {
+          return res.status(404).json({ error: 'El plan SaaS seleccionado no existe' });
+        }
+        selectedPlan = reqPlanRows[0];
+      } else {
+        const [planRows] = await conn.query("SELECT * FROM saas_plans WHERE UPPER(code) = 'PRINCIPAL' LIMIT 1");
+        selectedPlan = planRows[0] || { id: 3, code: 'PRINCIPAL', users_per_branch: 3 };
+      }
+      const selectedPlanCode = String(selectedPlan.code || 'PRINCIPAL').trim().toUpperCase();
+      const usersPerBranch = Number(selectedPlan.users_per_branch) || 3;
       const finalMaxUsers = (branchesNum * usersPerBranch) + extraSeatsNum;
       const finalModules = { ...CANONICAL_PLAN_FEATURES.PRINCIPAL, memberships: false };
 
@@ -645,7 +665,7 @@ function createSaasRouter(pool, options = {}) {
         `, [
           tenantId, cleanBusinessName, cleanSlug, cleanEmail, owner_phone || '',
           cleanOwnerName, cleanEmail, owner_phone || '',
-          rnc || '', address || '', principalPlan.id, initialStatus,
+          rnc || '', address || '', selectedPlan.id, initialStatus,
           branchesNum, branchesNum, extraSeatsNum, finalMaxUsers, JSON.stringify(finalModules), actorId
         ]);
 
@@ -678,15 +698,15 @@ function createSaasRouter(pool, options = {}) {
             id, tenant_id, saas_plan_id, plan_code, status, billing_cycle, currency,
             periodicity_mode, billing_anchor_day, auto_renew, extra_users_count, started_at, current_period_start, current_period_end
           )
-          VALUES (?, ?, ?, 'PRINCIPAL', ?, 'monthly', 'DOP', 'calendar_month', ?, TRUE, ?, ?, ?, ?)
-        `, [subscriptionId, tenantId, principalPlan.id, initialStatus, anchorDay, extraSeatsNum, subStart.toISOString(), subStart.toISOString(), subEnd.toISOString()]);
+          VALUES (?, ?, ?, ?, ?, 'monthly', 'DOP', 'calendar_month', ?, TRUE, ?, ?, ?, ?)
+        `, [subscriptionId, tenantId, selectedPlan.id, selectedPlanCode, initialStatus, anchorDay, extraSeatsNum, subStart.toISOString(), subStart.toISOString(), subEnd.toISOString()]);
 
         await conn.query(`
           INSERT INTO tenant_subscription_events (
             tenant_id, previous_plan, new_plan, previous_status, new_status, reason, actor_id
           )
-          VALUES (?, NULL, 'PRINCIPAL', NULL, ?, ?, ?)
-        `, [tenantId, initialStatus, 'Alta de empresa desde Control Plane', actorId]);
+          VALUES (?, NULL, ?, NULL, ?, ?, ?)
+        `, [tenantId, selectedPlanCode, initialStatus, 'Alta de empresa desde Control Plane', actorId]);
 
         await conn.commit();
       } catch (txError) {

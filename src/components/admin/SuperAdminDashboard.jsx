@@ -391,7 +391,16 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
       if (tRes.status === 'fulfilled' && Array.isArray(tRes.value)) setTenants(tRes.value);
       else if (tRes.status === 'rejected') failures.push(`Empresas: ${tRes.reason?.message}`);
 
-      if (pRes.status === 'fulfilled' && Array.isArray(pRes.value)) setPlans(pRes.value);
+      if (pRes.status === 'fulfilled' && Array.isArray(pRes.value)) {
+        setPlans(pRes.value);
+        const defPlan =
+          pRes.value.find(p => String(p.code || '').trim().toUpperCase() === 'PRINCIPAL') ||
+          pRes.value.find(p => p.is_public) ||
+          pRes.value[0];
+        if (defPlan?.id) {
+          setTenantFormData(prev => (prev.plan_id ? prev : { ...prev, plan_id: String(defPlan.id) }));
+        }
+      }
       else if (pRes.status === 'rejected') failures.push(`Planes: ${pRes.reason?.message}`);
 
       if (sRes.status === 'fulfilled') setSubscriptions(Array.isArray(sRes.value?.subscriptions) ? sRes.value.subscriptions : []);
@@ -717,24 +726,35 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
     }
   };
 
+  const getDefaultPrincipalPlan = (plansList = plans) => {
+    if (!Array.isArray(plansList) || plansList.length === 0) return null;
+    return (
+      plansList.find(p => String(p.code || '').trim().toUpperCase() === 'PRINCIPAL') ||
+      plansList.find(p => p.is_public) ||
+      plansList[0]
+    );
+  };
+
   // Cambiar Plan de un Inquilino
   const handleChangeTenantPlan = async (tenantId, newPlanId) => {
+    if (!newPlanId) return;
     try {
-      await dataService.updateTenantLicensing(tenantId, { plan_id: parseInt(newPlanId) });
-      const targetPlan = plans.find(p => p.id === parseInt(newPlanId));
-      showNotification(`Plan cambiado a "${targetPlan?.name || 'Nuevo Plan'}".`);
+      const res = await dataService.updateTenantLicensing(tenantId, { plan_id: parseInt(newPlanId, 10) });
+      const targetPlan = plans.find(p => p.id === parseInt(newPlanId, 10));
+      const resolvedName = res?.plan_name || targetPlan?.name || 'Nuevo Plan';
+      showNotification(`Plan cambiado a "${resolvedName}".`);
       setTenants(prev => prev.map(t => {
         if (t.id === tenantId) {
           const uPerBranch = parseInt(targetPlan?.users_per_branch) || 3;
-          const computedMaxUsers = ((parseInt(t.licensed_branches) || 1) * uPerBranch) + (parseInt(t.extra_user_seats) || 0);
+          const computedMaxUsers = Number(res?.max_users) || (((parseInt(t.licensed_branches) || 1) * uPerBranch) + (parseInt(t.extra_user_seats) || 0));
           return {
             ...t,
-            plan_id: targetPlan?.id,
-            plan_name: targetPlan?.name,
-            plan_code: targetPlan?.code,
+            plan_id: res?.plan_id ?? targetPlan?.id,
+            plan_name: resolvedName,
+            plan_code: res?.plan_code ?? targetPlan?.code,
             plan_users_per_branch: uPerBranch,
-            plan_price_per_branch: targetPlan?.price_per_branch,
-            plan_is_public: targetPlan?.is_public,
+            plan_price_per_branch: res?.plan_price_per_branch ?? targetPlan?.price_per_branch,
+            plan_is_public: res?.plan_is_public ?? targetPlan?.is_public,
             max_users: computedMaxUsers,
             max_allowed_users: computedMaxUsers
           };
@@ -798,6 +818,8 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
     }
 
     setIsSubmitting(true);
+    const defaultPlan = getDefaultPrincipalPlan();
+    const resolvedPlanId = tenantFormData.plan_id ? parseInt(tenantFormData.plan_id, 10) : (defaultPlan?.id || undefined);
     try {
       const created = await dataService.createSaasTenant({
         business_name: tenantFormData.business_name,
@@ -807,6 +829,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         owner_phone: tenantFormData.phone || '',
         admin_password: tenantFormData.owner_password ? tenantFormData.owner_password : undefined,
         rnc: tenantFormData.rnc || '',
+        plan_id: resolvedPlanId,
         licensed_branches: parseInt(tenantFormData.licensed_branches, 10) || 1,
         extra_user_seats: parseInt(tenantFormData.extra_user_seats, 10) || 0,
         wants_memberships_addon: Boolean(tenantFormData.has_memberships),
@@ -841,7 +864,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         email: '',
         phone: '',
         currency: 'DOP',
-        plan_id: '',
+        plan_id: defaultPlan?.id ? String(defaultPlan.id) : '',
         licensed_branches: 1,
         extra_user_seats: 0,
         has_memberships: false,
@@ -1054,7 +1077,13 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           </button>
 
           <button
-            onClick={() => setIsNewTenantModalOpen(true)}
+            onClick={() => {
+              const defPlan = getDefaultPrincipalPlan();
+              if (defPlan?.id) {
+                setTenantFormData(prev => ({ ...prev, plan_id: prev.plan_id || String(defPlan.id) }));
+              }
+              setIsNewTenantModalOpen(true);
+            }}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -1603,7 +1632,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         {/* Plan Contratado con Selector */}
                         <td style={{ padding: '1.15rem 1rem' }}>
                           <select
-                            value={t.plan_id || ''}
+                            value={t.plan_id || getDefaultPrincipalPlan()?.id || ''}
                             onChange={(e) => handleChangeTenantPlan(t.id, e.target.value)}
                             style={{
                               background: '#f8fafc',
@@ -3727,16 +3756,23 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                     Plan SaaS Inicial *
                   </label>
                   <select
-                    value={tenantFormData.plan_id}
+                    value={tenantFormData.plan_id || getDefaultPrincipalPlan()?.id || ''}
                     onChange={(e) => setTenantFormData({ ...tenantFormData, plan_id: e.target.value })}
                     style={{ width: '100%', background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: '8px', padding: '0.65rem 0.85rem', fontSize: '0.85rem', fontWeight: '700', outline: 'none', boxSizing: 'border-box' }}
                   >
-                    <option value="">-- Seleccionar Plan --</option>
-                    {plans.filter(p => p.is_public).map(p => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} (${p.price_per_branch}/sede)
-                      </option>
-                    ))}
+                    {plans
+                      .filter(p => p.is_active !== false)
+                      .slice()
+                      .sort((a, b) => {
+                        const aP = String(a.code || '').trim().toUpperCase() === 'PRINCIPAL' ? 0 : 1;
+                        const bP = String(b.code || '').trim().toUpperCase() === 'PRINCIPAL' ? 0 : 1;
+                        return aP - bP;
+                      })
+                      .map(p => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.name} (${p.price_per_branch}/sede){String(p.code || '').trim().toUpperCase() === 'PRINCIPAL' ? ' (Por defecto)' : ''}
+                        </option>
+                      ))}
                   </select>
                 </div>
               </div>
