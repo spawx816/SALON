@@ -301,6 +301,100 @@ function isValidStatus(rawStatus) {
   return Object.values(SUBSCRIPTION_STATUSES).includes(lower);
 }
 
+function resolveTenantEffectivePricing(assignedPlanRow = null, basePricing = null) {
+  const base = basePricing || getConfiguredPricing();
+  const basePrincipal = base?.principal || {};
+  const rawCode = String(
+    assignedPlanRow?.assigned_plan_code ||
+    assignedPlanRow?.sp_code ||
+    assignedPlanRow?.raw_plan_code ||
+    assignedPlanRow?.code ||
+    SAAS_PLANS.PRINCIPAL
+  ).trim().toUpperCase();
+  const isCustomPlan = Boolean(
+    assignedPlanRow &&
+    rawCode &&
+    rawCode !== SAAS_PLANS.PRINCIPAL &&
+    rawCode !== LEGACY_PLAN_CODES.BASE &&
+    rawCode !== LEGACY_PLAN_CODES.PRO
+  );
+
+  if (isCustomPlan) {
+    const rawBranchCandidate =
+      assignedPlanRow.plan_price_per_branch ??
+      assignedPlanRow.price_per_branch ??
+      assignedPlanRow.plan_price_monthly ??
+      assignedPlanRow.price_monthly ??
+      assignedPlanRow.price;
+    const rawBranchPrice = rawBranchCandidate !== null && rawBranchCandidate !== undefined && String(rawBranchCandidate).trim() !== ''
+      ? Number(rawBranchCandidate)
+      : NaN;
+    const effectiveBranchUsd = Number.isFinite(rawBranchPrice) && rawBranchPrice >= 0
+      ? Number(rawBranchPrice.toFixed(2))
+      : Number(basePrincipal.usd ?? PRINCIPAL_PLAN_DEFAULT_USD);
+
+    const rawExtraUser = assignedPlanRow.plan_extra_user_price ?? assignedPlanRow.extra_user_price;
+    const effectiveExtraUserUsd = (
+      rawExtraUser !== null &&
+      rawExtraUser !== undefined &&
+      String(rawExtraUser).trim() !== '' &&
+      Number.isFinite(Number(rawExtraUser)) &&
+      Number(rawExtraUser) >= 0
+    )
+      ? Number(Number(rawExtraUser).toFixed(2))
+      : Number(basePrincipal.extraUserUsd ?? EXTRA_USER_DEFAULT_USD);
+
+    const effectiveUsersPerBranch = Math.max(
+      1,
+      parseInt(assignedPlanRow.plan_users_per_branch ?? assignedPlanRow.users_per_branch, 10) ||
+        Number(basePrincipal.usersPerBranch ?? USERS_PER_BRANCH_DEFAULT)
+    );
+
+    const assignedPlan = {
+      id: assignedPlanRow.resolved_plan_id ?? assignedPlanRow.saas_plan_id ?? assignedPlanRow.id ?? null,
+      code: rawCode,
+      name: assignedPlanRow.plan_name || assignedPlanRow.sp_name || assignedPlanRow.name || rawCode,
+      description: assignedPlanRow.plan_description || assignedPlanRow.description || '',
+      isCustom: true,
+      isPublic: Boolean(assignedPlanRow.plan_is_public ?? assignedPlanRow.is_public ?? false),
+      pricePerBranchUsd: effectiveBranchUsd,
+      extraBranchUsd: effectiveBranchUsd,
+      extraUserUsd: effectiveExtraUserUsd,
+      usersPerBranch: effectiveUsersPerBranch,
+    };
+
+    return {
+      ...base,
+      principal: {
+        ...basePrincipal,
+        usd: effectiveBranchUsd,
+        extraBranchUsd: effectiveBranchUsd,
+        branchesIncluded: 1,
+        usersPerBranch: effectiveUsersPerBranch,
+        extraUserUsd: effectiveExtraUserUsd,
+      },
+      assignedPlan,
+    };
+  }
+
+  return {
+    ...base,
+    principal: { ...basePrincipal },
+    assignedPlan: {
+      id: assignedPlanRow?.resolved_plan_id ?? assignedPlanRow?.saas_plan_id ?? assignedPlanRow?.id ?? null,
+      code: SAAS_PLANS.PRINCIPAL,
+      name: assignedPlanRow?.plan_name || assignedPlanRow?.sp_name || assignedPlanRow?.name || 'Plan Principal',
+      description: assignedPlanRow?.plan_description || assignedPlanRow?.description || '',
+      isCustom: false,
+      isPublic: true,
+      pricePerBranchUsd: Number(basePrincipal.usd ?? PRINCIPAL_PLAN_DEFAULT_USD),
+      extraBranchUsd: Number(basePrincipal.extraBranchUsd ?? basePrincipal.usd ?? EXTRA_BRANCH_DEFAULT_USD),
+      extraUserUsd: Number(basePrincipal.extraUserUsd ?? EXTRA_USER_DEFAULT_USD),
+      usersPerBranch: Number(basePrincipal.usersPerBranch ?? USERS_PER_BRANCH_DEFAULT),
+    },
+  };
+}
+
 function isTransitionAllowed(fromPlan, toPlan) {
   const normFrom = normalizePlanCode(fromPlan);
   const normTo = normalizePlanCode(toPlan);
@@ -332,6 +426,7 @@ module.exports = {
   setRuntimePricingOverrides,
   getRuntimePricingOverrides,
   getConfiguredPricing,
+  resolveTenantEffectivePricing,
   normalizePlanCode,
   isValidPlanCode,
   isValidStatus,

@@ -18,9 +18,23 @@ class TenantSubscriptionRepository {
                 COALESCE(t.licensed_branches, t.max_branches, 1) as licensed_branches,
                 COALESCE(t.max_branches, t.licensed_branches, 1) as max_branches,
                 COALESCE(t.extra_user_seats, 0) as extra_user_seats,
-                COALESCE(t.max_users, 3) as max_users
+                COALESCE(t.max_users, 3) as max_users,
+                t.plan_id as tenant_plan_id,
+                sp.id as resolved_plan_id,
+                sp.code as sp_code,
+                sp.name as plan_name,
+                sp.description as plan_description,
+                COALESCE(sp.price_per_branch, sp.price_monthly, sp.price) as plan_price_per_branch,
+                COALESCE(sp.price_monthly, sp.price_per_branch, sp.price) as plan_price_monthly,
+                sp.extra_user_price as plan_extra_user_price,
+                sp.users_per_branch as plan_users_per_branch,
+                sp.is_public as plan_is_public
          FROM tenant_subscriptions ts
          LEFT JOIN tenants t ON t.id = ts.tenant_id
+         LEFT JOIN saas_plans sp ON (
+           (COALESCE(ts.saas_plan_id, t.plan_id) IS NOT NULL AND sp.id = COALESCE(ts.saas_plan_id, t.plan_id))
+           OR (COALESCE(ts.saas_plan_id, t.plan_id) IS NULL AND ts.plan_code IS NOT NULL AND UPPER(sp.code) = UPPER(ts.plan_code))
+         )
          WHERE ts.tenant_id = ?
          LIMIT 1`,
         [tenantId]
@@ -29,17 +43,29 @@ class TenantSubscriptionRepository {
         return {
           ...rows[0],
           raw_plan_code: rows[0].plan_code,
-          plan_code: normalizePlanCode(rows[0].plan_code) || (rows[0].saas_plan_id ? SAAS_PLANS.PRINCIPAL : null)
+          assigned_plan_code: rows[0].sp_code || rows[0].plan_code || SAAS_PLANS.PRINCIPAL,
+          plan_code: normalizePlanCode(rows[0].plan_code) || (rows[0].saas_plan_id || rows[0].resolved_plan_id ? SAAS_PLANS.PRINCIPAL : null)
         };
       }
       // Fallback de retrocompatibilidad con tabla tenants
       const [tenantRows] = await this.pool.query(
-        `SELECT id, plan_id, status,
-                COALESCE(licensed_branches, max_branches, 1) as licensed_branches,
-                COALESCE(max_branches, licensed_branches, 1) as max_branches,
-                COALESCE(extra_user_seats, 0) as extra_user_seats,
-                COALESCE(max_users, 3) as max_users
-         FROM tenants WHERE id = ? LIMIT 1`,
+        `SELECT t.id, t.plan_id, t.status,
+                COALESCE(t.licensed_branches, t.max_branches, 1) as licensed_branches,
+                COALESCE(t.max_branches, t.licensed_branches, 1) as max_branches,
+                COALESCE(t.extra_user_seats, 0) as extra_user_seats,
+                COALESCE(t.max_users, 3) as max_users,
+                sp.id as resolved_plan_id,
+                sp.code as sp_code,
+                sp.name as plan_name,
+                sp.description as plan_description,
+                COALESCE(sp.price_per_branch, sp.price_monthly, sp.price) as plan_price_per_branch,
+                COALESCE(sp.price_monthly, sp.price_per_branch, sp.price) as plan_price_monthly,
+                sp.extra_user_price as plan_extra_user_price,
+                sp.users_per_branch as plan_users_per_branch,
+                sp.is_public as plan_is_public
+         FROM tenants t
+         LEFT JOIN saas_plans sp ON sp.id = t.plan_id
+         WHERE t.id = ? LIMIT 1`,
         [tenantId]
       );
       if (tenantRows && tenantRows.length > 0) {
@@ -49,6 +75,16 @@ class TenantSubscriptionRepository {
           id: `legacy-${tenantId}`,
           tenant_id: tenantId,
           plan_code: SAAS_PLANS.PRINCIPAL,
+          assigned_plan_code: tenantRows[0].sp_code || SAAS_PLANS.PRINCIPAL,
+          resolved_plan_id: tenantRows[0].resolved_plan_id ?? tenantRows[0].plan_id ?? null,
+          sp_code: tenantRows[0].sp_code || null,
+          plan_name: tenantRows[0].plan_name || null,
+          plan_description: tenantRows[0].plan_description || null,
+          plan_price_per_branch: tenantRows[0].plan_price_per_branch,
+          plan_price_monthly: tenantRows[0].plan_price_monthly,
+          plan_extra_user_price: tenantRows[0].plan_extra_user_price,
+          plan_users_per_branch: tenantRows[0].plan_users_per_branch,
+          plan_is_public: tenantRows[0].plan_is_public,
           status: normalizedStatus,
           current_period_start: new Date(),
           current_period_end: null,

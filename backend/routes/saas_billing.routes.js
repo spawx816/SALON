@@ -4,7 +4,8 @@
  */
 
 const express = require('express');
-const { getConfiguredPricing, SAAS_ADDONS } = require('../services/saas_catalog.constants');
+const { getConfiguredPricing, resolveTenantEffectivePricing, SAAS_ADDONS } = require('../services/saas_catalog.constants');
+const { getSaasPricingSettings } = require('../services/saas_pricing_settings.service');
 const { createIdempotencyMiddleware } = require('../middleware/idempotency.middleware.cjs');
 const { TermsAndWelcomeEmailService } = require('../services/terms_and_welcome_email.service');
 const { ConsolidatedRenewalService } = require('../services/consolidated_renewal.service');
@@ -90,9 +91,12 @@ function createSaasBillingRouter({ billingService, lifecycleService, billingRepo
         }
       }
 
+      await getSaasPricingSettings(pool).catch(() => null);
+      const effectivePricing = resolveTenantEffectivePricing(sub, getConfiguredPricing());
+
       res.json({
         subscription: sub,
-        pricing: getConfiguredPricing(),
+        pricing: effectivePricing,
         branches,
       });
     } catch (err) {

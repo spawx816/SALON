@@ -255,7 +255,7 @@ export default function SaasBillingModule() {
       if (res.withinAcquiredCapacity || (res.paid && res.activated)) {
         setSuccessMsg(
           res.message ||
-            'Add-on de Suscripciones y Membresías B2C actualizado y habilitado exitosamente.'
+          'Add-on de Suscripciones y Membresías B2C actualizado y habilitado exitosamente.'
         );
         setShowAddonModal(false);
         setAddonNote('');
@@ -271,7 +271,7 @@ export default function SaasBillingModule() {
           onCheckoutOpening: () => {
             setShowAddonModal(false);
           },
-          onVerifying: () => {},
+          onVerifying: () => { },
           onActivated: async () => {
             setSuccessMsg('¡Pago verificado y Add-on de Membresías B2C activado exitosamente!');
             setShowAddonModal(false);
@@ -345,7 +345,7 @@ export default function SaasBillingModule() {
           onCheckoutOpening: () => {
             setShowExtraUsersModal(false);
           },
-          onVerifying: () => {},
+          onVerifying: () => { },
           onActivated: async () => {
             setSuccessMsg('¡Pago verificado y usuarios adicionales activados!');
             setShowExtraUsersModal(false);
@@ -562,6 +562,14 @@ export default function SaasBillingModule() {
   const statusMeta = STATUS_META[status] || { label: status, badgeClass: 'sb-badge-neutral' };
 
   const activePricing = subPricing || entPricing;
+  const assignedPlan = activePricing?.assignedPlan || null;
+  const assignedPlanName = assignedPlan?.name || subscription?.plan_name || 'Plan Principal';
+  const assignedPlanCode = assignedPlan?.code || subscription?.assigned_plan_code || subscription?.raw_plan_code || 'PRINCIPAL';
+  const assignedPlanDescription = assignedPlan?.description || subscription?.plan_description || '';
+  const isCustomAssignedPlan = Boolean(
+    assignedPlan?.isCustom ||
+    (assignedPlanCode && !['PRINCIPAL', 'BASE', 'PRO'].includes(String(assignedPlanCode).trim().toUpperCase()))
+  );
   const configuredUsd = activePricing?.principal?.usd;
   const configuredDop = activePricing?.principal?.dop;
   const hasRealSubPrice = subscription?.price_minor !== undefined && subscription?.price_minor !== null && Number(subscription.price_minor) > 0;
@@ -850,6 +858,9 @@ export default function SaasBillingModule() {
                 <span className={`sb-badge ${statusMeta.badgeClass}`}>
                   {statusMeta.label}
                 </span>
+                <span className={`sb-badge ${isCustomAssignedPlan ? 'sb-badge-warning' : 'sb-badge-neutral'}`}>
+                  {assignedPlanName}
+                </span>
               </div>
             </div>
 
@@ -883,7 +894,9 @@ export default function SaasBillingModule() {
                     {branchesLimit} {branchesLimit === 1 ? 'sucursal' : 'sucursales'}
                   </div>
                   <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                    {formatUsdClean(branchUnitUsd)} por sucursal · {usersIncludedPerBranch} usuarios incluidos por sucursal
+                    {branchesLimit > branchesIncludedBase && extraBranchUnitUsd !== branchUnitUsd
+                      ? `${formatUsdClean(branchUnitUsd)} base + ${formatUsdClean(extraBranchUnitUsd)} por sucursal adicional · ${usersIncludedPerBranch} usuarios incluidos por sucursal`
+                      : `${formatUsdClean(branchUnitUsd)} por sucursal · ${usersIncludedPerBranch} usuarios incluidos por sucursal`}
                   </div>
                 </div>
                 <strong style={{ fontSize: '14px', fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap' }}>
@@ -963,7 +976,9 @@ export default function SaasBillingModule() {
             </div>
 
             <p className="sb-meta-text" style={{ marginTop: '10px' }}>
-              Plan Principal · Incluye POS, cajas, facturación y gestión de comprobantes, Clientes/CRM, inventario avanzado, nómina, comisiones, marketing y reportes. Integración de facturación electrónica DGII: contratación y habilitación por separado.
+              {isCustomAssignedPlan
+                ? `${assignedPlanName}${assignedPlanDescription ? ` · ${assignedPlanDescription}` : ' · Plan comercial asignado especialmente a tu cuenta.'}`
+                : `${assignedPlanName} · Incluye POS, cajas, facturación y gestión de comprobantes, Clientes/CRM, inventario avanzado, nómina, comisiones, marketing y reportes. Integración de facturación electrónica DGII: contratación y habilitación por separado.`}
             </p>
           </div>
         </section>
@@ -1064,7 +1079,7 @@ export default function SaasBillingModule() {
                       <div className="sb-kv-row" key={idx}>
                         <span className="sb-kv-label">{it.description}</span>
                         <span className="sb-kv-value">
-                          {formatMinor(it.amount_usd_minor ?? it.amount_minor, 'USD')} USD
+                          {formatMinor(it.amount_usd_minor ?? it.usd_minor ?? it.amount_minor, 'USD')} USD
                         </span>
                       </div>
                     ))}
@@ -2005,8 +2020,8 @@ export default function SaasBillingModule() {
                   {['pending', 'suspended', 'past_due'].includes(status)
                     ? 'Inmediata (se detienen futuros reintentos de cobro; las facturas ya devengadas se mantienen por separado).'
                     : (subscription?.current_period_end
-                        ? `Fin del ciclo actual — acceso restante hasta el ${formatDateEs(subscription.current_period_end)}.`
-                        : 'Inmediata.')}
+                      ? `Fin del ciclo actual — acceso restante hasta el ${formatDateEs(subscription.current_period_end)}.`
+                      : 'Inmediata.')}
                 </div>
               </div>
             )}
@@ -2495,7 +2510,7 @@ export default function SaasBillingModule() {
                 Al confirmar, el <strong>Módulo de Membresías B2C</strong> se desactivará para tus sucursales y dejará de cobrarse en tu próxima renovación mensual.
               </p>
               <p className="sb-meta-text" style={{ fontSize: 12.5 }}>
-                Tus clientes CRM y el historial de ventas se conservan intactos en tu Plan Principal.
+                Tus clientes CRM y el historial de ventas se conservan intactos en tu {assignedPlanName}.
               </p>
 
               {cancelAddonError && (

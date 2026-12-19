@@ -5,8 +5,10 @@ const {
   SAAS_PLANS,
   SAAS_ADDONS,
   getConfiguredPricing,
+  resolveTenantEffectivePricing,
   calculateBranchesMonthlyUsd,
 } = require('./saas_catalog.constants');
+const { getSaasPricingSettings } = require('./saas_pricing_settings.service');
 const {
   INVOICE_STATUS,
   PAYMENT_STATUS,
@@ -64,9 +66,23 @@ class ConsolidatedRenewalService {
       `SELECT ts.*,
               COALESCE(t.licensed_branches, t.max_branches, 1) AS tenant_licensed_branches,
               COALESCE(t.extra_user_seats, 0) AS tenant_extra_user_seats,
+              t.plan_id AS tenant_plan_id,
+              sp.id AS resolved_plan_id,
+              sp.code AS sp_code,
+              sp.name AS plan_name,
+              sp.description AS plan_description,
+              COALESCE(sp.price_per_branch, sp.price_monthly, sp.price) AS plan_price_per_branch,
+              COALESCE(sp.price_monthly, sp.price_per_branch, sp.price) AS plan_price_monthly,
+              sp.extra_user_price AS plan_extra_user_price,
+              sp.users_per_branch AS plan_users_per_branch,
+              sp.is_public AS plan_is_public,
               (SELECT COUNT(*)::int FROM branches b WHERE b.tenant_id = ts.tenant_id AND COALESCE(b.is_active, TRUE) = TRUE) AS active_branches_count
        FROM tenant_subscriptions ts
        LEFT JOIN tenants t ON t.id = ts.tenant_id
+       LEFT JOIN saas_plans sp ON (
+         (COALESCE(ts.saas_plan_id, t.plan_id) IS NOT NULL AND sp.id = COALESCE(ts.saas_plan_id, t.plan_id))
+         OR (COALESCE(ts.saas_plan_id, t.plan_id) IS NULL AND ts.plan_code IS NOT NULL AND UPPER(sp.code) = UPPER(ts.plan_code))
+       )
        WHERE ts.tenant_id = ?
        LIMIT 1`,
       [tenantId]
@@ -112,7 +128,9 @@ class ConsolidatedRenewalService {
         addonBranches = billableBranches;
       }
     }
-    const pricing = getConfiguredPricing();
+    await getSaasPricingSettings(this.pool).catch(() => null);
+    const pricing = resolveTenantEffectivePricing(sub, getConfiguredPricing());
+    const planDisplayName = pricing?.assignedPlan?.name || 'Plan Principal Etereas';
     const branchesPerBlock = Math.max(1, Number(pricing?.addons?.memberships?.branchesPerBlock ?? 1));
     addonBranches = Math.min(billableBranches, addonBranches);
     if (addonBranches > 0 || addonBlocks > 0) {
@@ -149,9 +167,10 @@ class ConsolidatedRenewalService {
     const lineItems = [
       {
         item_type: 'PLAN_BRANCHES',
-        description: `Plan Principal Etereas (${billableBranches} ${billableBranches === 1 ? 'sucursal' : 'sucursales'})`,
+        description: `${planDisplayName} (${billableBranches} ${billableBranches === 1 ? 'sucursal' : 'sucursales'})`,
         amount_minor: branchDopMinor,
         usd_minor: branchUsdMinor.toString(),
+        amount_usd_minor: branchUsdMinor.toString(),
       },
     ];
     if (extraUserDopMinor > 0n) {
@@ -160,6 +179,7 @@ class ConsolidatedRenewalService {
         description: `Usuarios adicionales (${extraUsers})`,
         amount_minor: extraUserDopMinor,
         usd_minor: extraUserUsdMinor.toString(),
+        amount_usd_minor: extraUserUsdMinor.toString(),
       });
     }
     if (addonDopMinor > 0n) {
@@ -171,6 +191,7 @@ class ConsolidatedRenewalService {
             : `Add-on Membresías B2C (${addonBlocks} ${addonBlocks === 1 ? 'bloque' : 'bloques'} · hasta ${addonBranchCapacity} sucursales)`,
         amount_minor: addonDopMinor,
         usd_minor: addonUsdMinor.toString(),
+        amount_usd_minor: addonUsdMinor.toString(),
       });
     }
     if (taxDopMinor > 0n) {
@@ -195,7 +216,8 @@ class ConsolidatedRenewalService {
 
     return {
       tenantId,
-      planCode: sub.plan_code || SAAS_PLANS.PRINCIPAL,
+      planCode: pricing?.assignedPlan?.code || sub.plan_code || SAAS_PLANS.PRINCIPAL,
+      planName: planDisplayName,
       periodicityMode,
       anchorDay,
       nextChargeDate,
@@ -212,6 +234,7 @@ class ConsolidatedRenewalService {
         rateScaled: parsedRate.rateScaledBigInt.toString(),
         rateId: fxRate.id ?? null,
       },
+      totalUsdMinor: subtotalUsdMinor.toString(),
       subtotalUsdMinor: subtotalUsdMinor.toString(),
       subtotalDopMinor: subtotalDopMinor.toString(),
       taxDopMinor: taxDopMinor.toString(),

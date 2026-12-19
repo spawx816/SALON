@@ -10,6 +10,7 @@ const {
   CANONICAL_PLAN_FEATURES,
   DEFAULT_PLAN_LIMITS,
   getConfiguredPricing,
+  resolveTenantEffectivePricing,
   normalizePlanCode,
   isTransitionAllowed
 } = require('./saas_catalog.constants');
@@ -130,7 +131,7 @@ class EntitlementsService {
       );
 
       const extraSeats = Math.max(0, Number(sub.extra_user_seats || 0) || 0);
-      const usersPerBranch = 3;
+      const usersPerBranch = Math.max(1, Number(sub.plan_users_per_branch) || 3);
       const calculatedMaxUsers = (licensedBranches * usersPerBranch) + extraSeats;
 
       const planLimits = {
@@ -192,7 +193,8 @@ class EntitlementsService {
       }
 
       const configuredPricing = getConfiguredPricing();
-      const branchesPerBlock = Math.max(1, Number(configuredPricing?.addons?.memberships?.branchesPerBlock ?? 1));
+      const effectivePricing = resolveTenantEffectivePricing(sub, configuredPricing);
+      const branchesPerBlock = Math.max(1, Number(effectivePricing?.addons?.memberships?.branchesPerBlock ?? 1));
       const enabledBranchCount = membershipsActive
         ? (Array.isArray(resolvedBranchIds) ? resolvedBranchIds.length : (branchesUsage || 0))
         : 0;
@@ -239,7 +241,9 @@ class EntitlementsService {
         },
         overrides: appliedOverrides,
         limits: planLimits,
-        pricing: configuredPricing,
+        pricing: effectivePricing,
+        planName: effectivePricing?.assignedPlan?.name || 'Plan Principal',
+        assignedPlan: effectivePricing?.assignedPlan || null,
         usage: {
           users: usersUsage,
           exemptKioskUsers,

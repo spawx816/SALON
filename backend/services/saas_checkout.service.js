@@ -3,8 +3,10 @@ const {
   SAAS_PLANS,
   SAAS_ADDONS,
   getConfiguredPricing,
+  resolveTenantEffectivePricing,
   calculateBranchesMonthlyUsd,
 } = require('./saas_catalog.constants');
+const { getSaasPricingSettings } = require('./saas_pricing_settings.service');
 const {
   convertUsdMinorToDopMinor,
   parseAndScaleRate,
@@ -69,14 +71,51 @@ class SaasCheckoutService {
     return this.cardnetProvider?.getConfigurationStatus?.() || { configured: false };
   }
 
+  async _resolveTenantPricing(tenantId, queryRunner = this.pool) {
+    await getSaasPricingSettings(this.pool).catch(() => null);
+    const basePricing = getConfiguredPricing();
+    if (!tenantId || !queryRunner || typeof queryRunner.query !== 'function') {
+      return basePricing;
+    }
+    try {
+      const [rows] = await queryRunner.query(
+        `SELECT t.plan_id AS tenant_plan_id,
+                ts.saas_plan_id,
+                ts.plan_code AS raw_plan_code,
+                sp.id AS resolved_plan_id,
+                sp.code AS sp_code,
+                sp.name AS plan_name,
+                sp.description AS plan_description,
+                COALESCE(sp.price_per_branch, sp.price_monthly, sp.price) AS plan_price_per_branch,
+                COALESCE(sp.price_monthly, sp.price_per_branch, sp.price) AS plan_price_monthly,
+                sp.extra_user_price AS plan_extra_user_price,
+                sp.users_per_branch AS plan_users_per_branch,
+                sp.is_public AS plan_is_public
+         FROM tenants t
+         LEFT JOIN tenant_subscriptions ts ON ts.tenant_id = t.id
+         LEFT JOIN saas_plans sp ON (
+           (COALESCE(ts.saas_plan_id, t.plan_id) IS NOT NULL AND sp.id = COALESCE(ts.saas_plan_id, t.plan_id))
+           OR (COALESCE(ts.saas_plan_id, t.plan_id) IS NULL AND ts.plan_code IS NOT NULL AND UPPER(sp.code) = UPPER(ts.plan_code))
+         )
+         WHERE t.id = ?
+         LIMIT 1`,
+        [tenantId]
+      );
+      return resolveTenantEffectivePricing(rows?.[0] || null, basePricing);
+    } catch (_) {
+      return basePricing;
+    }
+  }
+
   calculateCanonicalAmounts({
     branchesCount = 1,
     extraUsersCount = 0,
     wantsMembershipsAddon = false,
     addonBranchesCount = 0,
     fxRate = null,
+    pricingOverride = null,
   }) {
-    const pricing = getConfiguredPricing();
+    const pricing = pricingOverride || getConfiguredPricing();
     const unitUsd = pricing?.principal?.usd;
     if (unitUsd === null || unitUsd === undefined || Number(unitUsd) <= 0) {
       const err = new Error('El precio vigente del Plan Principal no está configurado.');
@@ -535,9 +574,11 @@ class SaasCheckoutService {
     );
     const licensedBranches = Math.max(1, Number(tenantRows?.[0]?.licensed_branches || 1));
     const currentExtraSeats = Math.max(0, Number(tenantRows?.[0]?.extra_user_seats || 0));
-    const currentMaxUsers = (licensedBranches * 3) + currentExtraSeats;
+    const pricing = await this._resolveTenantPricing(tenantId);
+    const usersPerBranch = Math.max(1, Number(pricing?.principal?.usersPerBranch ?? 3));
+    const currentMaxUsers = (licensedBranches * usersPerBranch) + currentExtraSeats;
     const newExtraSeats = currentExtraSeats + addedSeats;
-    const newMaxUsers = (licensedBranches * 3) + newExtraSeats;
+    const newMaxUsers = (licensedBranches * usersPerBranch) + newExtraSeats;
 
     let periodStart = null;
     let periodEnd = null;
@@ -557,7 +598,6 @@ class SaasCheckoutService {
     let remainingMs = BigInt(Math.max(0, periodEnd.getTime() - now.getTime()));
     if (remainingMs <= 0n || remainingMs > totalDurationMs) remainingMs = totalDurationMs;
 
-    const pricing = getConfiguredPricing();
     const seatMonthlyUsd = Number(pricing?.principal?.extraUserUsd ?? 30);
     const addedMonthlyUsdMinor = BigInt(Math.round(seatMonthlyUsd * 100)) * BigInt(addedSeats);
     const proratedSeatsUsdMinor = totalDurationMs > 0n
@@ -768,7 +808,7 @@ class SaasCheckoutService {
       remainingMs = totalDurationMs;
     }
 
-    const pricing = getConfiguredPricing();
+    const pricing = await this._resolveTenantPricing(tenantId);
     const branchMonthlyUsd = Number(pricing?.principal?.extraBranchUsd ?? pricing?.principal?.usd ?? 99);
     const addonMonthlyUsd = Number(pricing?.addons?.memberships?.usd ?? 99);
 
@@ -1242,12 +1282,14 @@ class SaasCheckoutService {
         throw err;
       }
       const fxRate = await this.fxRateService.requireCurrentRate('USD_DOP');
+      const tenantPricing = await this._resolveTenantPricing(tenantId, queryRunner);
       calc = this.calculateCanonicalAmounts({
         branchesCount,
         extraUsersCount,
         wantsMembershipsAddon,
         addonBranchesCount,
         fxRate,
+        pricingOverride: tenantPricing,
       });
     }
 
