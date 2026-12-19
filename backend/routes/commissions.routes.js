@@ -135,21 +135,48 @@ function createCommissionsRouter(pool, processVisitCommissions, processBatchVisi
     try {
       const tenantId = req.tenantId;
       const { id, nombre, porcentaje, tipo, estado } = req.body;
-      if (!nombre) return res.status(400).json({ error: 'El nombre de la categoría es obligatorio.' });
+      const cleanNombre = String(nombre || '').trim();
+      if (!cleanNombre) {
+        return res.status(400).json({ error: 'El nombre de la categoría es obligatorio.' });
+      }
+
+      const [dup] = id
+        ? await pool.query(
+            'SELECT id FROM commission_categories WHERE tenant_id = ? AND LOWER(TRIM(nombre)) = LOWER(?) AND id <> ? LIMIT 1',
+            [tenantId, cleanNombre, id]
+          )
+        : await pool.query(
+            'SELECT id FROM commission_categories WHERE tenant_id = ? AND LOWER(TRIM(nombre)) = LOWER(?) LIMIT 1',
+            [tenantId, cleanNombre]
+          );
+
+      if (dup && dup.length > 0) {
+        return res.status(409).json({
+          error: `Ya existe una categoría de comisión llamada "${cleanNombre}" en esta empresa.`,
+          code: 'DUPLICATE_CATEGORY',
+        });
+      }
 
       if (id) {
         await pool.query(
           'UPDATE commission_categories SET nombre=?, porcentaje=?, tipo=?, estado=? WHERE id=? AND tenant_id=?',
-          [nombre, parseFloat(porcentaje) || 0, tipo || 'Porcentaje', estado || 'Activa', id, tenantId]
+          [cleanNombre, parseFloat(porcentaje) || 0, tipo || 'Porcentaje', estado || 'Activa', id, tenantId]
         );
       } else {
         await pool.query(
           'INSERT INTO commission_categories (tenant_id, nombre, porcentaje, tipo, estado) VALUES (?, ?, ?, ?, ?)',
-          [tenantId, nombre, parseFloat(porcentaje) || 0, tipo || 'Porcentaje', estado || 'Activa']
+          [tenantId, cleanNombre, parseFloat(porcentaje) || 0, tipo || 'Porcentaje', estado || 'Activa']
         );
       }
       res.json({ success: true, message: 'Categoría guardada exitosamente' });
     } catch (err) {
+      if (err?.code === '23505') {
+        const cleanNombre = String(req.body?.nombre || '').trim();
+        return res.status(409).json({
+          error: `Ya existe una categoría de comisión llamada "${cleanNombre}" en esta empresa.`,
+          code: 'DUPLICATE_CATEGORY',
+        });
+      }
       res.status(500).json({ error: err.message });
     }
   });
