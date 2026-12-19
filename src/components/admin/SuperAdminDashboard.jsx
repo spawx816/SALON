@@ -30,6 +30,16 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   const [plans, setPlans] = useState([]);
   const [subscriptions, setSubscriptions] = useState([]);
   const [invoices, setInvoices] = useState([]);
+  const [paymentAttempts, setPaymentAttempts] = useState([]);
+  const [paymentAttemptsSummary, setPaymentAttemptsSummary] = useState({
+    total: 0,
+    approved: 0,
+    declined: 0,
+    abandoned_or_pending: 0,
+    needs_attention: 0,
+    approved_total_dop: 0,
+    approved_total_usd: 0,
+  });
   const [branches, setBranches] = useState([]);
   const [contactMessages, setContactMessages] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -45,6 +55,12 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   const [billingSearch, setBillingSearch] = useState('');
   const [subPage, setSubPage] = useState(1);
   const [invPage, setInvPage] = useState(1);
+  const [paymentSearch, setPaymentSearch] = useState('');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState('all');
+  const [paymentSourceFilter, setPaymentSourceFilter] = useState('all');
+  const [paymentTenantFilter, setPaymentTenantFilter] = useState('all');
+  const [paymentPage, setPaymentPage] = useState(1);
+  const [selectedPaymentAttempt, setSelectedPaymentAttempt] = useState(null);
   const [branchPage, setBranchPage] = useState(1);
   const [contactSearch, setContactSearch] = useState('');
   const [contactPage, setContactPage] = useState(1);
@@ -374,7 +390,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
     setLoading(true);
     setLoadError(null);
     try {
-      const [mRes, tRes, pRes, sRes, iRes, bRes, cRes, arRes] = await Promise.allSettled([
+      const [mRes, tRes, pRes, sRes, iRes, bRes, cRes, arRes, paRes] = await Promise.allSettled([
         dataService.getSaasMetrics(),
         dataService.getSaasTenants(),
         dataService.getSaasPlans(false),
@@ -382,7 +398,8 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         dataService.getSaasPlatformInvoices(),
         dataService.getSaasBranches(),
         dataService.getContactMessages(),
-        dataService.getSaasAddonRequests()
+        dataService.getSaasAddonRequests(),
+        dataService.getSaasPaymentAttempts({ limit: 300 })
       ]);
 
       const failures = [];
@@ -418,6 +435,13 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
 
       if (arRes.status === 'fulfilled') setAddonRequests(Array.isArray(arRes.value?.requests) ? arRes.value.requests : []);
       else if (arRes.status === 'rejected') failures.push(`Solicitudes Add-on: ${arRes.reason?.message}`);
+
+      if (paRes.status === 'fulfilled' && paRes.value) {
+        setPaymentAttempts(Array.isArray(paRes.value.attempts) ? paRes.value.attempts : []);
+        if (paRes.value.summary) setPaymentAttemptsSummary(paRes.value.summary);
+      } else if (paRes.status === 'rejected') {
+        failures.push(`Intentos de pago: ${paRes.reason?.message}`);
+      }
 
       try {
         const pricingCfg = await dataService.getSaasPricingSettings();
@@ -1418,6 +1442,26 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
         >
           <FileText size={17} />
           Facturación SaaS ({subscriptions.length})
+        </button>
+
+        <button
+          onClick={() => { setActiveTab('payments'); navigate('/saas/pagos'); }}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            padding: '0.7rem 1.25rem',
+            borderRadius: '10px',
+            border: 'none',
+            fontSize: '0.9rem',
+            fontWeight: '800',
+            cursor: 'pointer',
+            background: activeTab === 'payments' ? '#0f172a' : 'transparent',
+            color: activeTab === 'payments' ? '#ffffff' : '#64748b'
+          }}
+        >
+          <CreditCard size={17} />
+          Pagos e Intentos ({paymentAttemptsSummary.total || paymentAttempts.length})
         </button>
 
         <button
@@ -2558,6 +2602,379 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                   <div style={{ display: 'flex', gap: '0.5rem' }}>
                     <button disabled={invPage <= 1} onClick={() => setInvPage(p => p - 1)} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff' }}>Anterior</button>
                     <button disabled={invPage >= Math.ceil(filteredInvs.length / PAGE_SIZE)} onClick={() => setInvPage(p => p + 1)} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff' }}>Siguiente</button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ========================================================================= */}
+      {/* TAB: PAGOS E INTENTOS DE COBRO SAAS (/saas/pagos) */}
+      {/* ========================================================================= */}
+      {activeTab === 'payments' && (() => {
+        const PAYMENTS_PAGE_SIZE = 15;
+        const SOURCE_LABELS = {
+          superadmin_payment_link: 'Enlace de pago',
+          self_service: 'Autoservicio',
+          branch_addon: 'Sucursal adicional',
+          addon_memberships: 'Add-on Membresías',
+          extra_seats: 'Asientos extra',
+          renewal_auto: 'Renovación auto',
+          renewal_or_direct: 'Pago directo / Renovación',
+        };
+        const getStatusBadge = (st) => {
+          const s = String(st || '').toLowerCase();
+          if (s === 'approved' || s === 'paid' || s === 'success') {
+            return { label: 'Aprobado', bg: '#ecfdf5', border: '#a7f3d0', color: '#047857' };
+          }
+          if (s === 'declined' || s === 'failed' || s === 'failed_final') {
+            return { label: 'Rechazado', bg: '#fef2f2', border: '#fecaca', color: '#b91c1c' };
+          }
+          if (s === 'processing') {
+            return { label: 'Sin completar / Proceso', bg: '#fffbeb', border: '#fde68a', color: '#b45309' };
+          }
+          if (s === 'pending_payment' || s === 'pending') {
+            return { label: 'Pendiente de pago', bg: '#eff6ff', border: '#bfdbfe', color: '#1d4ed8' };
+          }
+          if (s === 'cancelled') {
+            return { label: 'Cancelado', bg: '#f1f5f9', border: '#cbd5e1', color: '#475569' };
+          }
+          if (s === 'expired') {
+            return { label: 'Expirado', bg: '#f1f5f9', border: '#cbd5e1', color: '#64748b' };
+          }
+          if (s === 'unknown_timeout' || s === 'reconciling' || s === 'retry_scheduled') {
+            return { label: s === 'retry_scheduled' ? 'Reintento prog.' : 'Requiere atención', bg: '#fff7ed', border: '#fdba74', color: '#c2410c' };
+          }
+          return { label: st || 'Desconocido', bg: '#f8fafc', border: '#cbd5e1', color: '#475569' };
+        };
+        const formatDoDateTime = (val) => {
+          if (!val) return '—';
+          try {
+            return new Date(val).toLocaleString('es-DO', {
+              timeZone: 'America/Santo_Domingo',
+              day: '2-digit',
+              month: '2-digit',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: true,
+            });
+          } catch {
+            return String(val);
+          }
+        };
+        const formatMoney = (amount, currency = 'DOP') => {
+          const cur = String(currency || 'DOP').toUpperCase();
+          const num = Number(amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          return cur === 'USD' ? `US$${num}` : `RD$${num}`;
+        };
+
+        const tenantOptionsMap = new Map();
+        paymentAttempts.forEach((a) => {
+          if (a.tenant_id && !tenantOptionsMap.has(String(a.tenant_id))) {
+            tenantOptionsMap.set(String(a.tenant_id), a.business_name || a.tenant_id);
+          }
+        });
+        const tenantOptions = Array.from(tenantOptionsMap.entries()).sort((a, b) => a[1].localeCompare(b[1]));
+
+        const pq = paymentSearch.trim().toLowerCase();
+        const filteredAttempts = paymentAttempts.filter((a) => {
+          if (paymentTenantFilter !== 'all' && String(a.tenant_id) !== paymentTenantFilter) return false;
+          if (paymentSourceFilter !== 'all' && a.source !== paymentSourceFilter) return false;
+          if (paymentStatusFilter !== 'all') {
+            const st = String(a.status || '').toLowerCase();
+            if (paymentStatusFilter === 'abandoned_pending') {
+              if (!['processing', 'pending_payment', 'cancelled', 'expired', 'pending'].includes(st)) return false;
+            } else if (paymentStatusFilter === 'declined') {
+              if (!['declined', 'failed_final', 'failed'].includes(st)) return false;
+            } else if (paymentStatusFilter === 'attention') {
+              if (!['unknown_timeout', 'retry_scheduled', 'reconciling'].includes(st) && !a.requires_reconciliation) return false;
+            } else if (paymentStatusFilter === 'cancelled_expired') {
+              if (!['cancelled', 'expired'].includes(st)) return false;
+            } else if (st !== paymentStatusFilter) {
+              return false;
+            }
+          }
+          if (!pq) return true;
+          return [
+            a.business_name,
+            a.tenant_email,
+            a.order_number,
+            a.invoice_number,
+            a.response_code,
+            a.response_message,
+            a.diagnosis,
+            a.authorization_code,
+            a.masked_card,
+            a.last_error,
+          ]
+            .filter(Boolean)
+            .some((v) => String(v).toLowerCase().includes(pq));
+        });
+
+        const totalPages = Math.max(1, Math.ceil(filteredAttempts.length / PAYMENTS_PAGE_SIZE));
+        const safePage = Math.min(paymentPage, totalPages);
+        const pagedAttempts = filteredAttempts.slice((safePage - 1) * PAYMENTS_PAGE_SIZE, safePage * PAYMENTS_PAGE_SIZE);
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            {/* KPI Summary Cards */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.9rem' }}>
+              <button
+                type="button"
+                onClick={() => { setPaymentStatusFilter('all'); setPaymentPage(1); }}
+                style={{
+                  textAlign: 'left',
+                  background: '#ffffff',
+                  border: paymentStatusFilter === 'all' ? '2px solid #0f172a' : '1px solid #e2e8f0',
+                  borderRadius: '14px',
+                  padding: '1rem 1.15rem',
+                  cursor: 'pointer',
+                  boxShadow: '0 2px 10px rgba(0,0,0,0.03)',
+                }}
+              >
+                <div style={{ fontSize: '0.73rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase' }}>Total Intentos</div>
+                <div style={{ fontSize: '1.6rem', fontWeight: '900', color: '#0f172a', marginTop: '0.2rem' }}>{paymentAttemptsSummary.total}</div>
+                <div style={{ fontSize: '0.73rem', color: '#64748b', marginTop: '0.15rem' }}>Órdenes, pagos y renovaciones</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setPaymentStatusFilter('approved'); setPaymentPage(1); }}
+                style={{
+                  textAlign: 'left',
+                  background: '#ecfdf5',
+                  border: paymentStatusFilter === 'approved' ? '2px solid #047857' : '1px solid #a7f3d0',
+                  borderRadius: '14px',
+                  padding: '1rem 1.15rem',
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ fontSize: '0.73rem', fontWeight: '800', color: '#047857', textTransform: 'uppercase' }}>Aprobados</div>
+                <div style={{ fontSize: '1.6rem', fontWeight: '900', color: '#065f46', marginTop: '0.2rem' }}>{paymentAttemptsSummary.approved}</div>
+                <div style={{ fontSize: '0.73rem', color: '#047857', marginTop: '0.15rem', fontWeight: '700' }}>
+                  RD${Number(paymentAttemptsSummary.approved_total_dop || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {Number(paymentAttemptsSummary.approved_total_usd || 0) > 0 && ` · US$${Number(paymentAttemptsSummary.approved_total_usd).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setPaymentStatusFilter('declined'); setPaymentPage(1); }}
+                style={{
+                  textAlign: 'left',
+                  background: '#fef2f2',
+                  border: paymentStatusFilter === 'declined' ? '2px solid #b91c1c' : '1px solid #fecaca',
+                  borderRadius: '14px',
+                  padding: '1rem 1.15rem',
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ fontSize: '0.73rem', fontWeight: '800', color: '#b91c1c', textTransform: 'uppercase' }}>Rechazados / Fallidos</div>
+                <div style={{ fontSize: '1.6rem', fontWeight: '900', color: '#991b1b', marginTop: '0.2rem' }}>{paymentAttemptsSummary.declined}</div>
+                <div style={{ fontSize: '0.73rem', color: '#b91c1c', marginTop: '0.15rem' }}>Fondos, límites o rechazo banco</div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setPaymentStatusFilter('abandoned_pending'); setPaymentPage(1); }}
+                style={{
+                  textAlign: 'left',
+                  background: '#fffbeb',
+                  border: paymentStatusFilter === 'abandoned_pending' ? '2px solid #b45309' : '1px solid #fde68a',
+                  borderRadius: '14px',
+                  padding: '1rem 1.15rem',
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ fontSize: '0.73rem', fontWeight: '800', color: '#b45309', textTransform: 'uppercase' }}>Abandonados / Pendientes</div>
+                <div style={{ fontSize: '1.6rem', fontWeight: '900', color: '#92400e', marginTop: '0.2rem' }}>{paymentAttemptsSummary.abandoned_or_pending}</div>
+                <div style={{ fontSize: '0.73rem', color: '#b45309', marginTop: '0.15rem' }}>
+                  Sin confirmar, expirados o en espera
+                  {paymentAttemptsSummary.needs_attention > 0 ? ` · ${paymentAttemptsSummary.needs_attention} req. atención` : ''}
+                </div>
+              </button>
+            </div>
+
+            {/* Filter Toolbar + Table Card */}
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '16px', overflow: 'hidden', boxShadow: '0 4px 20px rgba(0,0,0,0.03)' }}>
+              <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <div>
+                  <h2 style={{ margin: 0, fontSize: '1.08rem', fontWeight: '800', color: '#0f172a' }}>
+                    Auditoría de Pagos e Intentos ({filteredAttempts.length})
+                  </h2>
+                  <p style={{ margin: '0.15rem 0 0', fontSize: '0.78rem', color: '#64748b' }}>
+                    Detalle exacto de cada intento de cobro SaaS en CardNet: aprobaciones, códigos de rechazo, abandonos y enlaces pendientes.
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    placeholder="Buscar empresa, orden, código, motivo..."
+                    value={paymentSearch}
+                    onChange={(e) => { setPaymentSearch(e.target.value); setPaymentPage(1); }}
+                    style={{ padding: '0.45rem 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem', minWidth: '215px', background: '#f8fafc' }}
+                  />
+                  <select
+                    value={paymentStatusFilter}
+                    onChange={(e) => { setPaymentStatusFilter(e.target.value); setPaymentPage(1); }}
+                    style={{ padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem', fontWeight: '600', background: '#fff' }}
+                  >
+                    <option value="all">Todos los estados</option>
+                    <option value="approved">Aprobados</option>
+                    <option value="declined">Rechazados / Fallidos</option>
+                    <option value="processing">En proceso / Sin completar</option>
+                    <option value="pending_payment">Pendientes de pago</option>
+                    <option value="abandoned_pending">Abandonados o Pendientes</option>
+                    <option value="cancelled_expired">Cancelados / Expirados</option>
+                    <option value="attention">Timeout / Requiere atención</option>
+                  </select>
+                  <select
+                    value={paymentSourceFilter}
+                    onChange={(e) => { setPaymentSourceFilter(e.target.value); setPaymentPage(1); }}
+                    style={{ padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem', fontWeight: '600', background: '#fff' }}
+                  >
+                    <option value="all">Todos los orígenes</option>
+                    <option value="superadmin_payment_link">Enlace de pago</option>
+                    <option value="self_service">Autoservicio / Onboarding</option>
+                    <option value="branch_addon">Sucursal adicional</option>
+                    <option value="addon_memberships">Add-on Membresías B2C</option>
+                    <option value="extra_seats">Asientos extra</option>
+                    <option value="renewal_auto">Renovación automática</option>
+                  </select>
+                  <select
+                    value={paymentTenantFilter}
+                    onChange={(e) => { setPaymentTenantFilter(e.target.value); setPaymentPage(1); }}
+                    style={{ padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem', fontWeight: '600', background: '#fff', maxWidth: '185px' }}
+                  >
+                    <option value="all">Todas las empresas</option>
+                    {tenantOptions.map(([id, name]) => (
+                      <option key={id} value={id}>{name}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={fetchData}
+                    title="Actualizar intentos de pago"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.45rem 0.7rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#f8fafc', color: '#0f172a', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer' }}
+                  >
+                    <RefreshCw size={14} />
+                    Actualizar
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.8rem' }}>
+                  <thead>
+                    <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #e2e8f0', color: '#475569', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                      <th style={{ padding: '0.7rem 0.55rem 0.7rem 0.85rem', fontWeight: '800' }}>Fecha (RD)</th>
+                      <th style={{ padding: '0.7rem 0.55rem', fontWeight: '800' }}>Empresa / Orden</th>
+                      <th style={{ padding: '0.7rem 0.55rem', fontWeight: '800' }}>Concepto / Origen</th>
+                      <th style={{ padding: '0.7rem 0.55rem', fontWeight: '800', textAlign: 'right' }}>Monto</th>
+                      <th style={{ padding: '0.7rem 0.55rem', fontWeight: '800', textAlign: 'center' }}>Estado</th>
+                      <th style={{ padding: '0.7rem 0.55rem', fontWeight: '800' }}>Qué pasó (Diagnóstico)</th>
+                      <th style={{ padding: '0.7rem 0.85rem 0.7rem 0.55rem', fontWeight: '800', textAlign: 'right' }}>Detalle</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedAttempts.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} style={{ padding: '2.5rem 1rem', textAlign: 'center', color: '#64748b' }}>
+                          {loading ? 'Cargando intentos de pago...' : 'No hay intentos de cobro para los filtros seleccionados.'}
+                        </td>
+                      </tr>
+                    ) : pagedAttempts.map((a) => {
+                      const badge = getStatusBadge(a.status);
+                      const isCodeOk = a.response_code === '00';
+                      const srcLabel = SOURCE_LABELS[a.source] || a.source || '—';
+                      const usdMinor = a.metadata?.fx_snapshot?.usd_total_minor;
+                      const usdRef = usdMinor != null && a.currency !== 'USD' ? Number(usdMinor) / 100 : null;
+                      return (
+                        <tr key={a.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '0.72rem 0.55rem 0.72rem 0.85rem', whiteSpace: 'nowrap', color: '#334155', fontSize: '0.74rem' }}>
+                            {formatDoDateTime(a.created_at)}
+                          </td>
+                          <td style={{ padding: '0.72rem 0.55rem', minWidth: '170px', maxWidth: '220px' }}>
+                            <div style={{ fontWeight: '800', color: '#0f172a', fontSize: '0.82rem', lineHeight: 1.25 }}>{a.business_name}</div>
+                            <div style={{ fontSize: '0.69rem', color: '#64748b', marginTop: '0.18rem', wordBreak: 'break-word' }}>
+                              {a.order_number ? `#${a.order_number}` : ''}
+                              {a.invoice_number ? `${a.order_number ? ' · ' : ''}${a.invoice_number}` : ''}
+                            </div>
+                          </td>
+                          <td style={{ padding: '0.72rem 0.55rem' }}>
+                            <span style={{ display: 'inline-block', background: '#f1f5f9', border: '1px solid #e2e8f0', color: '#334155', padding: '0.14rem 0.45rem', borderRadius: '6px', fontSize: '0.7rem', fontWeight: '700', whiteSpace: 'nowrap' }}>
+                              {srcLabel}
+                            </span>
+                            <div style={{ fontSize: '0.68rem', color: '#64748b', marginTop: '0.18rem' }}>
+                              {a.branches_count ? `${a.branches_count} ${a.branches_count === 1 ? 'sede' : 'sedes'}` : (a.plan_code || '')}
+                              {a.extra_users_count > 0 ? ` · +${a.extra_users_count} usr` : ''}
+                              {a.memberships_addon_enabled ? ' · Add-on B2C' : ''}
+                            </div>
+                          </td>
+                          <td style={{ padding: '0.72rem 0.55rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div style={{ fontWeight: '800', color: '#0f172a', fontSize: '0.82rem' }}>{formatMoney(a.amount, a.currency)}</div>
+                            {usdRef != null && (
+                              <div style={{ fontSize: '0.67rem', color: '#64748b' }}>≈ US${usdRef.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                            )}
+                          </td>
+                          <td style={{ padding: '0.72rem 0.55rem', textAlign: 'center' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', padding: '0.18rem 0.5rem', borderRadius: '999px', fontSize: '0.69rem', fontWeight: '800', background: badge.bg, border: `1px solid ${badge.border}`, color: badge.color, whiteSpace: 'nowrap' }}>
+                              {badge.label}
+                            </span>
+                          </td>
+                          <td style={{ padding: '0.72rem 0.55rem', maxWidth: '330px' }}>
+                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.35rem', flexWrap: 'wrap' }}>
+                              {a.response_code && (
+                                <span style={{
+                                  padding: '0.08rem 0.38rem',
+                                  borderRadius: '4px',
+                                  fontSize: '0.67rem',
+                                  fontWeight: '800',
+                                  background: isCodeOk ? '#dcfce7' : '#fee2e2',
+                                  color: isCodeOk ? '#166534' : '#991b1b',
+                                  whiteSpace: 'nowrap',
+                                }}>
+                                  Cód. {a.response_code}
+                                </span>
+                              )}
+                              <span style={{ fontSize: '0.74rem', color: '#1e293b', lineHeight: 1.35, fontWeight: '600' }}>
+                                {a.diagnosis}
+                              </span>
+                            </div>
+                            {(a.authorization_code || a.masked_card || a.reconcile_attempts > 0) && (
+                              <div style={{ fontSize: '0.67rem', color: '#64748b', marginTop: '0.18rem' }}>
+                                {a.authorization_code ? `Auth: ${a.authorization_code}` : ''}
+                                {a.masked_card ? `${a.authorization_code ? ' · ' : ''}${a.masked_card}` : ''}
+                                {a.reconcile_attempts > 0 ? `${(a.authorization_code || a.masked_card) ? ' · ' : ''}Conciliaciones: ${a.reconcile_attempts}` : ''}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: '0.72rem 0.85rem 0.72rem 0.55rem', textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPaymentAttempt(a)}
+                              style={{ padding: '0.26rem 0.6rem', borderRadius: '7px', border: '1px solid #cbd5e1', background: '#f8fafc', color: '#0f172a', fontWeight: '700', fontSize: '0.72rem', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                            >
+                              Ver
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {filteredAttempts.length > PAYMENTS_PAGE_SIZE && (
+                <div style={{ padding: '0.75rem 1.25rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', color: '#475569' }}>
+                  <span>Página {safePage} de {totalPages} ({filteredAttempts.length} intentos)</span>
+                  <div style={{ display: 'flex', gap: '0.5rem' }}>
+                    <button disabled={safePage <= 1} onClick={() => setPaymentPage((p) => Math.max(1, p - 1))} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: safePage <= 1 ? 'not-allowed' : 'pointer' }}>Anterior</button>
+                    <button disabled={safePage >= totalPages} onClick={() => setPaymentPage((p) => Math.min(totalPages, p + 1))} style={{ padding: '0.3rem 0.7rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: safePage >= totalPages ? 'not-allowed' : 'pointer' }}>Siguiente</button>
                   </div>
                 </div>
               )}
@@ -4237,6 +4654,170 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           </div>
         </div>
       )}
+
+      {/* Modal Detalle de Intento de Pago */}
+      {selectedPaymentAttempt && (() => {
+        const a = selectedPaymentAttempt;
+        const st = String(a.status || '').toLowerCase();
+        const isOk = st === 'approved' || st === 'paid' || st === 'success';
+        const isErr = st === 'declined' || st === 'failed' || st === 'failed_final';
+        const diagBg = isOk ? '#ecfdf5' : isErr ? '#fef2f2' : '#fffbeb';
+        const diagBorder = isOk ? '#a7f3d0' : isErr ? '#fecaca' : '#fde68a';
+        const diagColor = isOk ? '#065f46' : isErr ? '#991b1b' : '#92400e';
+        const fmtDt = (v) => {
+          if (!v) return '—';
+          try {
+            return new Date(v).toLocaleString('es-DO', {
+              timeZone: 'America/Santo_Domingo',
+              day: '2-digit',
+              month: '2-digit',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+              hour12: true,
+            });
+          } catch {
+            return String(v);
+          }
+        };
+        const fmtMoney = (amt, cur = 'DOP') => {
+          const c = String(cur || 'DOP').toUpperCase();
+          const n = Number(amt || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          return c === 'USD' ? `US$${n}` : `RD$${n}`;
+        };
+        const SOURCE_LABELS = {
+          superadmin_payment_link: 'Enlace de pago (SuperAdmin / Vendedor)',
+          self_service: 'Autoservicio / Onboarding',
+          branch_addon: 'Sucursal adicional',
+          addon_memberships: 'Add-on Membresías B2C',
+          extra_seats: 'Asientos de usuarios extra',
+          renewal_auto: 'Renovación automática',
+          renewal_or_direct: 'Pago directo / Renovación',
+        };
+        const fx = a.metadata?.fx_snapshot || null;
+        return (
+          <div
+            onClick={() => setSelectedPaymentAttempt(null)}
+            style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.6)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{ background: '#ffffff', borderRadius: '18px', width: '100%', maxWidth: '660px', maxHeight: '90vh', overflowY: 'auto', boxShadow: '0 24px 48px rgba(15,23,42,0.28)', border: '1px solid #e2e8f0' }}
+            >
+              <div style={{ padding: '1.15rem 1.4rem', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem' }}>
+                <div>
+                  <div style={{ fontSize: '0.72rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    Detalle de Intento de Cobro
+                  </div>
+                  <h3 style={{ margin: '0.15rem 0 0', fontSize: '1.15rem', fontWeight: '900', color: '#0f172a' }}>
+                    {a.business_name}
+                  </h3>
+                  <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.2rem' }}>
+                    {a.order_number ? `Orden #${a.order_number}` : ''}
+                    {a.invoice_number ? `${a.order_number ? ' · ' : ''}Factura ${a.invoice_number}` : ''}
+                    {a.tenant_email ? ` · ${a.tenant_email}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPaymentAttempt(null)}
+                  style={{ background: '#f1f5f9', border: 'none', borderRadius: '8px', width: '32px', height: '32px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#475569' }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div style={{ padding: '1.25rem 1.4rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                {/* Diagnóstico destacado */}
+                <div style={{ background: diagBg, border: `1px solid ${diagBorder}`, borderRadius: '12px', padding: '0.9rem 1rem' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: '800', color: diagColor, textTransform: 'uppercase', marginBottom: '0.25rem' }}>
+                    Qué pasó en este intento
+                  </div>
+                  <div style={{ fontSize: '0.9rem', fontWeight: '700', color: diagColor, lineHeight: 1.4 }}>
+                    {a.diagnosis}
+                  </div>
+                  {(a.response_code || a.response_message || a.last_error) && (
+                    <div style={{ marginTop: '0.45rem', fontSize: '0.76rem', color: '#334155', display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                      {a.response_code && <div><strong>Código pasarela:</strong> {a.response_code}</div>}
+                      {a.response_message && <div><strong>Mensaje CardNet:</strong> {a.response_message}</div>}
+                      {a.last_error && a.last_error !== a.response_message && <div><strong>Último error técnico:</strong> {a.last_error}</div>}
+                    </div>
+                  )}
+                </div>
+
+                {/* Grid de datos */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '0.75rem', fontSize: '0.8rem' }}>
+                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.75rem 0.9rem' }}>
+                    <div style={{ fontSize: '0.7rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', marginBottom: '0.35rem' }}>Monto y Tasa FX</div>
+                    <div style={{ fontWeight: '900', fontSize: '1.05rem', color: '#0f172a' }}>{fmtMoney(a.amount, a.currency)}</div>
+                    {fx && fx.usd_total_minor != null && (
+                      <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '0.2rem' }}>
+                        Base: US${(Number(fx.usd_total_minor) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        {fx.rate_formatted ? ` @ RD$${fx.rate_formatted}` : ''}
+                      </div>
+                    )}
+                    <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.2rem' }}>
+                      Estado crudo: <strong>{a.raw_status || a.status}</strong>
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.75rem 0.9rem' }}>
+                    <div style={{ fontSize: '0.7rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', marginBottom: '0.35rem' }}>Origen y Paquete</div>
+                    <div style={{ fontWeight: '700', color: '#0f172a' }}>{SOURCE_LABELS[a.source] || a.source}</div>
+                    <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '0.2rem' }}>
+                      Plan: {a.plan_code || '—'} · Ciclo: {a.billing_cycle || 'monthly'}
+                    </div>
+                    <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '0.15rem' }}>
+                      {a.branches_count != null ? `Sedes: ${a.branches_count}` : 'Sedes: —'}
+                      {` · Usuarios extra: ${a.extra_users_count || 0}`}
+                      {a.memberships_addon_enabled ? ' · Add-on Membresías: Sí' : ''}
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.75rem 0.9rem' }}>
+                    <div style={{ fontSize: '0.7rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', marginBottom: '0.35rem' }}>Pasarela / Tarjeta</div>
+                    <div style={{ color: '#334155' }}><strong>Proveedor:</strong> {a.gateway_provider || '—'}</div>
+                    <div style={{ color: '#334155', marginTop: '0.15rem' }}><strong>Autorización:</strong> {a.authorization_code || '—'}</div>
+                    <div style={{ color: '#334155', marginTop: '0.15rem' }}><strong>Referencia:</strong> {a.gateway_reference || '—'}</div>
+                    <div style={{ color: '#334155', marginTop: '0.15rem' }}><strong>Tarjeta:</strong> {a.masked_card || '—'}</div>
+                    <div style={{ color: '#334155', marginTop: '0.15rem' }}>
+                      <strong>Auto-renovación:</strong> {a.auto_renew_enabled == null ? '—' : a.auto_renew_enabled ? 'Sí' : 'No'}
+                    </div>
+                  </div>
+
+                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.75rem 0.9rem' }}>
+                    <div style={{ fontSize: '0.7rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', marginBottom: '0.35rem' }}>Línea de Tiempo (RD)</div>
+                    <div style={{ color: '#334155' }}><strong>Creado:</strong> {fmtDt(a.created_at)}</div>
+                    <div style={{ color: '#334155', marginTop: '0.15rem' }}><strong>Pagado:</strong> {fmtDt(a.paid_at)}</div>
+                    <div style={{ color: '#334155', marginTop: '0.15rem' }}><strong>Activado:</strong> {fmtDt(a.activated_at)}</div>
+                    <div style={{ color: '#334155', marginTop: '0.15rem' }}><strong>Expira:</strong> {fmtDt(a.expires_at)}</div>
+                    <div style={{ color: '#334155', marginTop: '0.15rem' }}><strong>Actualizado:</strong> {fmtDt(a.updated_at)}</div>
+                  </div>
+                </div>
+
+                {(a.metadata?.note || a.metadata?.createdByRole || a.reconcile_attempts > 0 || a.attempt_number > 1) && (
+                  <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.7rem 0.9rem', fontSize: '0.76rem', color: '#334155' }}>
+                    {a.metadata?.note && <div><strong>Nota:</strong> {a.metadata.note}</div>}
+                    {a.metadata?.createdByRole && <div><strong>Creado por rol:</strong> {a.metadata.createdByRole}</div>}
+                    <div><strong>Intento #:</strong> {a.attempt_number || 1} · <strong>Conciliaciones:</strong> {a.reconcile_attempts || 0}</div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPaymentAttempt(null)}
+                    style={{ background: '#0f172a', border: 'none', color: '#ffffff', padding: '0.55rem 1.2rem', borderRadius: '10px', fontWeight: '700', fontSize: '0.82rem', cursor: 'pointer' }}
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );

@@ -3368,6 +3368,15 @@ export const dataService = {
 
   getSaasPlatformInvoices: async () => saasFetch('/saas/invoices'),
 
+  getSaasPaymentAttempts: async (params = {}) => {
+    const qs = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+    });
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return saasFetch(`/saas/payment-attempts${suffix}`);
+  },
+
   extendSaasGracePeriod: async ({ tenantId, additionalDays, reason }) =>
     saasFetch('/saas/billing/admin/extend-grace', {
       method: 'POST',

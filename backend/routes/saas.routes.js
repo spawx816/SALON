@@ -385,6 +385,576 @@ function createSaasRouter(pool, options = {}) {
     }
   });
 
+  // GET /api/saas/payment-attempts - Auditoría unificada de intentos de cobro SaaS (Control Plane)
+  router.get('/payment-attempts', authenticate, requireSuperAdmin, async (req, res) => {
+    try {
+      const rawLimit = parseInt(req.query.limit, 10);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, rawLimit)) : 250;
+      const statusFilter = req.query.status ? String(req.query.status).trim().toLowerCase() : '';
+      const sourceFilter = req.query.source ? String(req.query.source).trim().toLowerCase() : '';
+      const tenantFilter = req.query.tenant_id ? String(req.query.tenant_id).trim() : '';
+      const searchQ = req.query.q ? String(req.query.q).trim().toLowerCase() : '';
+
+      const nowMs = Date.now();
+      const THIRTY_MIN_MS = 30 * 60 * 1000;
+
+      const sanitizeMetadata = (raw) => {
+        if (!raw || typeof raw !== 'object') return null;
+        const fx = raw.fx_snapshot && typeof raw.fx_snapshot === 'object' ? raw.fx_snapshot : null;
+        return {
+          note: raw.note || null,
+          createdByRole: raw.createdByRole || null,
+          onboarding: Boolean(raw.onboarding),
+          fx_snapshot: fx
+            ? {
+                pair: fx.pair || 'USD_DOP',
+                rate_formatted: fx.rate_formatted || (fx.rate != null ? String(fx.rate) : null),
+                usd_total_minor: fx.usd?.total_minor != null ? String(fx.usd.total_minor) : null,
+                dop_total_minor: fx.dop?.total_minor != null ? String(fx.dop.total_minor) : null,
+              }
+            : null,
+        };
+      };
+
+      const buildOrderDiagnosis = (o) => {
+        const st = String(o.status || '').toLowerCase();
+        const code = o.cardnet_response_code ? String(o.cardnet_response_code).trim() : '';
+        const msg = o.cardnet_response_message ? String(o.cardnet_response_message).trim() : '';
+        const lastErr = o.last_error ? String(o.last_error).trim() : '';
+        const auth = o.cardnet_authorization_code ? String(o.cardnet_authorization_code).trim() : '';
+        const card = o.masked_card ? String(o.masked_card).trim() : '';
+        const createdMs = o.created_at ? new Date(o.created_at).getTime() : 0;
+        const expiresMs = o.expires_at ? new Date(o.expires_at).getTime() : 0;
+        const isExpiredByTime = Boolean(expiresMs && expiresMs < nowMs);
+        const isStale = Boolean(createdMs && (nowMs - createdMs) > THIRTY_MIN_MS);
+
+        if (st === 'approved') {
+          const extras = [];
+          if (auth) extras.push(`Auth ${auth}`);
+          if (card) extras.push(card);
+          return {
+            category: 'approved',
+            diagnosis: extras.length
+              ? `Cobro aprobado por pasarela (${extras.join(' · ')})`
+              : 'Cobro aprobado por pasarela',
+          };
+        }
+
+        if (st === 'declined') {
+          let detail = msg || lastErr || 'Tarjeta rechazada por el banco emisor o pasarela';
+          if (code && !detail.toLowerCase().startsWith(code.toLowerCase())) {
+            detail = `${code} - ${detail}`;
+          }
+          return {
+            category: 'declined',
+            diagnosis: detail,
+          };
+        }
+
+        if (st === 'processing') {
+          if (isExpiredByTime || isStale) {
+            const base = 'Cliente inició el pago en CardNet pero cerró o no completó la confirmación';
+            return {
+              category: 'abandoned',
+              diagnosis: lastErr ? `${base} (${lastErr})` : base,
+            };
+          }
+          return {
+            category: 'processing',
+            diagnosis: 'En proceso en pasarela CardNet (esperando confirmación)',
+          };
+        }
+
+        if (st === 'pending_payment') {
+          return {
+            category: isExpiredByTime ? 'expired' : 'pending',
+            diagnosis: isExpiredByTime
+              ? 'Enlace/orden expirada sin intento de pago del cliente'
+              : 'Enlace/orden creada — pendiente de pago por el cliente',
+          };
+        }
+
+        if (st === 'cancelled') {
+          return {
+            category: 'cancelled',
+            diagnosis: 'Pago cancelado por el usuario en la pasarela',
+          };
+        }
+
+        if (st === 'expired') {
+          return {
+            category: 'expired',
+            diagnosis: 'Orden expirada antes de completar el cobro',
+          };
+        }
+
+        if (st === 'unknown_timeout') {
+          const base = 'Timeout de comunicación con CardNet — requiere conciliación';
+          return {
+            category: 'attention',
+            diagnosis: lastErr ? `${base} (${lastErr})` : base,
+          };
+        }
+
+        return {
+          category: 'other',
+          diagnosis: msg || lastErr || `Estado registrado: ${st || 'desconocido'}`,
+        };
+      };
+
+      const [orderRows] = await pool.query(`
+        SELECT
+          o.id,
+          o.order_number,
+          o.tenant_id,
+          t.business_name,
+          t.email AS tenant_email,
+          t.slug AS tenant_slug,
+          o.invoice_id,
+          i.invoice_number,
+          o.source,
+          o.plan_code,
+          o.branches_count,
+          o.extra_users_count,
+          o.memberships_addon_enabled,
+          o.addon_branches_count,
+          o.addon_blocks_count,
+          o.currency,
+          o.subtotal_minor,
+          o.tax_minor,
+          o.total_minor,
+          o.billing_cycle,
+          o.status,
+          o.gateway_provider,
+          o.cardnet_authorization_code,
+          o.cardnet_reference,
+          o.cardnet_response_code,
+          o.cardnet_response_message,
+          o.masked_card,
+          o.auto_renew_enabled,
+          o.expires_at,
+          o.paid_at,
+          o.activated_at,
+          o.reconcile_attempts,
+          o.last_error,
+          o.metadata,
+          o.created_at,
+          o.updated_at,
+          lp.id AS payment_id,
+          lp.status AS payment_status,
+          lp.gateway_reference AS payment_gateway_reference,
+          lp.failure_code AS payment_failure_code,
+          lp.failure_message AS payment_failure_message,
+          lp.attempt_number AS payment_attempt_number,
+          lp.is_retriable AS payment_is_retriable,
+          lp.requires_reconciliation AS payment_requires_reconciliation
+        FROM saas_checkout_orders o
+        LEFT JOIN tenants t ON t.id = o.tenant_id
+        LEFT JOIN saas_invoices i ON i.id = o.invoice_id
+        LEFT JOIN LATERAL (
+          SELECT
+            p.id,
+            p.status,
+            p.gateway_reference,
+            p.failure_code,
+            p.failure_message,
+            p.attempt_number,
+            p.is_retriable,
+            p.requires_reconciliation
+          FROM saas_payments p
+          WHERE p.invoice_id = o.invoice_id
+          ORDER BY p.created_at DESC
+          LIMIT 1
+        ) lp ON o.invoice_id IS NOT NULL
+        ORDER BY o.created_at DESC
+        LIMIT 500
+      `);
+
+      const [standalonePayments] = await pool.query(`
+        SELECT
+          p.id,
+          p.tenant_id,
+          t.business_name,
+          t.email AS tenant_email,
+          t.slug AS tenant_slug,
+          p.invoice_id,
+          i.invoice_number,
+          i.plan_code,
+          i.billing_cycle,
+          p.amount_minor,
+          p.refunded_amount_minor,
+          TRIM(p.currency) AS currency,
+          p.gateway_reference,
+          p.status,
+          p.failure_code,
+          p.failure_message,
+          p.attempt_number,
+          p.is_retriable,
+          p.requires_reconciliation,
+          p.created_at
+        FROM saas_payments p
+        LEFT JOIN tenants t ON t.id = p.tenant_id
+        LEFT JOIN saas_invoices i ON i.id = p.invoice_id
+        WHERE p.invoice_id IS NULL
+           OR NOT EXISTS (
+             SELECT 1 FROM saas_checkout_orders o WHERE o.invoice_id = p.invoice_id
+           )
+        ORDER BY p.created_at DESC
+        LIMIT 300
+      `);
+
+      let renewalRunRows = [];
+      try {
+        const [rRows] = await pool.query(`
+          SELECT
+            r.id,
+            r.tenant_id,
+            t.business_name,
+            t.email AS tenant_email,
+            t.slug AS tenant_slug,
+            r.subscription_id,
+            r.period_key,
+            r.invoice_id,
+            i.invoice_number,
+            i.plan_code,
+            i.billing_cycle,
+            i.total_minor,
+            TRIM(i.currency) AS currency,
+            r.status,
+            r.attempts_count,
+            r.next_attempt_at,
+            r.last_response_code,
+            r.last_error,
+            r.created_at,
+            r.updated_at
+          FROM saas_renewal_runs r
+          LEFT JOIN tenants t ON t.id = r.tenant_id
+          LEFT JOIN saas_invoices i ON i.id = r.invoice_id
+          WHERE r.invoice_id IS NULL
+             OR NOT EXISTS (
+               SELECT 1 FROM saas_payments p WHERE p.invoice_id = r.invoice_id
+             )
+          ORDER BY r.created_at DESC
+          LIMIT 200
+        `);
+        renewalRunRows = rRows || [];
+      } catch (err) {
+        if (!err || err.code !== '42P01') throw err;
+      }
+
+      const normalizedOrders = (orderRows || []).map((o) => {
+        const currency = String(o.currency || 'DOP').trim().toUpperCase();
+        const totalMinor = Number(o.total_minor || 0);
+        const amount = totalMinor / 100;
+        const safeMeta = sanitizeMetadata(o.metadata);
+        const { category, diagnosis } = buildOrderDiagnosis(o);
+        return {
+          id: `ord_${o.id}`,
+          record_id: o.id,
+          record_type: 'checkout_order',
+          order_number: o.order_number || null,
+          invoice_id: o.invoice_id || null,
+          invoice_number: o.invoice_number || null,
+          tenant_id: o.tenant_id,
+          business_name: o.business_name || o.tenant_id || 'Empresa sin nombre',
+          tenant_email: o.tenant_email || null,
+          tenant_slug: o.tenant_slug || null,
+          source: String(o.source || 'self_service').toLowerCase(),
+          plan_code: o.plan_code || null,
+          billing_cycle: o.billing_cycle || 'monthly',
+          branches_count: o.branches_count != null ? Number(o.branches_count) : null,
+          extra_users_count: o.extra_users_count != null ? Number(o.extra_users_count) : 0,
+          memberships_addon_enabled: Boolean(o.memberships_addon_enabled),
+          addon_branches_count: o.addon_branches_count != null ? Number(o.addon_branches_count) : 0,
+          addon_blocks_count: o.addon_blocks_count != null ? Number(o.addon_blocks_count) : 0,
+          currency,
+          amount_minor: String(o.total_minor ?? 0),
+          subtotal_minor: String(o.subtotal_minor ?? 0),
+          tax_minor: String(o.tax_minor ?? 0),
+          amount,
+          status: String(o.status || '').toLowerCase(),
+          raw_status: o.status || null,
+          gateway_provider: o.gateway_provider || 'cardnet_hosted',
+          authorization_code: o.cardnet_authorization_code || null,
+          gateway_reference: o.cardnet_reference || o.payment_gateway_reference || null,
+          response_code: o.cardnet_response_code || o.payment_failure_code || null,
+          response_message: o.cardnet_response_message || o.payment_failure_message || null,
+          masked_card: o.masked_card || null,
+          auto_renew_enabled: o.auto_renew_enabled != null ? Boolean(o.auto_renew_enabled) : null,
+          last_error: o.last_error || null,
+          reconcile_attempts: Number(o.reconcile_attempts || 0),
+          attempt_number: o.payment_attempt_number != null ? Number(o.payment_attempt_number) : 1,
+          is_retriable: o.payment_is_retriable != null ? Boolean(o.payment_is_retriable) : null,
+          requires_reconciliation: Boolean(o.payment_requires_reconciliation),
+          expires_at: o.expires_at || null,
+          paid_at: o.paid_at || null,
+          activated_at: o.activated_at || null,
+          next_attempt_at: null,
+          created_at: o.created_at,
+          updated_at: o.updated_at || o.created_at,
+          metadata: safeMeta,
+          diagnosis_category: category,
+          diagnosis,
+        };
+      });
+
+      const normalizedStandalonePayments = (standalonePayments || []).map((p) => {
+        const rawSt = String(p.status || '').toLowerCase();
+        const mappedStatus =
+          rawSt === 'success' ? 'approved' : rawSt === 'failed' ? 'declined' : rawSt === 'pending' ? 'processing' : rawSt;
+        const currency = String(p.currency || 'DOP').trim().toUpperCase();
+        const amountMinor = Number(p.amount_minor || 0);
+        const amount = amountMinor / 100;
+        const code = p.failure_code ? String(p.failure_code).trim() : '';
+        const msg = p.failure_message ? String(p.failure_message).trim() : '';
+
+        let diagnosis = '';
+        let category = 'other';
+        if (mappedStatus === 'approved') {
+          category = 'approved';
+          diagnosis = p.gateway_reference
+            ? `Cobro aprobado por pasarela (Ref. ${p.gateway_reference})`
+            : 'Cobro aprobado por pasarela';
+        } else if (mappedStatus === 'declined') {
+          category = 'declined';
+          diagnosis = msg || 'Cargo rechazado en renovación o cobro directo';
+          if (code && !diagnosis.toLowerCase().startsWith(code.toLowerCase())) {
+            diagnosis = `${code} - ${diagnosis}`;
+          }
+          if (p.is_retriable) diagnosis += ' · Reintentable';
+        } else if (mappedStatus === 'processing') {
+          category = p.requires_reconciliation ? 'attention' : 'processing';
+          diagnosis = p.requires_reconciliation
+            ? 'Intento pendiente de conciliación con CardNet'
+            : 'Cargo en proceso en pasarela';
+        } else {
+          diagnosis = msg || `Estado de pago: ${rawSt || 'desconocido'}`;
+        }
+
+        return {
+          id: `pay_${p.id}`,
+          record_id: p.id,
+          record_type: 'payment',
+          order_number: null,
+          invoice_id: p.invoice_id || null,
+          invoice_number: p.invoice_number || null,
+          tenant_id: p.tenant_id,
+          business_name: p.business_name || p.tenant_id || 'Empresa sin nombre',
+          tenant_email: p.tenant_email || null,
+          tenant_slug: p.tenant_slug || null,
+          source: 'renewal_or_direct',
+          plan_code: p.plan_code || null,
+          billing_cycle: p.billing_cycle || 'monthly',
+          branches_count: null,
+          extra_users_count: 0,
+          memberships_addon_enabled: false,
+          addon_branches_count: 0,
+          addon_blocks_count: 0,
+          currency,
+          amount_minor: String(p.amount_minor ?? 0),
+          subtotal_minor: String(p.amount_minor ?? 0),
+          tax_minor: '0',
+          amount,
+          status: mappedStatus,
+          raw_status: p.status || null,
+          gateway_provider: 'cardnet',
+          authorization_code: p.gateway_reference || null,
+          gateway_reference: p.gateway_reference || null,
+          response_code: code || null,
+          response_message: msg || null,
+          masked_card: null,
+          auto_renew_enabled: null,
+          last_error: msg || null,
+          reconcile_attempts: 0,
+          attempt_number: Number(p.attempt_number || 1),
+          is_retriable: p.is_retriable != null ? Boolean(p.is_retriable) : null,
+          requires_reconciliation: Boolean(p.requires_reconciliation),
+          expires_at: null,
+          paid_at: mappedStatus === 'approved' ? p.created_at : null,
+          activated_at: null,
+          next_attempt_at: null,
+          created_at: p.created_at,
+          updated_at: p.created_at,
+          metadata: null,
+          diagnosis_category: category,
+          diagnosis,
+        };
+      });
+
+      const normalizedRenewals = renewalRunRows.map((r) => {
+        const st = String(r.status || '').toLowerCase();
+        const code = r.last_response_code ? String(r.last_response_code).trim() : '';
+        const errTxt = r.last_error ? String(r.last_error).trim() : '';
+        const currency = String(r.currency || 'DOP').trim().toUpperCase();
+        const amountMinor = Number(r.total_minor || 0);
+        const amount = amountMinor / 100;
+
+        let diagnosis = '';
+        let category = 'other';
+        if (code === 'NO_AUTH_OR_PM') {
+          category = 'declined';
+          diagnosis = errTxt || 'No se pudo cobrar: falta autorización recurrente o tarjeta registrada';
+        } else if (st === 'retry_scheduled') {
+          category = 'attention';
+          diagnosis = errTxt
+            ? `Reintento programado (${errTxt})`
+            : 'Fallo previo en renovación automática — reintento programado';
+        } else if (st === 'failed_final') {
+          category = 'declined';
+          diagnosis = errTxt
+            ? `Renovación fallida definitivamente: ${errTxt}`
+            : 'Renovación automática fallida definitivamente';
+        } else if (st === 'cancelled') {
+          category = 'cancelled';
+          diagnosis = 'Renovación cancelada (suscripción inactiva o sin auto-renovación)';
+        } else if (st === 'paid') {
+          category = 'approved';
+          diagnosis = 'Renovación cobrada correctamente';
+        } else if (st === 'reconciling') {
+          category = 'attention';
+          diagnosis = errTxt || 'Conciliando respuesta incierta de renovación con CardNet';
+        } else {
+          category = 'pending';
+          diagnosis = errTxt || `Renovación automática en estado: ${st || 'pendiente'}`;
+        }
+
+        return {
+          id: `ren_${r.id}`,
+          record_id: r.id,
+          record_type: 'renewal_run',
+          order_number: r.period_key ? `REN-${r.period_key}` : null,
+          invoice_id: r.invoice_id || null,
+          invoice_number: r.invoice_number || null,
+          tenant_id: r.tenant_id,
+          business_name: r.business_name || r.tenant_id || 'Empresa sin nombre',
+          tenant_email: r.tenant_email || null,
+          tenant_slug: r.tenant_slug || null,
+          source: 'renewal_auto',
+          plan_code: r.plan_code || null,
+          billing_cycle: r.billing_cycle || 'monthly',
+          branches_count: null,
+          extra_users_count: 0,
+          memberships_addon_enabled: false,
+          addon_branches_count: 0,
+          addon_blocks_count: 0,
+          currency,
+          amount_minor: String(r.total_minor ?? 0),
+          subtotal_minor: String(r.total_minor ?? 0),
+          tax_minor: '0',
+          amount,
+          status: st,
+          raw_status: r.status || null,
+          gateway_provider: 'cardnet_recurring',
+          authorization_code: null,
+          gateway_reference: null,
+          response_code: code || null,
+          response_message: errTxt || null,
+          masked_card: null,
+          auto_renew_enabled: true,
+          last_error: errTxt || null,
+          reconcile_attempts: 0,
+          attempt_number: Number(r.attempts_count || 0),
+          is_retriable: st === 'retry_scheduled',
+          requires_reconciliation: st === 'reconciling',
+          expires_at: null,
+          paid_at: st === 'paid' ? r.updated_at : null,
+          activated_at: null,
+          next_attempt_at: r.next_attempt_at || null,
+          created_at: r.created_at,
+          updated_at: r.updated_at || r.created_at,
+          metadata: null,
+          diagnosis_category: category,
+          diagnosis,
+        };
+      });
+
+      const merged = [...normalizedOrders, ...normalizedStandalonePayments, ...normalizedRenewals].sort(
+        (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+      );
+
+      const summary = {
+        total: merged.length,
+        approved: 0,
+        declined: 0,
+        abandoned_or_pending: 0,
+        needs_attention: 0,
+        approved_total_dop: 0,
+        approved_total_usd: 0,
+      };
+
+      for (const item of merged) {
+        const st = item.status;
+        if (st === 'approved') {
+          summary.approved += 1;
+          if (item.currency === 'USD') {
+            summary.approved_total_usd += Number(item.amount || 0);
+          } else {
+            summary.approved_total_dop += Number(item.amount || 0);
+            const usdMinor = item.metadata?.fx_snapshot?.usd_total_minor;
+            if (usdMinor != null) {
+              summary.approved_total_usd += Number(usdMinor) / 100;
+            }
+          }
+        } else if (st === 'declined' || st === 'failed_final' || st === 'failed') {
+          summary.declined += 1;
+        } else if (['processing', 'pending_payment', 'cancelled', 'expired', 'pending'].includes(st)) {
+          summary.abandoned_or_pending += 1;
+        }
+        if (st === 'unknown_timeout' || st === 'retry_scheduled' || st === 'reconciling' || item.requires_reconciliation) {
+          summary.needs_attention += 1;
+        }
+      }
+
+      summary.approved_total_dop = Number(summary.approved_total_dop.toFixed(2));
+      summary.approved_total_usd = Number(summary.approved_total_usd.toFixed(2));
+
+      let filtered = merged;
+      if (tenantFilter) {
+        filtered = filtered.filter((a) => String(a.tenant_id) === tenantFilter);
+      }
+      if (sourceFilter && sourceFilter !== 'all') {
+        filtered = filtered.filter((a) => a.source === sourceFilter);
+      }
+      if (statusFilter && statusFilter !== 'all') {
+        if (statusFilter === 'abandoned_pending') {
+          filtered = filtered.filter((a) => ['processing', 'pending_payment', 'cancelled', 'expired', 'pending'].includes(a.status));
+        } else if (statusFilter === 'declined') {
+          filtered = filtered.filter((a) => ['declined', 'failed_final', 'failed'].includes(a.status));
+        } else if (statusFilter === 'attention') {
+          filtered = filtered.filter((a) => ['unknown_timeout', 'retry_scheduled', 'reconciling'].includes(a.status) || a.requires_reconciliation);
+        } else {
+          filtered = filtered.filter((a) => a.status === statusFilter);
+        }
+      }
+      if (searchQ) {
+        filtered = filtered.filter((a) =>
+          [
+            a.business_name,
+            a.tenant_email,
+            a.order_number,
+            a.invoice_number,
+            a.response_code,
+            a.response_message,
+            a.diagnosis,
+            a.authorization_code,
+            a.masked_card,
+            a.last_error,
+          ]
+            .filter(Boolean)
+            .some((v) => String(v).toLowerCase().includes(searchQ))
+        );
+      }
+
+      res.json({
+        attempts: filtered.slice(0, limit),
+        summary,
+      });
+    } catch (error) {
+      console.error('Error fetching SaaS payment attempts:', error);
+      res.status(500).json({ error: 'Error listando intentos de pago SaaS' });
+    }
+  });
+
   const ALLOWED_MODULE_KEYS = new Set([
     'pos', 'cash_register', 'cash_registers', 'appointments', 'clients', 'services',
     'services_catalog', 'employees', 'inventory', 'inventory_advanced', 'invoices',

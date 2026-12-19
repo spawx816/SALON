@@ -738,6 +738,13 @@ const AppContent = () => {
                   active={location.pathname === '/saas/facturacion'}
                   onClick={closeMobileMenu}
                 />
+                <SidebarLink
+                  to="/saas/pagos"
+                  icon={CreditCard}
+                  label="Pagos e Intentos"
+                  active={location.pathname === '/saas/pagos'}
+                  onClick={closeMobileMenu}
+                />
               </div>
             </div>
           ) : isClient ? (
@@ -1402,6 +1409,7 @@ const AppContent = () => {
                   <Route path="/saas/salones" element={isSuperAdmin ? <SuperAdminDashboard initialTab="tenants" /> : <Navigate to="/" replace />} />
                   <Route path="/saas/planes" element={isSuperAdmin ? <SuperAdminDashboard initialTab="plans" /> : <Navigate to="/" replace />} />
                   <Route path="/saas/facturacion" element={isSuperAdmin ? <SuperAdminDashboard initialTab="invoices" /> : <Navigate to="/" replace />} />
+                  <Route path="/saas/pagos" element={isSuperAdmin ? <SuperAdminDashboard initialTab="payments" /> : <Navigate to="/" replace />} />
                   <Route path="/facturacion" element={<Navigate to={isSuperAdmin ? "/saas" : "/visitas"} replace />} />
                   <Route path="/personalizacion" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isAdmin ? <TenantCustomizationModule /> : <Navigate to="/" replace />)} />
                   <Route path="/registro-cliente" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isClient ? <Navigate to="/" replace /> : (!(isAdmin || user?.permissions?.manage_clients) ? <Navigate to="/" replace /> : (!hasClients ? <FeatureForbiddenGate featureName="El registro de Clientas" /> : <ClientRegistration />)))} />
