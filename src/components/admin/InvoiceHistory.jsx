@@ -331,9 +331,28 @@ export default function InvoiceHistory() {
     };
   };
 
+  const isLobbyPendingStatus = (status) => {
+    const normalized = String(status || '').trim().toLowerCase();
+    return ['pendiente', 'abierto', 'en proceso', 'pre-cuenta'].includes(normalized);
+  };
+
   // Helper to extract payment breakdown (Efectivo, Tarjeta, Transferencia, Membresía)
   const getPaymentBreakdown = (visit) => {
     const isVoided = visit.status === 'Anulado';
+    const isPendingLobby = isLobbyPendingStatus(visit.status);
+    if (isPendingLobby) {
+      return {
+        displayMethod: 'En espera',
+        isPlanBeauty: false,
+        isPendingLobby: true,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        total: 0,
+        isVoided: false
+      };
+    }
+
     const total = Number(visit.total || 0);
     const rawMethod = (visit.metodo_pago || '').toLowerCase();
 
@@ -509,7 +528,7 @@ export default function InvoiceHistory() {
       if (statusFilter !== 'all') {
         if (statusFilter === 'Facturado' && v.status !== 'Facturado' && v.status !== 'Completado') return false;
         if (statusFilter === 'Anulado' && v.status !== 'Anulado') return false;
-        if (statusFilter === 'Pendiente' && v.status !== 'Pendiente') return false;
+        if (statusFilter === 'Pendiente' && !isLobbyPendingStatus(v.status)) return false;
       }
 
       // Payment method filter
@@ -518,7 +537,7 @@ export default function InvoiceHistory() {
         if (paymentFilter === 'Efectivo' && (breakdown.efectivo <= 0 || breakdown.displayMethod === 'Mixto')) return false;
         if (paymentFilter === 'Tarjeta' && (breakdown.tarjeta <= 0 || breakdown.displayMethod === 'Mixto')) return false;
         if (paymentFilter === 'Transferencia' && (breakdown.transferencia <= 0 || breakdown.displayMethod === 'Mixto')) return false;
-        if (paymentFilter === 'Membresía' && !breakdown.isPlanBeauty) return false;
+        if ((paymentFilter === 'Membresía' || paymentFilter === 'Plan Beauty') && !breakdown.isPlanBeauty) return false;
         if (paymentFilter === 'Mixto' && breakdown.displayMethod !== 'Mixto') return false;
         if (paymentFilter === 'Gift Card' && breakdown.displayMethod !== 'Gift Card') return false;
       }
@@ -603,6 +622,7 @@ export default function InvoiceHistory() {
   const processedVisits = useMemo(() => {
     return filteredVisits.map(visit => {
       const isVoided = visit.status === 'Anulado';
+      const isPendingLobby = isLobbyPendingStatus(visit.status);
       const timing = getVisitTiming(visit);
       const breakdown = getPaymentBreakdown(visit);
 
@@ -634,8 +654,10 @@ export default function InvoiceHistory() {
       }
 
       let displayService = sNames.join(' + ');
-      if (!displayService || displayService === 'Ticket en Construcción') {
-        displayService = breakdown.isPlanBeauty ? 'Lavado y Secado (Membresía)' : 'Servicio General';
+      if (!displayService || displayService === 'Ticket en Construcción' || displayService === 'Servicio en preparación') {
+        displayService = isPendingLobby
+          ? 'Cliente en espera (Lobby)'
+          : (breakdown.isPlanBeauty ? 'Lavado y Secado (Membresía)' : 'Servicio General');
       }
 
       return {
@@ -645,7 +667,8 @@ export default function InvoiceHistory() {
         _itemsList: itemsList,
         _staffDisplay: staffDisplay,
         _displayService: displayService,
-        _isVoided: isVoided
+        _isVoided: isVoided,
+        _isPendingLobby: isPendingLobby
       };
     });
   }, [filteredVisits]);
@@ -678,6 +701,8 @@ export default function InvoiceHistory() {
       if (isVoid) {
         voidedCount += 1;
         voidedAmount += amt;
+      } else if (v._isPendingLobby) {
+        // Tickets en espera (Lobby) aún no son facturas emitidas ni canjes de membresía
       } else {
         activeCount += 1;
         totalCash += breakdown.efectivo;
@@ -823,8 +848,10 @@ export default function InvoiceHistory() {
           else if (v.servicios !== 'Ticket en Construcción' && v.servicios !== 'Servicio en preparación') displayService = String(v.servicios);
         } catch (e) {}
       }
-      if (!displayService || displayService === 'Ticket en Construcción') {
-        displayService = breakdown.isPlanBeauty ? 'Lavado y Secado (Membresía)' : 'Servicio General';
+      if (!displayService || displayService === 'Ticket en Construcción' || displayService === 'Servicio en preparación') {
+        displayService = breakdown.isPendingLobby
+          ? 'Cliente en espera (Lobby)'
+          : (breakdown.isPlanBeauty ? 'Lavado y Secado (Membresía)' : 'Servicio General');
       }
 
       excelRows.push([
@@ -842,7 +869,7 @@ export default function InvoiceHistory() {
         breakdown.tarjeta,
         breakdown.transferencia,
         breakdown.total,
-        v.status || 'Facturado',
+        breakdown.isPendingLobby ? 'En espera (Lobby)' : (v.status || 'Facturado'),
         v.void_reason ? `Anulado por ${v.voided_by || 'Admin'}: ${v.void_reason}` : ''
       ]);
     });
@@ -1292,7 +1319,11 @@ export default function InvoiceHistory() {
 
                       {/* METODO BADGE */}
                       <td style={{ padding: '0.55rem 0.65rem', whiteSpace: 'nowrap' }}>
-                        {breakdown.isPlanBeauty ? (
+                        {breakdown.isPendingLobby ? (
+                          <span style={{ background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', padding: '2px 6px', borderRadius: '5px', fontSize: '0.65rem', fontWeight: 800 }}>
+                            ⏳ En espera
+                          </span>
+                        ) : breakdown.isPlanBeauty ? (
                           <span style={{ background: '#fdf2f8', color: '#be185d', border: '1px solid #fbcfe8', padding: '2px 6px', borderRadius: '5px', fontSize: '0.65rem', fontWeight: 800 }}>
                             💎 Membresía
                           </span>
@@ -1336,7 +1367,11 @@ export default function InvoiceHistory() {
 
                       {/* COLUMNA 4: TOTAL FACTURADO (RD$) */}
                       <td style={{ padding: '0.55rem 0.65rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        {breakdown.isPlanBeauty ? (
+                        {breakdown.isPendingLobby ? (
+                          <span style={{ color: '#b45309', fontWeight: 800, fontSize: '0.7rem' }}>
+                            ⏳ Cliente en espera
+                          </span>
+                        ) : breakdown.isPlanBeauty ? (
                           <span style={{ color: '#be185d', fontWeight: 800, fontSize: '0.7rem' }}>
                             💎 Membresía
                           </span>
@@ -1352,6 +1387,10 @@ export default function InvoiceHistory() {
                         {isVoided ? (
                           <span style={{ background: '#fee2e2', color: '#991b1b', border: '1px solid #fca5a5', padding: '2px 5px', borderRadius: '4px', fontSize: '0.625rem', fontWeight: 800 }}>
                             🚫 ANULADA
+                          </span>
+                        ) : (visit._isPendingLobby || breakdown.isPendingLobby) ? (
+                          <span style={{ background: '#fef3c7', color: '#b45309', border: '1px solid #fcd34d', padding: '2px 5px', borderRadius: '4px', fontSize: '0.625rem', fontWeight: 800 }}>
+                            ⏳ En espera (Lobby)
                           </span>
                         ) : (
                           <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #bbf7d0', padding: '2px 5px', borderRadius: '4px', fontSize: '0.625rem', fontWeight: 800 }}>
@@ -1741,8 +1780,10 @@ export default function InvoiceHistory() {
                       } catch (e) {}
 
                       let displayService = sNames.join(' + ');
-                      if (!displayService || displayService === 'Ticket en Construcción') {
-                        displayService = b.isPlanBeauty ? 'Lavado y Secado (Membresía)' : (v.servicios || 'Servicio General');
+                      if (!displayService || displayService === 'Ticket en Construcción' || displayService === 'Servicio en preparación') {
+                        displayService = b.isPendingLobby
+                          ? 'Cliente en espera (Lobby)'
+                          : (b.isPlanBeauty ? 'Lavado y Secado (Membresía)' : (v.servicios || 'Servicio General'));
                       }
 
                       return (
@@ -1758,8 +1799,8 @@ export default function InvoiceHistory() {
                           <td style={{ padding: '4px 5px', textAlign: 'right' }}>{b.efectivo > 0 ? b.efectivo.toFixed(2) : '-'}</td>
                           <td style={{ padding: '4px 5px', textAlign: 'right' }}>{b.tarjeta > 0 ? b.tarjeta.toFixed(2) : '-'}</td>
                           <td style={{ padding: '4px 5px', textAlign: 'right' }}>{b.transferencia > 0 ? b.transferencia.toFixed(2) : '-'}</td>
-                          <td style={{ padding: '4px 5px', textAlign: 'right', fontWeight: 800 }}>{b.isPlanBeauty ? 'Membresía' : `RD$ ${b.total.toFixed(2)}`}</td>
-                          <td style={{ padding: '4px 5px', textAlign: 'center' }}>{isV ? 'ANULADA' : 'OK'}</td>
+                          <td style={{ padding: '4px 5px', textAlign: 'right', fontWeight: 800 }}>{b.isPendingLobby ? 'En espera' : (b.isPlanBeauty ? 'Membresía' : `RD$ ${b.total.toFixed(2)}`)}</td>
+                          <td style={{ padding: '4px 5px', textAlign: 'center' }}>{isV ? 'ANULADA' : (b.isPendingLobby ? 'EN ESPERA' : 'OK')}</td>
                         </tr>
                       );
                     })}
