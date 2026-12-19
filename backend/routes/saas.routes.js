@@ -197,6 +197,29 @@ function createSaasRouter(pool, options = {}) {
           COALESCE(t.plan_id, ts.saas_plan_id, sp.id) as plan_id,
           COALESCE(sp.code, ts.plan_code, 'PRINCIPAL') as plan_code,
           COALESCE(ts.status, t.status) as subscription_status,
+          ts.started_at as subscription_started_at,
+          ts.current_period_start as subscription_period_start,
+          ts.current_period_end as subscription_period_end,
+          COALESCE(ts.cancel_at_period_end, FALSE) as cancel_at_period_end,
+          COALESCE(ts.auto_renew, TRUE) as auto_renew,
+          ts.billing_cycle as billing_cycle,
+          ts.updated_at as subscription_updated_at,
+          (
+            SELECT tse.created_at
+            FROM tenant_subscription_events tse
+            WHERE tse.tenant_id = t.id
+              AND (LOWER(COALESCE(tse.new_status, '')) IN ('cancelled', 'canceled') OR LOWER(COALESCE(tse.reason, '')) LIKE '%cancel%')
+            ORDER BY tse.created_at DESC
+            LIMIT 1
+          ) as cancelled_requested_at,
+          (
+            SELECT tse.reason
+            FROM tenant_subscription_events tse
+            WHERE tse.tenant_id = t.id
+              AND (LOWER(COALESCE(tse.new_status, '')) IN ('cancelled', 'canceled') OR LOWER(COALESCE(tse.reason, '')) LIKE '%cancel%')
+            ORDER BY tse.created_at DESC
+            LIMIT 1
+          ) as cancel_reason,
           sp.name as plan_name,
           sp.slug as plan_slug,
           COALESCE(sp.price_per_branch, sp.price_monthly, 0) as plan_price,
@@ -269,8 +292,19 @@ function createSaasRouter(pool, options = {}) {
           dgiiStatus.enabled || (modulesObj.dgii_ecf !== undefined ? modulesObj.dgii_ecf : row.has_dgii_ecf)
         );
 
+        const tenantStatusLower = String(row.status || '').toLowerCase();
+        const subStatusLower = String(row.subscription_status || '').toLowerCase();
+        const periodEndMs = row.subscription_period_end ? new Date(row.subscription_period_end).getTime() : NaN;
+        const hasFuturePeriodEnd = Number.isFinite(periodEndMs) && periodEndMs > Date.now();
+        const isCancelledFlag = Boolean(row.cancel_at_period_end) || ['cancelled', 'canceled'].includes(subStatusLower);
+        const isCancellingAtPeriodEnd = Boolean(isCancelledFlag && hasFuturePeriodEnd && tenantStatusLower !== 'suspended');
+        const isEffectivelyCancelled = Boolean((['cancelled', 'canceled'].includes(subStatusLower) || tenantStatusLower === 'cancelled') && !hasFuturePeriodEnd);
+
         return {
           ...row,
+          activated_at: row.subscription_started_at || row.created_at || null,
+          is_cancelling_at_period_end: isCancellingAtPeriodEnd,
+          is_effectively_cancelled: isEffectivelyCancelled,
           plan_name: row.plan_name || (isPrincipal ? 'Plan Principal' : row.plan_code),
           plan_price: resolvedPlanPrice,
           plan_price_per_branch: resolvedPlanPrice,

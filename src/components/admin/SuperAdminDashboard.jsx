@@ -48,6 +48,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   const [branchPage, setBranchPage] = useState(1);
   const [contactSearch, setContactSearch] = useState('');
   const [contactPage, setContactPage] = useState(1);
+  const [tenantStatusFilter, setTenantStatusFilter] = useState('all'); // 'all' | 'active' | 'cancelling' | 'pending' | 'past_due' | 'suspended' | 'cancelled'
   const [addonRequests, setAddonRequests] = useState([]);
   const PAGE_SIZE = 10;
 
@@ -964,7 +965,42 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
     setIsPlanModalOpen(true);
   };
 
+  const formatShortDate = (iso) => {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toLocaleDateString('es-DO', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      timeZone: 'America/Santo_Domingo',
+    });
+  };
+
+  const getTenantLifecycleInfo = (t) => {
+    const st = String(t?.status || '').toLowerCase();
+    const subSt = String(t?.subscription_status || '').toLowerCase();
+    const periodEndMs = t?.subscription_period_end ? new Date(t.subscription_period_end).getTime() : NaN;
+    const hasFuturePeriodEnd = Number.isFinite(periodEndMs) && periodEndMs > Date.now();
+    const isCancelling = Boolean(
+      t?.is_cancelling_at_period_end ||
+      ((t?.cancel_at_period_end || ['cancelled', 'canceled'].includes(subSt)) && hasFuturePeriodEnd && st !== 'suspended')
+    );
+    const isCancelled = Boolean(
+      t?.is_effectively_cancelled ||
+      ((['cancelled', 'canceled'].includes(subSt) || st === 'cancelled') && !hasFuturePeriodEnd)
+    );
+    return { st, subSt, isCancelling, isCancelled, hasFuturePeriodEnd };
+  };
+
   const filteredTenants = tenants.filter(t => {
+    const { st, isCancelling, isCancelled } = getTenantLifecycleInfo(t);
+    if (tenantStatusFilter !== 'all') {
+      if (tenantStatusFilter === 'cancelling' && !isCancelling) return false;
+      else if (tenantStatusFilter === 'cancelled' && !isCancelled) return false;
+      else if (tenantStatusFilter === 'active' && (st !== 'active' || isCancelling || isCancelled)) return false;
+      else if (!['cancelling', 'cancelled', 'active'].includes(tenantStatusFilter) && st !== tenantStatusFilter) return false;
+    }
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -1519,25 +1555,51 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
               </p>
             </div>
 
-            <div style={{ position: 'relative', width: '320px' }}>
-              <Search size={17} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
-              <input
-                type="text"
-                placeholder="Buscar por empresa, correo o vendedor..."
-                value={search}
-                onChange={(e) => { setSearch(e.target.value); setTenantPage(1); }}
+            <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <select
+                value={tenantStatusFilter}
+                onChange={(e) => { setTenantStatusFilter(e.target.value); setTenantPage(1); }}
                 style={{
-                  width: '100%',
                   background: '#f8fafc',
                   border: '1.5px solid #cbd5e1',
                   borderRadius: '10px',
-                  padding: '0.6rem 0.85rem 0.6rem 2.4rem',
+                  padding: '0.58rem 0.8rem',
                   color: '#0f172a',
-                  fontSize: '0.875rem',
-                  fontWeight: '500',
-                  outline: 'none'
+                  fontSize: '0.84rem',
+                  fontWeight: '700',
+                  outline: 'none',
+                  cursor: 'pointer'
                 }}
-              />
+              >
+                <option value="all">Todos los estados</option>
+                <option value="active">Activos</option>
+                <option value="cancelling">En proceso de cancelación</option>
+                <option value="pending">Pendiente de pago</option>
+                <option value="past_due">Pago vencido</option>
+                <option value="suspended">Suspendidos</option>
+                <option value="cancelled">Cancelados</option>
+              </select>
+
+              <div style={{ position: 'relative', width: '300px' }}>
+                <Search size={17} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
+                <input
+                  type="text"
+                  placeholder="Buscar por empresa, correo o vendedor..."
+                  value={search}
+                  onChange={(e) => { setSearch(e.target.value); setTenantPage(1); }}
+                  style={{
+                    width: '100%',
+                    background: '#f8fafc',
+                    border: '1.5px solid #cbd5e1',
+                    borderRadius: '10px',
+                    padding: '0.6rem 0.85rem 0.6rem 2.4rem',
+                    color: '#0f172a',
+                    fontSize: '0.875rem',
+                    fontWeight: '500',
+                    outline: 'none'
+                  }}
+                />
+              </div>
             </div>
           </div>
 
@@ -1594,6 +1656,22 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                               {t.email}
                             </span>
                           </div>
+                          {(() => {
+                            const { isCancelling } = getTenantLifecycleInfo(t);
+                            const activatedStr = formatShortDate(t.activated_at || t.subscription_started_at || t.created_at);
+                            const periodEndStr = formatShortDate(t.subscription_period_end);
+                            if (!activatedStr && !periodEndStr) return null;
+                            return (
+                              <div style={{ marginTop: '0.28rem', fontSize: '0.71rem', color: '#64748b', display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                {activatedStr && <span>Activada: <strong style={{ color: '#334155' }}>{activatedStr}</strong></span>}
+                                {periodEndStr && (
+                                  <span style={{ color: isCancelling ? '#c2410c' : '#64748b' }}>
+                                    · {isCancelling ? 'Acceso hasta' : 'Renueva'}: <strong>{periodEndStr}</strong>
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
 
                         {/* Vendedor que gestionó el alta */}
@@ -1828,31 +1906,52 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         {/* Estado */}
                         <td style={{ padding: '1.15rem 1rem', textAlign: 'center' }}>
                           {(() => {
-                            const st = String(t.status || '').toLowerCase();
-                            const badgeCfg = st === 'active'
-                              ? { label: 'Activo', bg: '#ecfdf5', border: '#a7f3d0', color: '#047857' }
-                              : st === 'pending'
-                                ? { label: 'Pendiente de pago', bg: '#fffbeb', border: '#fde68a', color: '#b45309' }
-                                : st === 'past_due'
-                                  ? { label: 'Pago vencido', bg: '#fff7ed', border: '#fed7aa', color: '#c2410c' }
-                                  : st === 'cancelled'
-                                    ? { label: 'Cancelado', bg: '#f1f5f9', border: '#cbd5e1', color: '#475569' }
-                                    : { label: 'Suspendido', bg: '#fff1f2', border: '#fecdd3', color: '#be123c' };
+                            const { st, isCancelling, isCancelled } = getTenantLifecycleInfo(t);
+                            const periodEndStr = formatShortDate(t.subscription_period_end);
+                            const cancelDateStr = formatShortDate(t.cancelled_requested_at || t.subscription_updated_at);
+                            const badgeCfg = isCancelling
+                              ? { label: 'En proceso de cancelación', bg: '#fff7ed', border: '#fb923c', color: '#c2410c' }
+                              : isCancelled
+                                ? { label: 'Cancelado', bg: '#f1f5f9', border: '#cbd5e1', color: '#475569' }
+                                : st === 'active'
+                                  ? { label: 'Activo', bg: '#ecfdf5', border: '#a7f3d0', color: '#047857' }
+                                  : st === 'pending'
+                                    ? { label: 'Pendiente de pago', bg: '#fffbeb', border: '#fde68a', color: '#b45309' }
+                                    : st === 'past_due'
+                                      ? { label: 'Pago vencido', bg: '#fff7ed', border: '#fed7aa', color: '#c2410c' }
+                                      : { label: 'Suspendido', bg: '#fff1f2', border: '#fecdd3', color: '#be123c' };
                             return (
-                              <span style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '0.35rem',
-                                padding: '0.25rem 0.7rem',
-                                borderRadius: '20px',
-                                fontSize: '0.75rem',
-                                fontWeight: '800',
-                                background: badgeCfg.bg,
-                                border: `1px solid ${badgeCfg.border}`,
-                                color: badgeCfg.color
-                              }}>
-                                {badgeCfg.label}
-                              </span>
+                              <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '0.2rem' }}>
+                                <span
+                                  title={isCancelling && t.cancel_reason ? t.cancel_reason : undefined}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.35rem',
+                                    padding: '0.25rem 0.7rem',
+                                    borderRadius: '20px',
+                                    fontSize: '0.73rem',
+                                    fontWeight: '800',
+                                    background: badgeCfg.bg,
+                                    border: `1px solid ${badgeCfg.border}`,
+                                    color: badgeCfg.color,
+                                    whiteSpace: 'nowrap'
+                                  }}
+                                >
+                                  {badgeCfg.label}
+                                </span>
+                                {isCancelling && (
+                                  <span style={{ fontSize: '0.68rem', color: '#9a3412', fontWeight: '600', whiteSpace: 'nowrap' }}>
+                                    {periodEndStr ? `Hasta ${periodEndStr}` : ''}
+                                    {cancelDateStr ? `${periodEndStr ? ' · ' : ''}Cancelada ${cancelDateStr}` : ''}
+                                  </span>
+                                )}
+                                {!isCancelling && !isCancelled && st === 'active' && t.auto_renew === false && (
+                                  <span style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: '600', whiteSpace: 'nowrap' }}>
+                                    Sin auto-renovación
+                                  </span>
+                                )}
+                              </div>
                             );
                           })()}
                         </td>
