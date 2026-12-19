@@ -43,7 +43,7 @@ function createMarketingRouter(pool) {
         };
       case 'pending_payment':
         return {
-          clause: ` AND c.id::text IN (SELECT DISTINCT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND (status IN ('Past Due', 'Overdue', 'Pending_Retry') OR auto_billing_enabled = 0))`,
+          clause: ` AND c.id::text IN (SELECT DISTINCT client_id::text FROM contracts WHERE tenant_id = ? AND client_id IS NOT NULL AND (status IN ('Past Due', 'Overdue', 'Pending_Retry') OR auto_billing_enabled = FALSE))`,
           params: [tenantId],
         };
       case 'tenure_3m':
