@@ -238,6 +238,16 @@ const PREDEFINED_ROLE_TEMPLATES = Object.freeze([
     },
   },
   {
+    template_key: 'client_registrar',
+    template_version: 1,
+    nombre: 'Registro de Clientes',
+    description: 'Solo registro y consulta de clientes con tablero de frases motivacionales (como Recepción), sin acceso a ventas, caja, facturación, edición ni reportes.',
+    permissions: {
+      'clients.view': true,
+      'clients.create': true,
+    },
+  },
+  {
     template_key: 'inventory_manager',
     template_version: 1,
     nombre: 'Encargado de inventario',

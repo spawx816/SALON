@@ -2,7 +2,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { BrowserRouter as Router, Routes, Route, Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
+import {
   LayoutDashboard, Users, Calendar, LogOut, Menu, X, CreditCard,
   FileSignature, PieChart, Bell, Settings, User, TrendingUp, Mail, Gift, Search, MapPin,
   Sparkles, Star, UserPlus, Clock, Phone, Percent, Receipt, Wallet, BadgePercent,
@@ -196,7 +196,7 @@ const AppContent = () => {
       if (!blocked) {
         try {
           localStorage.setItem(LOCK_KEY, JSON.stringify({ tabId, ts: Date.now() }));
-        } catch {}
+        } catch { }
       }
     }, 3000);
 
@@ -208,7 +208,7 @@ const AppContent = () => {
           if (!parsed || parsed.tabId === tabId) {
             localStorage.removeItem(LOCK_KEY);
           }
-        } catch {}
+        } catch { }
       }
     };
 
@@ -221,7 +221,7 @@ const AppContent = () => {
       window.removeEventListener('pagehide', releaseTabLock);
       releaseTabLock();
       if (bc) {
-        try { bc.close(); } catch {}
+        try { bc.close(); } catch { }
       }
     };
   }, [user?.id, isKioskOnlyForLock, location.pathname]);
@@ -264,11 +264,37 @@ const AppContent = () => {
 
   // Clientes/CRM está incluido en el Plan Principal (feature canónico `clients`). Se bloquea solo si la suscripción está suspendida.
   const hasClients = Boolean(!isSuperAdmin && !isSuspended && (hasFeature('clients') || hasProPlan));
+  const canCreateClients = isAdmin || hasUiPermission(user, 'clients.create', 'clients.edit');
+  const canViewClients = isAdmin || hasUiPermission(user, 'clients.view', 'clients.create', 'clients.edit');
+  const hasNonClientSalesAccess = Boolean(
+    isAdmin ||
+    hasUiPermission(
+      user,
+      'pos.visits.view', 'pos.visits.create',
+      'pos.cash_registers.view', 'pos.cash_registers.manage',
+      'pos.discounts.apply',
+      'pos.invoices.view', 'pos.invoices.void',
+      'services.view', 'services.manage',
+      'inventory.view', 'inventory.manage',
+      'marketing.view', 'marketing.manage'
+    )
+  );
+  const isClientOnlyProfile = Boolean(
+    !isSuperAdmin &&
+    !isAdmin &&
+    !isClient &&
+    !isAccountant &&
+    (
+      user?.role_template_key === 'client_registrar' ||
+      (canViewClients && !hasNonClientSalesAccess && !canViewAnalytics && !canAccessAccounting && !canViewPayroll && !canViewSecurity)
+    )
+  );
   const isReceptionProfile = Boolean(
     !isAdmin &&
     !isClient &&
     !isAccountant &&
     (
+      isClientOnlyProfile ||
       user?.role?.toLowerCase()?.includes('recep') ||
       user?.role_name?.toLowerCase()?.includes('recep') ||
       user?.role?.toLowerCase() === 'cajero' ||
@@ -281,12 +307,12 @@ const AppContent = () => {
   const isDashboard = location.pathname === '/' && Boolean(user) && !isClient;
 
   const publicIndexablePaths = [
-    '/', '/plan-de-belleza', '/como-funciona', '/beneficios', 
-    '/salones', '/preguntas-frecuentes', '/contacto', 
-    '/terminos-y-condiciones', '/politica-de-privacidad', 
+    '/', '/plan-de-belleza', '/como-funciona', '/beneficios',
+    '/salones', '/preguntas-frecuentes', '/contacto',
+    '/terminos-y-condiciones', '/politica-de-privacidad',
     '/cancelacion-y-reembolsos', '/regalar'
   ];
-  
+
   const isPublicRoute = publicIndexablePaths.some(p => location.pathname === p || (p === '/salones' && location.pathname.startsWith('/salones/'))) ||
     location.pathname === '/login' || location.pathname === '/registro' || location.pathname === '/encuesta' || location.pathname === '/activar' || location.pathname === '/asistencia' || location.pathname === '/restablecer-contrasena';
 
@@ -302,7 +328,7 @@ const AppContent = () => {
   // Auto-scroll to top and manage SEO robots on route change
   useEffect(() => {
     window.scrollTo(0, 0);
-    
+
     const robotsMeta = document.getElementById('robots-meta');
     if (robotsMeta) {
       const isIndexable = publicIndexablePaths.some(p => location.pathname === p || (p === '/salones' && location.pathname.startsWith('/salones/')));
@@ -409,7 +435,7 @@ const AppContent = () => {
         </Suspense>
       );
     }
-    
+
     if (location.pathname === '/restablecer-contrasena') {
       return (
         <Suspense fallback={<WorkspaceSkeleton />}>
@@ -428,9 +454,9 @@ const AppContent = () => {
     }
 
     const isMarketingRoute = [
-      '/plan-de-belleza', '/como-funciona', '/beneficios', 
-      '/salones', '/preguntas-frecuentes', '/contacto', 
-      '/terminos-y-condiciones', '/politica-de-privacidad', 
+      '/plan-de-belleza', '/como-funciona', '/beneficios',
+      '/salones', '/preguntas-frecuentes', '/contacto',
+      '/terminos-y-condiciones', '/politica-de-privacidad',
       '/cancelacion-y-reembolsos'
     ].some(p => location.pathname === p || location.pathname.startsWith('/salones/'));
 
@@ -607,7 +633,7 @@ const AppContent = () => {
 
   return (
     <div className={`canvas-layout ${isMobileMenuOpen ? 'mobile-menu-open' : ''}`}>
-      
+
       {/* Mobile Toggle Button */}
       <button className="mobile-toggle" onClick={toggleMobileMenu}>
         {isMobileMenuOpen ? <X size={24} /> : <Menu size={24} />}
@@ -754,7 +780,7 @@ const AppContent = () => {
               <SidebarLink to="/mis-servicios" icon={Sparkles} label="Mis Servicios" active={location.pathname === '/mis-servicios'} onClick={closeMobileMenu} />
               <SidebarLink to="/regalar" icon={Gift} label="Regalar" active={location.pathname === '/regalar'} onClick={closeMobileMenu} />
               <div style={{ position: 'relative' }}>
-              <SidebarLink to="/encuesta" icon={Star} label="Encuesta" active={location.pathname === '/encuesta'} onClick={closeMobileMenu} />
+                <SidebarLink to="/encuesta" icon={Star} label="Encuesta" active={location.pathname === '/encuesta'} onClick={closeMobileMenu} />
               </div>
             </>
           ) : (
@@ -765,9 +791,33 @@ const AppContent = () => {
                   <SidebarLink to="/" icon={LayoutDashboard} label={t('menu.dashboard')} active={location.pathname === '/'} onClick={closeMobileMenu} />
                 </>
               )}
-              
+
+              {/* Navegación directa para rol solo Clientes / Registro de Clientes */}
+              {isClientOnlyProfile && hasClients && (
+                <>
+                  {canCreateClients && (
+                    <SidebarLink
+                      to="/registro-cliente"
+                      icon={UserPlus}
+                      label="Registrar Cliente"
+                      active={location.pathname === '/registro-cliente'}
+                      onClick={closeMobileMenu}
+                    />
+                  )}
+                  {canViewClients && (
+                    <SidebarLink
+                      to="/clientes"
+                      icon={Users}
+                      label="Clientes"
+                      active={isClientsActive}
+                      onClick={closeMobileMenu}
+                    />
+                  )}
+                </>
+              )}
+
               {/* Menú Desplegable Ventas */}
-              {!isAccountant && (isAdmin || (user?.permissions && (user.permissions.process_payments || user.permissions.record_visits || user.permissions.view_invoices || user.permissions.manage_discounts || user.permissions.manage_salons || user.permissions.manage_services || user.permissions.manage_clients || user.permissions.manage_inventory || user.permissions.manage_marketing))) && (
+              {!isClientOnlyProfile && !isAccountant && (isAdmin || canViewClients || (user?.permissions && (user.permissions.process_payments || user.permissions.record_visits || user.permissions.view_invoices || user.permissions.manage_discounts || user.permissions.manage_salons || user.permissions.manage_services || user.permissions.manage_clients || user.permissions.manage_inventory || user.permissions.manage_marketing))) && (
                 <div style={{ margin: '0.2rem 0' }}>
                   <button
                     type="button"
@@ -783,9 +833,9 @@ const AppContent = () => {
 
                   {/* Submenú de Ventas */}
                   {isSalesOpen && (
-                    <div style={{ 
-                      marginLeft: '1.25rem', 
-                      paddingLeft: '0.65rem', 
+                    <div style={{
+                      marginLeft: '1.25rem',
+                      paddingLeft: '0.65rem',
                       borderLeft: '2px solid rgba(16,185,129,0.4)',
                       marginTop: '0.35rem',
                       marginBottom: '0.35rem',
@@ -794,42 +844,42 @@ const AppContent = () => {
                       gap: '0.25rem'
                     }}>
                       {(isAdmin || (user?.permissions && (user.permissions.process_payments || user.permissions.record_visits))) && (
-                        <SidebarLink 
-                          to="/visitas" 
-                          icon={Calendar} 
-                          label="Cobro y Ventas (POS)" 
-                          active={location.pathname === '/visitas'} 
-                          onClick={closeMobileMenu} 
+                        <SidebarLink
+                          to="/visitas"
+                          icon={Calendar}
+                          label="Cobro y Ventas (POS)"
+                          active={location.pathname === '/visitas'}
+                          onClick={closeMobileMenu}
                         />
                       )}
                       {(isAdmin || (user?.permissions && (user.permissions.process_payments || user.permissions.manage_salons))) && (
-                        <SidebarLink 
-                          to="/cajas" 
-                          icon={Wallet} 
-                          label="Cajas Registradoras" 
-                          active={location.pathname === '/cajas'} 
-                          onClick={closeMobileMenu} 
+                        <SidebarLink
+                          to="/cajas"
+                          icon={Wallet}
+                          label="Cajas Registradoras"
+                          active={location.pathname === '/cajas'}
+                          onClick={closeMobileMenu}
                         />
                       )}
                       {(isAdmin || user?.permissions?.view_invoices) && (
-                        <SidebarLink 
-                          to="/facturas" 
-                          icon={Receipt} 
-                          label="Historial de Facturas" 
-                          active={location.pathname === '/facturas'} 
-                          onClick={closeMobileMenu} 
+                        <SidebarLink
+                          to="/facturas"
+                          icon={Receipt}
+                          label="Historial de Facturas"
+                          active={location.pathname === '/facturas'}
+                          onClick={closeMobileMenu}
                         />
                       )}
                       {(isAdmin || (user?.permissions && user.permissions.manage_services)) && (
-                        <SidebarLink 
-                          to="/servicios" 
-                          icon={Sparkles} 
-                          label="Catálogo" 
-                          active={location.pathname === '/servicios'} 
-                          onClick={closeMobileMenu} 
+                        <SidebarLink
+                          to="/servicios"
+                          icon={Sparkles}
+                          label="Catálogo"
+                          active={location.pathname === '/servicios'}
+                          onClick={closeMobileMenu}
                         />
                       )}
-                      {hasClients && (isAdmin || user?.permissions?.manage_clients) && (
+                      {hasClients && canViewClients && (
                         <SidebarLink
                           to="/clientes"
                           icon={Users}
@@ -848,12 +898,12 @@ const AppContent = () => {
                         />
                       )}
                       {(isAdmin || user?.permissions?.manage_marketing) && (
-                        <SidebarLink 
-                          to="/marketing" 
-                          icon={Mail} 
-                          label="Marketing" 
-                          active={location.pathname === '/marketing'} 
-                          onClick={closeMobileMenu} 
+                        <SidebarLink
+                          to="/marketing"
+                          icon={Mail}
+                          label="Marketing"
+                          active={location.pathname === '/marketing'}
+                          onClick={closeMobileMenu}
                         />
                       )}
                     </div>
@@ -863,113 +913,113 @@ const AppContent = () => {
 
               {/* Menú Desplegable Suscripciones (Exclusivo para Plan Pro) */}
               {hasProPlan && !isAccountant && (isAdmin || (user?.permissions && (
-                user.permissions.view_contracts || 
-                user.permissions.process_payments || 
+                user.permissions.view_contracts ||
+                user.permissions.process_payments ||
                 user.permissions.manage_surveys ||
                 user.permissions.manage_plans ||
                 user.permissions.manage_salons
               ))) && (
-                <div style={{ margin: '0.2rem 0' }}>
-                  <button
-                    type="button"
-                    onClick={() => setIsSubscriptionsOpen(!isSubscriptionsOpen)}
-                    className={`nav-dropdown-header ${isSubscriptionsActive ? 'active' : ''}`}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <Crown size={18} strokeWidth={isSubscriptionsActive ? 2.5 : 2} style={{ color: '#d4af37' }} />
-                      <span>Suscripciones</span>
-                    </div>
-                    {isSubscriptionsOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
-                  </button>
+                  <div style={{ margin: '0.2rem 0' }}>
+                    <button
+                      type="button"
+                      onClick={() => setIsSubscriptionsOpen(!isSubscriptionsOpen)}
+                      className={`nav-dropdown-header ${isSubscriptionsActive ? 'active' : ''}`}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                        <Crown size={18} strokeWidth={isSubscriptionsActive ? 2.5 : 2} style={{ color: '#d4af37' }} />
+                        <span>Suscripciones</span>
+                      </div>
+                      {isSubscriptionsOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
+                    </button>
 
-                  {/* Submenú de Suscripciones */}
-                  {isSubscriptionsOpen && (
-                    <div style={{ 
-                      marginLeft: '1.25rem', 
-                      paddingLeft: '0.65rem', 
-                      borderLeft: '2px solid rgba(212,175,55,0.4)',
-                      marginTop: '0.35rem',
-                      marginBottom: '0.35rem',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.25rem'
-                    }}>
-                      {(isAdmin || user?.permissions?.view_contracts) && (
-                        <SidebarLink 
-                          to="/contratos" 
-                          icon={FileSignature} 
-                          label="Contratos" 
-                          active={location.pathname === '/contratos'} 
-                          onClick={closeMobileMenu} 
+                    {/* Submenú de Suscripciones */}
+                    {isSubscriptionsOpen && (
+                      <div style={{
+                        marginLeft: '1.25rem',
+                        paddingLeft: '0.65rem',
+                        borderLeft: '2px solid rgba(212,175,55,0.4)',
+                        marginTop: '0.35rem',
+                        marginBottom: '0.35rem',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.25rem'
+                      }}>
+                        {(isAdmin || user?.permissions?.view_contracts) && (
+                          <SidebarLink
+                            to="/contratos"
+                            icon={FileSignature}
+                            label="Contratos"
+                            active={location.pathname === '/contratos'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {(isAdmin || user?.permissions?.process_payments) && (
+                          <SidebarLink
+                            to="/pagos"
+                            icon={CreditCard}
+                            label="Pagos"
+                            active={location.pathname === '/pagos'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {(isAdmin || user?.permissions?.manage_surveys) && (
+                          <SidebarLink
+                            to="/encuesta"
+                            icon={Star}
+                            label="Encuestas"
+                            active={location.pathname === '/encuesta'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {(isAdmin || user?.permissions?.manage_plans) && (
+                          <SidebarLink
+                            to="/planes"
+                            icon={PieChart}
+                            label="Planes de Membresía"
+                            active={location.pathname === '/planes'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {(isAdmin || user?.permissions?.manage_salons) && (
+                          <SidebarLink
+                            to="/sucursales"
+                            icon={MapPin}
+                            label="Sucursales"
+                            active={location.pathname === '/sucursales'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        <SidebarLink
+                          to="/regalos"
+                          icon={Gift}
+                          label="Gift Cards"
+                          active={location.pathname === '/regalos'}
+                          onClick={closeMobileMenu}
                         />
-                      )}
-                      {(isAdmin || user?.permissions?.process_payments) && (
-                        <SidebarLink 
-                          to="/pagos" 
-                          icon={CreditCard} 
-                          label="Pagos" 
-                          active={location.pathname === '/pagos'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {(isAdmin || user?.permissions?.manage_surveys) && (
-                        <SidebarLink 
-                          to="/encuesta" 
-                          icon={Star} 
-                          label="Encuestas" 
-                          active={location.pathname === '/encuesta'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {(isAdmin || user?.permissions?.manage_plans) && (
-                        <SidebarLink 
-                          to="/planes" 
-                          icon={PieChart} 
-                          label="Planes de Membresía" 
-                          active={location.pathname === '/planes'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {(isAdmin || user?.permissions?.manage_salons) && (
-                        <SidebarLink 
-                          to="/sucursales" 
-                          icon={MapPin} 
-                          label="Sucursales" 
-                          active={location.pathname === '/sucursales'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      <SidebarLink 
-                        to="/regalos" 
-                        icon={Gift} 
-                        label="Gift Cards" 
-                        active={location.pathname === '/regalos'} 
-                        onClick={closeMobileMenu} 
-                      />
-                      <button 
-                        type="button"
-                        onClick={() => { setIsGiftCardModalOpen(true); closeMobileMenu(); }}
-                        className="nav-link"
-                        style={{
-                          width: '100%',
-                          background: 'none',
-                          border: 'none',
-                          color: '#d4af37',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '0.75rem',
-                          textAlign: 'left',
-                          padding: '0.5rem 0.75rem'
-                        }}
-                      >
-                        <Gift size={18} />
-                        <span>Validar Gift Card</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
+                        <button
+                          type="button"
+                          onClick={() => { setIsGiftCardModalOpen(true); closeMobileMenu(); }}
+                          className="nav-link"
+                          style={{
+                            width: '100%',
+                            background: 'none',
+                            border: 'none',
+                            color: '#d4af37',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.75rem',
+                            textAlign: 'left',
+                            padding: '0.5rem 0.75rem'
+                          }}
+                        >
+                          <Gift size={18} />
+                          <span>Validar Gift Card</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* Menú Desplegable Equipo */}
               {!isAccountant && (isAdmin || (user?.permissions && (user.permissions.manage_staff || user.permissions.manage_attendance || user?.role_name?.toLowerCase()?.includes('recep')))) && (
@@ -988,9 +1038,9 @@ const AppContent = () => {
 
                   {/* Submenú de Equipo */}
                   {isTeamOpen && (
-                    <div style={{ 
-                      marginLeft: '1.25rem', 
-                      paddingLeft: '0.65rem', 
+                    <div style={{
+                      marginLeft: '1.25rem',
+                      paddingLeft: '0.65rem',
                       borderLeft: '2px solid rgba(56,189,248,0.4)',
                       marginTop: '0.35rem',
                       marginBottom: '0.35rem',
@@ -999,21 +1049,21 @@ const AppContent = () => {
                       gap: '0.25rem'
                     }}>
                       {(isAdmin || user?.permissions?.manage_staff) && (
-                        <SidebarLink 
-                          to="/equipo" 
-                          icon={Users} 
-                          label="Personal" 
-                          active={location.pathname === '/equipo'} 
-                          onClick={closeMobileMenu} 
+                        <SidebarLink
+                          to="/equipo"
+                          icon={Users}
+                          label="Personal"
+                          active={location.pathname === '/equipo'}
+                          onClick={closeMobileMenu}
                         />
                       )}
                       {(isAdmin || user?.permissions?.manage_attendance || user?.role_name?.toLowerCase()?.includes('recep')) && (
-                        <SidebarLink 
-                          to="/admin/asistencia" 
-                          icon={Clock} 
-                          label="Control de Asistencia" 
-                          active={location.pathname === '/admin/asistencia'} 
-                          onClick={closeMobileMenu} 
+                        <SidebarLink
+                          to="/admin/asistencia"
+                          icon={Clock}
+                          label="Control de Asistencia"
+                          active={location.pathname === '/admin/asistencia'}
+                          onClick={closeMobileMenu}
                         />
                       )}
                     </div>
@@ -1023,224 +1073,224 @@ const AppContent = () => {
             </>
           )}
 
-          {!isAccountant && (isAdmin || 
-            user?.permissions?.manage_staff || 
-            user?.permissions?.view_analytics || 
-            user?.permissions?.manage_salons || 
-            user?.permissions?.manage_marketing || 
+          {!isAccountant && (isAdmin ||
+            user?.permissions?.manage_staff ||
+            user?.permissions?.view_analytics ||
+            user?.permissions?.manage_salons ||
+            user?.permissions?.manage_marketing ||
             user?.permissions?.manage_security ||
             user?.permissions?.manage_commissions ||
             user?.role_name?.toLowerCase()?.includes('recep')) && (
-            <>
-              <p className="nav-group-title">{t('menu.admin')}</p>
-              
-              {/* Menú Desplegable Administración */}
-              {(isAdmin || canViewSecurity || hasUiPermission(user, 'branches.manage')) && (
-                <div style={{ margin: '0.2rem 0' }}>
-                  <button
-                    type="button"
-                    onClick={() => setIsAdministrationOpen(!isAdministrationOpen)}
-                    className={`nav-dropdown-header ${isAdministrationActive ? 'active' : ''}`}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <Shield size={18} strokeWidth={isAdministrationActive ? 2.5 : 2} style={{ color: isAdministrationActive ? '#a855f7' : 'inherit' }} />
-                      <span>Administración</span>
-                    </div>
-                    {isAdministrationOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
-                  </button>
+              <>
+                <p className="nav-group-title">{t('menu.admin')}</p>
 
-                  {/* Submenú de Administración */}
-                  {isAdministrationOpen && (
-                    <div style={{ 
-                      marginLeft: '1.25rem', 
-                      paddingLeft: '0.65rem', 
-                      borderLeft: '2px solid rgba(168,85,247,0.4)',
-                      marginTop: '0.35rem',
-                      marginBottom: '0.35rem',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.25rem'
-                    }}>
-                      {(isAdmin || user?.permissions?.manage_security) && (
-                        <SidebarLink 
-                          to="/seguridad?tab=users" 
-                          icon={UserCheck} 
-                          label="Usuarios" 
-                          active={location.pathname === '/seguridad' && (!location.search || location.search.includes('tab=users'))} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {(isAdmin || user?.permissions?.manage_security) && (
-                        <SidebarLink 
-                          to="/seguridad?tab=roles" 
-                          icon={Key} 
-                          label="Roles y Permisos" 
-                          active={location.pathname === '/seguridad' && location.search.includes('tab=roles')} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {(isAdmin || user?.permissions?.manage_security) && (
-                        <SidebarLink 
-                          to="/seguridad?tab=pin_settings" 
-                          icon={Shield} 
-                          label="Seguridad & PIN" 
-                          active={location.pathname === '/seguridad' && (location.search.includes('tab=pin_settings') || location.search.includes('tab=security') || location.search.includes('tab=monitoring') || location.search.includes('tab=access_control'))} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {isAdmin && (
-                        <SidebarLink 
-                          to="/sucursales" 
-                          icon={MapPin} 
-                          label="Sucursales" 
-                          active={location.pathname === '/sucursales'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {isAdmin && (
-                        <SidebarLink 
-                          to="/personalizacion" 
-                          icon={Palette} 
-                          label="Personalización & Plan" 
-                          active={location.pathname === '/personalizacion'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {isOwner && (
-                        <SidebarLink 
-                          to="/facturacion-saas" 
-                          icon={CreditCard} 
-                          label="Mi suscripción" 
-                          active={location.pathname === '/facturacion-saas' || location.pathname === '/billing'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                      {isAdmin && (
-                        <SidebarLink 
-                          to="/configuracion" 
-                          icon={Settings} 
-                          label="Configuración" 
-                          active={location.pathname === '/configuracion'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
+                {/* Menú Desplegable Administración */}
+                {(isAdmin || canViewSecurity || hasUiPermission(user, 'branches.manage')) && (
+                  <div style={{ margin: '0.2rem 0' }}>
+                    <button
+                      type="button"
+                      onClick={() => setIsAdministrationOpen(!isAdministrationOpen)}
+                      className={`nav-dropdown-header ${isAdministrationActive ? 'active' : ''}`}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                        <Shield size={18} strokeWidth={isAdministrationActive ? 2.5 : 2} style={{ color: isAdministrationActive ? '#a855f7' : 'inherit' }} />
+                        <span>Administración</span>
+                      </div>
+                      {isAdministrationOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
+                    </button>
 
-              {/* Menú Desplegable Nómina */}
-              {canViewPayroll && (
-                <div style={{ margin: '0.2rem 0' }}>
-                  <button
-                    type="button"
-                    onClick={() => setIsPayrollOpen(!isPayrollOpen)}
-                    className={`nav-dropdown-header ${isPayrollActive ? 'active' : ''}`}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <Wallet size={18} strokeWidth={isPayrollActive ? 2.5 : 2} />
-                      <span>Nómina</span>
-                    </div>
-                    {isPayrollOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
-                  </button>
+                    {/* Submenú de Administración */}
+                    {isAdministrationOpen && (
+                      <div style={{
+                        marginLeft: '1.25rem',
+                        paddingLeft: '0.65rem',
+                        borderLeft: '2px solid rgba(168,85,247,0.4)',
+                        marginTop: '0.35rem',
+                        marginBottom: '0.35rem',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.25rem'
+                      }}>
+                        {(isAdmin || user?.permissions?.manage_security) && (
+                          <SidebarLink
+                            to="/seguridad?tab=users"
+                            icon={UserCheck}
+                            label="Usuarios"
+                            active={location.pathname === '/seguridad' && (!location.search || location.search.includes('tab=users'))}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {(isAdmin || user?.permissions?.manage_security) && (
+                          <SidebarLink
+                            to="/seguridad?tab=roles"
+                            icon={Key}
+                            label="Roles y Permisos"
+                            active={location.pathname === '/seguridad' && location.search.includes('tab=roles')}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {(isAdmin || user?.permissions?.manage_security) && (
+                          <SidebarLink
+                            to="/seguridad?tab=pin_settings"
+                            icon={Shield}
+                            label="Seguridad & PIN"
+                            active={location.pathname === '/seguridad' && (location.search.includes('tab=pin_settings') || location.search.includes('tab=security') || location.search.includes('tab=monitoring') || location.search.includes('tab=access_control'))}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {isAdmin && (
+                          <SidebarLink
+                            to="/sucursales"
+                            icon={MapPin}
+                            label="Sucursales"
+                            active={location.pathname === '/sucursales'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {isAdmin && (
+                          <SidebarLink
+                            to="/personalizacion"
+                            icon={Palette}
+                            label="Personalización & Plan"
+                            active={location.pathname === '/personalizacion'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {isOwner && (
+                          <SidebarLink
+                            to="/facturacion-saas"
+                            icon={CreditCard}
+                            label="Mi suscripción"
+                            active={location.pathname === '/facturacion-saas' || location.pathname === '/billing'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {isAdmin && (
+                          <SidebarLink
+                            to="/configuracion"
+                            icon={Settings}
+                            label="Configuración"
+                            active={location.pathname === '/configuracion'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                  {/* Submenú de Nómina */}
-                  {isPayrollOpen && (
-                    <div style={{ 
-                      marginLeft: '1.25rem', 
-                      paddingLeft: '0.65rem', 
-                      borderLeft: '2px solid rgba(255,255,255,0.15)',
-                      marginTop: '0.35rem',
-                      marginBottom: '0.35rem',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.25rem'
-                    }}>
-                      <SidebarLink 
-                        to="/nomina" 
-                        icon={DollarSign} 
-                        label="Procesar Nómina" 
-                        active={location.pathname === '/nomina' && (!location.search || location.search.includes('tab=payroll'))} 
-                        onClick={closeMobileMenu} 
-                      />
-                      <SidebarLink 
-                        to="/nomina/historial" 
-                        icon={History} 
-                        label="Historial de Nóminas" 
-                        active={location.pathname === '/nomina/historial' || (location.pathname === '/nomina' && (location.search.includes('tab=historial') || location.search.includes('tab=historical')))} 
-                        onClick={closeMobileMenu} 
-                      />
-                      <SidebarLink 
-                        to="/nomina/regalias" 
-                        icon={Sparkles} 
-                        label="Regalías del Año" 
-                        active={location.pathname === '/nomina/regalias' || (location.pathname === '/nomina' && location.search.includes('tab=regalias'))} 
-                        onClick={closeMobileMenu} 
-                      />
-                      {(isAdmin || (user?.permissions && (user.permissions.manage_commissions || user.permissions.manage_staff))) && (
-                        <SidebarLink 
-                          to="/comisiones" 
-                          icon={Percent} 
-                          label="Comisiones" 
-                          active={location.pathname === '/comisiones'} 
-                          onClick={closeMobileMenu} 
+                {/* Menú Desplegable Nómina */}
+                {canViewPayroll && (
+                  <div style={{ margin: '0.2rem 0' }}>
+                    <button
+                      type="button"
+                      onClick={() => setIsPayrollOpen(!isPayrollOpen)}
+                      className={`nav-dropdown-header ${isPayrollActive ? 'active' : ''}`}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                        <Wallet size={18} strokeWidth={isPayrollActive ? 2.5 : 2} />
+                        <span>Nómina</span>
+                      </div>
+                      {isPayrollOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
+                    </button>
+
+                    {/* Submenú de Nómina */}
+                    {isPayrollOpen && (
+                      <div style={{
+                        marginLeft: '1.25rem',
+                        paddingLeft: '0.65rem',
+                        borderLeft: '2px solid rgba(255,255,255,0.15)',
+                        marginTop: '0.35rem',
+                        marginBottom: '0.35rem',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.25rem'
+                      }}>
+                        <SidebarLink
+                          to="/nomina"
+                          icon={DollarSign}
+                          label="Procesar Nómina"
+                          active={location.pathname === '/nomina' && (!location.search || location.search.includes('tab=payroll'))}
+                          onClick={closeMobileMenu}
                         />
-                      )}
-                      {(isAdmin || (user?.permissions && (user.permissions.manage_staff || user.permissions.manage_commissions))) && (
-                        <SidebarLink 
-                          to="/descuentos-empleados" 
-                          icon={BadgePercent} 
-                          label="Descuentos Empleados" 
-                          active={location.pathname === '/descuentos-empleados'} 
-                          onClick={closeMobileMenu} 
+                        <SidebarLink
+                          to="/nomina/historial"
+                          icon={History}
+                          label="Historial de Nóminas"
+                          active={location.pathname === '/nomina/historial' || (location.pathname === '/nomina' && (location.search.includes('tab=historial') || location.search.includes('tab=historical')))}
+                          onClick={closeMobileMenu}
                         />
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
+                        <SidebarLink
+                          to="/nomina/regalias"
+                          icon={Sparkles}
+                          label="Regalías del Año"
+                          active={location.pathname === '/nomina/regalias' || (location.pathname === '/nomina' && location.search.includes('tab=regalias'))}
+                          onClick={closeMobileMenu}
+                        />
+                        {(isAdmin || (user?.permissions && (user.permissions.manage_commissions || user.permissions.manage_staff))) && (
+                          <SidebarLink
+                            to="/comisiones"
+                            icon={Percent}
+                            label="Comisiones"
+                            active={location.pathname === '/comisiones'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                        {(isAdmin || (user?.permissions && (user.permissions.manage_staff || user.permissions.manage_commissions))) && (
+                          <SidebarLink
+                            to="/descuentos-empleados"
+                            icon={BadgePercent}
+                            label="Descuentos Empleados"
+                            active={location.pathname === '/descuentos-empleados'}
+                            onClick={closeMobileMenu}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-              
-              {/* Menú Desplegable Inteligencia de Negocios (BI) */}
-              {canViewAnalytics && (
-                <div style={{ margin: '0.2rem 0' }}>
-                  <button
-                    type="button"
-                    onClick={() => setIsBiOpen(!isBiOpen)}
-                    className={`nav-dropdown-header ${isBiActive ? 'active' : ''}`}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <TrendingUp size={18} strokeWidth={isBiActive ? 2.5 : 2} />
-                      <span>Inteligencia de Negocios</span>
-                    </div>
-                    {isBiOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
-                  </button>
 
-                  {/* Submenú de Inteligencia de Negocios - Solo Tablero BI Ejecutivo */}
-                  {isBiOpen && (
-                    <div style={{ 
-                      marginLeft: '1.25rem', 
-                      paddingLeft: '0.65rem', 
-                      borderLeft: '2px solid rgba(255,255,255,0.15)',
-                      marginTop: '0.35rem',
-                      marginBottom: '0.35rem',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '0.25rem'
-                    }}>
-                      <SidebarLink 
-                        to="/analitica?tab=bi_executive" 
-                        icon={Sparkles} 
-                        label="Tablero BI Ejecutivo" 
-                        active={location.pathname === '/analitica' && (location.search.includes('tab=bi_executive') || !location.search)} 
-                        onClick={closeMobileMenu} 
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          )}
+                {/* Menú Desplegable Inteligencia de Negocios (BI) */}
+                {canViewAnalytics && (
+                  <div style={{ margin: '0.2rem 0' }}>
+                    <button
+                      type="button"
+                      onClick={() => setIsBiOpen(!isBiOpen)}
+                      className={`nav-dropdown-header ${isBiActive ? 'active' : ''}`}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                        <TrendingUp size={18} strokeWidth={isBiActive ? 2.5 : 2} />
+                        <span>Inteligencia de Negocios</span>
+                      </div>
+                      {isBiOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
+                    </button>
+
+                    {/* Submenú de Inteligencia de Negocios - Solo Tablero BI Ejecutivo */}
+                    {isBiOpen && (
+                      <div style={{
+                        marginLeft: '1.25rem',
+                        paddingLeft: '0.65rem',
+                        borderLeft: '2px solid rgba(255,255,255,0.15)',
+                        marginTop: '0.35rem',
+                        marginBottom: '0.35rem',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.25rem'
+                      }}>
+                        <SidebarLink
+                          to="/analitica?tab=bi_executive"
+                          icon={Sparkles}
+                          label="Tablero BI Ejecutivo"
+                          active={location.pathname === '/analitica' && (location.search.includes('tab=bi_executive') || !location.search)}
+                          onClick={closeMobileMenu}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
 
           {/* Módulo Contable controlado por permisos granulares de Contabilidad */}
           {!isSuperAdmin && !isClient && canAccessAccounting && (
@@ -1262,9 +1312,9 @@ const AppContent = () => {
 
                 {/* Submenú de Contabilidad */}
                 {isAccountingOpen && (
-                  <div style={{ 
-                    marginLeft: '1.25rem', 
-                    paddingLeft: '0.65rem', 
+                  <div style={{
+                    marginLeft: '1.25rem',
+                    paddingLeft: '0.65rem',
                     borderLeft: '2px solid rgba(255,255,255,0.15)',
                     marginTop: '0.35rem',
                     marginBottom: '0.35rem',
@@ -1273,57 +1323,57 @@ const AppContent = () => {
                     gap: '0.25rem'
                   }}>
                     {(isAdmin || isAccountant || hasUiPermission(user, 'accounting.view', 'accounting.sequences.manage')) && (
-                      <SidebarLink 
-                        to="/secuencias-dgii" 
-                        icon={Receipt} 
-                        label="Secuencias DGII e-CF" 
-                        active={location.pathname === '/secuencias-dgii'} 
-                        onClick={closeMobileMenu} 
+                      <SidebarLink
+                        to="/secuencias-dgii"
+                        icon={Receipt}
+                        label="Secuencias DGII e-CF"
+                        active={location.pathname === '/secuencias-dgii'}
+                        onClick={closeMobileMenu}
                       />
                     )}
                     {(isAdmin || isAccountant || hasUiPermission(user, 'accounting.view', 'accounting.credit_notes.manage')) && (
-                      <SidebarLink 
-                        to="/contabilidad/notas-credito" 
-                        icon={ArrowDownLeft} 
-                        label="Notas de Crédito" 
-                        active={location.pathname === '/contabilidad/notas-credito' || location.pathname === '/notas-credito'} 
-                        onClick={closeMobileMenu} 
+                      <SidebarLink
+                        to="/contabilidad/notas-credito"
+                        icon={ArrowDownLeft}
+                        label="Notas de Crédito"
+                        active={location.pathname === '/contabilidad/notas-credito' || location.pathname === '/notas-credito'}
+                        onClick={closeMobileMenu}
                       />
                     )}
                     {(isAdmin || isAccountant || hasUiPermission(user, 'accounting.view', 'accounting.export')) && (
-                      <SidebarLink 
-                        to="/contabilidad/reporte-607" 
-                        icon={FileSpreadsheet} 
-                        label="Reporte 607 DGII" 
-                        active={location.pathname === '/contabilidad/reporte-607' || location.pathname === '/reporte-607'} 
-                        onClick={closeMobileMenu} 
+                      <SidebarLink
+                        to="/contabilidad/reporte-607"
+                        icon={FileSpreadsheet}
+                        label="Reporte 607 DGII"
+                        active={location.pathname === '/contabilidad/reporte-607' || location.pathname === '/reporte-607'}
+                        onClick={closeMobileMenu}
                       />
                     )}
                     {(isAdmin || isAccountant || hasUiPermission(user, 'accounting.view', 'accounting.purchases_606.manage', 'accounting.export')) && (
-                      <SidebarLink 
-                        to="/contabilidad/reporte-606" 
-                        icon={FileSpreadsheet} 
-                        label="Reporte 606 DGII" 
-                        active={location.pathname === '/contabilidad/reporte-606' || location.pathname === '/reporte-606'} 
-                        onClick={closeMobileMenu} 
+                      <SidebarLink
+                        to="/contabilidad/reporte-606"
+                        icon={FileSpreadsheet}
+                        label="Reporte 606 DGII"
+                        active={location.pathname === '/contabilidad/reporte-606' || location.pathname === '/reporte-606'}
+                        onClick={closeMobileMenu}
                       />
                     )}
                     {(isAdmin || isAccountant || hasUiPermission(user, 'accounting.view', 'accounting.it1.manage', 'accounting.export')) && (
-                      <SidebarLink 
-                        to="/contabilidad/itbis-it1" 
-                        icon={Landmark} 
-                        label="ITBIS (IT-1)" 
-                        active={location.pathname === '/contabilidad/itbis-it1' || location.pathname === '/itbis-it1'} 
-                        onClick={closeMobileMenu} 
+                      <SidebarLink
+                        to="/contabilidad/itbis-it1"
+                        icon={Landmark}
+                        label="ITBIS (IT-1)"
+                        active={location.pathname === '/contabilidad/itbis-it1' || location.pathname === '/itbis-it1'}
+                        onClick={closeMobileMenu}
                       />
                     )}
                     {(isAdmin || isAccountant || hasUiPermission(user, 'accounting.view', 'accounting.expenses.manage', 'accounting.expenses.pay', 'accounting.expenses.void')) && (
-                      <SidebarLink 
-                        to="/contabilidad/egresos" 
-                        icon={ArrowDownCircle} 
-                        label="Egresos" 
-                        active={location.pathname === '/contabilidad/egresos' || location.pathname === '/egresos'} 
-                        onClick={closeMobileMenu} 
+                      <SidebarLink
+                        to="/contabilidad/egresos"
+                        icon={ArrowDownCircle}
+                        label="Egresos"
+                        active={location.pathname === '/contabilidad/egresos' || location.pathname === '/egresos'}
+                        onClick={closeMobileMenu}
                       />
                     )}
                   </div>
@@ -1372,15 +1422,15 @@ const AppContent = () => {
       {/* Main Content Area */}
       <main className="main-surface">
 
-        <div 
-          className="content-area hide-scrollbar" 
-          style={{ 
-            background: '#ffffff', 
-            padding: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile)) 
-              ? '0' 
+        <div
+          className="content-area hide-scrollbar"
+          style={{
+            background: '#ffffff',
+            padding: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile))
+              ? '0'
               : location.pathname.startsWith('/saas')
                 ? '0.75rem 1rem'
-                : (location.pathname === '/' ? '1.25rem 2rem 2rem 2rem' : '2rem') 
+                : (location.pathname === '/' ? '1.25rem 2rem 2rem 2rem' : '2rem')
           }}
         >
           <AnimatePresence mode="wait" initial={false}>
@@ -1391,7 +1441,7 @@ const AppContent = () => {
               exit={{ opacity: 0, y: -5 }}
               transition={{ duration: 0.15 }}
               className="content-wrapper"
-              style={{ 
+              style={{
                 minHeight: '100%',
                 maxWidth: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile) || location.pathname.startsWith('/saas')) ? '100%' : undefined,
                 margin: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile) || location.pathname.startsWith('/saas')) ? '0' : '0 auto'
@@ -1412,9 +1462,9 @@ const AppContent = () => {
                   <Route path="/saas/pagos" element={isSuperAdmin ? <SuperAdminDashboard initialTab="payments" /> : <Navigate to="/" replace />} />
                   <Route path="/facturacion" element={<Navigate to={isSuperAdmin ? "/saas" : "/visitas"} replace />} />
                   <Route path="/personalizacion" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isAdmin ? <TenantCustomizationModule /> : <Navigate to="/" replace />)} />
-                  <Route path="/registro-cliente" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isClient ? <Navigate to="/" replace /> : (!(isAdmin || user?.permissions?.manage_clients) ? <Navigate to="/" replace /> : (!hasClients ? <FeatureForbiddenGate featureName="El registro de Clientas" /> : <ClientRegistration />)))} />
-                  <Route path="/lista-clientes" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isClient ? <Navigate to="/" replace /> : (!(isAdmin || user?.permissions?.manage_clients) ? <Navigate to="/" replace /> : (!hasClients ? <FeatureForbiddenGate featureName="El directorio CRM de Clientas" /> : <ClientProfile />)))} />
-                  <Route path="/clientes" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isClient ? <Navigate to="/" replace /> : (!(isAdmin || user?.permissions?.manage_clients) ? <Navigate to="/" replace /> : (!hasClients ? <FeatureForbiddenGate featureName="El directorio CRM de Clientas" /> : <ClientProfile />)))} />
+                  <Route path="/registro-cliente" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isClient ? <Navigate to="/" replace /> : (!canCreateClients ? <Navigate to="/" replace /> : (!hasClients ? <FeatureForbiddenGate featureName="El registro de Clientas" /> : <ClientRegistration />)))} />
+                  <Route path="/lista-clientes" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isClient ? <Navigate to="/" replace /> : (!canViewClients ? <Navigate to="/" replace /> : (!hasClients ? <FeatureForbiddenGate featureName="El directorio CRM de Clientas" /> : <ClientProfile />)))} />
+                  <Route path="/clientes" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isClient ? <Navigate to="/" replace /> : (!canViewClients ? <Navigate to="/" replace /> : (!hasClients ? <FeatureForbiddenGate featureName="El directorio CRM de Clientas" /> : <ClientProfile />)))} />
                   <Route path="/visitas" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isAccountant ? <Navigate to="/egresos" replace /> : (isClient ? <Navigate to="/" /> : ((isAdmin || user?.permissions?.process_payments || user?.permissions?.record_visits) ? <VisitRecorder /> : <Navigate to="/" replace />)))} />
                   <Route path="/cajas" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isAccountant ? <Navigate to="/egresos" replace /> : ((isAdmin || user?.permissions?.process_payments || user?.permissions?.manage_salons) ? <CashRegistersModule /> : <Navigate to="/" replace />))} />
                   <Route path="/facturas" element={isSuperAdmin ? <Navigate to="/saas" replace /> : (isAccountant ? <Navigate to="/egresos" replace /> : ((isAdmin || user?.permissions?.view_invoices) ? <InvoiceHistory /> : <Navigate to="/" replace />))} />
@@ -1481,9 +1531,9 @@ const AppContent = () => {
         </div>
       </main>
 
-      <GiftCardValidator 
-        isOpen={isGiftCardModalOpen} 
-        onClose={() => setIsGiftCardModalOpen(false)} 
+      <GiftCardValidator
+        isOpen={isGiftCardModalOpen}
+        onClose={() => setIsGiftCardModalOpen(false)}
       />
 
       <ReceptionMotivationalModal
@@ -1517,7 +1567,7 @@ const NotificationBell = () => {
         {isOpen && (
           <>
             <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 998 }} onClick={() => setIsOpen(false)} />
-            <motion.div 
+            <motion.div
               initial={{ opacity: 0, y: 10, scale: 0.95 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 10, scale: 0.95 }}
@@ -1531,7 +1581,7 @@ const NotificationBell = () => {
                 {persistentNotifications.length > 0 ? persistentNotifications.map(n => (
                   <div key={n.id} style={{ padding: '1rem', borderBottom: '1px solid var(--border-subtle)', display: 'flex', gap: '0.75rem', background: n.read ? 'white' : '#f8fafc' }}>
                     <div style={{ width: '32px', height: '32px', borderRadius: '10px', background: n.type === 'success' ? '#f0fdf4' : n.type === 'error' ? '#fff1f2' : '#f0f9ff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                       <Bell size={14} color={n.type === 'success' ? '#10b981' : n.type === 'error' ? '#ef4444' : '#0ea5e9'} />
+                      <Bell size={14} color={n.type === 'success' ? '#10b981' : n.type === 'error' ? '#ef4444' : '#0ea5e9'} />
                     </div>
                     <div style={{ flex: 1 }}>
                       <p style={{ margin: '0 0 0.2rem 0', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-primary)', lineHeight: 1.3 }}>{n.message}</p>
@@ -1570,7 +1620,7 @@ const DemoBanner = () => {
           setIsDemo(true);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => { isMounted = false; };
   }, [isDemo]);
 

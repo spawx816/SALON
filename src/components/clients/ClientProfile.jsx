@@ -15,6 +15,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useNotification } from '../../context/NotificationContext';
 import { useAuth } from '../../context/AuthContext';
 import { useEntitlements } from '../../context/EntitlementsContext';
+import { hasUiPermission } from '../../utils/rbacCatalog';
 import { Lock, CheckCircle, ShieldOff } from 'lucide-react';
 import { formatName, getInitials } from '../../utils/formatters';
 
@@ -82,6 +83,8 @@ const ClientProfile = () => {
                   user?.role?.toLowerCase() === 'administrador' || 
                   user?.role_name?.toLowerCase() === 'administrador' ||
                   user?.role_name?.toLowerCase() === 'admin';
+  const canCreateClient = isAdmin || hasUiPermission(user, 'clients.create', 'clients.edit');
+  const canEditClient = isAdmin || hasUiPermission(user, 'clients.edit');
   
   // OTP & Staff States
   const [showOtpModal, setShowOtpModal] = useState(false);
@@ -1029,6 +1032,7 @@ const ClientProfile = () => {
           <p className="page-subtitle">{t('profile.subtitle')} </p>
         </div>
         <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          {canCreateClient && (
           <button
             type="button"
             onClick={() => navigate('/registro-cliente')}
@@ -1050,6 +1054,7 @@ const ClientProfile = () => {
             <Plus size={18} />
             <span>Registrar Cliente</span>
           </button>
+          )}
           <div className="surface-card" style={{ padding: '0.75rem 1.5rem', display: 'flex', alignItems: 'center', gap: '1.5rem', background: 'white', border: '1px solid #e2e8f0', boxShadow: '0 4px 6px -1px rgba(0,0,0,0.02)', borderRadius: '16px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
@@ -1110,6 +1115,7 @@ const ClientProfile = () => {
              <div className="surface-card" style={{ textAlign: 'center', position: 'relative' }}>
                 <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: '6px', background: 'var(--text-primary)' }}></div>
                 
+                {canEditClient && (
                 <button 
                   onClick={() => {
                     if (!isEditing && client) {
@@ -1133,6 +1139,7 @@ const ClientProfile = () => {
                 >
                   <Settings size={16} />
                 </button>
+                )}
 
                 <div style={{ width: '80px', height: '80px', background: '#f1f5f9', borderRadius: '50%', margin: '1rem auto', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#09090b', border: '1px solid #e2e8f0', fontSize: '1.75rem', fontWeight: 900 }}>
                   {client.nombre ? getInitials(client.nombre) : <User size={36} />}

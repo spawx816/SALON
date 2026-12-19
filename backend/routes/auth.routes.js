@@ -2013,7 +2013,7 @@ function createAuthRouter(pool, options = {}) {
     try {
       if (pool.isPostgres) {
         const [pgUsers] = await pool.query(`
-          SELECT u.*, b.name as branch_name, u.tenant_id, r.nombre as role_name, r.permisos as role_permissions
+          SELECT u.*, b.name as branch_name, u.tenant_id, r.nombre as role_name, r.template_key as role_template_key, r.permisos as role_permissions
           FROM users u
           LEFT JOIN branches b ON (u.branch_id::text = b.id::text AND b.tenant_id = u.tenant_id)
           LEFT JOIN roles r ON (u.role_id = r.id AND r.tenant_id = u.tenant_id)
@@ -2194,6 +2194,7 @@ function createAuthRouter(pool, options = {}) {
             kioskOnly: isKioskAccount,
             role_id: isKioskAccount ? null : (u.role_id || null),
             role_name: isKioskAccount ? 'Kiosco de Asistencia' : (u.role_name || null),
+            role_template_key: isKioskAccount ? null : (u.role_template_key || null),
             isSuperAdmin: Boolean(isSuperAdmin),
             is_superadmin: Boolean(isSuperAdmin),
             permissions: resolvedPermissions,

@@ -100,7 +100,15 @@ async function runTests() {
     assert.strictEqual(mktView.requiresAddon, undefined, 'Marketing NO debe tener requiresAddon');
     assert.strictEqual(mktManage.requiresAddon, undefined, 'Marketing NO debe tener requiresAddon');
     assert.strictEqual(mktView.includedInPlan, 'Plan Principal');
-    assert.strictEqual(PREDEFINED_ROLE_TEMPLATES.length, 6, 'Deben existir exactamente 6 plantillas predefinidas');
+    assert.strictEqual(PREDEFINED_ROLE_TEMPLATES.length, 7, 'Deben existir exactamente 7 plantillas predefinidas');
+    const clientRegTpl = PREDEFINED_ROLE_TEMPLATES.find((t) => t.template_key === 'client_registrar');
+    assert.ok(clientRegTpl, 'Debe existir la plantilla client_registrar');
+    assert.strictEqual(clientRegTpl.permissions['clients.view'], true);
+    assert.strictEqual(clientRegTpl.permissions['clients.create'], true);
+    assert.strictEqual(clientRegTpl.permissions['clients.edit'], undefined, 'Registro de Clientes NO debe tener clients.edit');
+    assert.strictEqual(clientRegTpl.permissions['pos.visits.create'], undefined, 'Registro de Clientes NO debe tener pos.visits.create');
+    assert.strictEqual(clientRegTpl.permissions['analytics.view'], undefined, 'Registro de Clientes NO debe tener analytics.view');
+    assert.strictEqual(clientRegTpl.permissions['accounting.view'], undefined, 'Registro de Clientes NO debe tener accounting.view');
 
     // Verificar mínimo privilegio en plantillas
     const opAdminTpl = PREDEFINED_ROLE_TEMPLATES.find((t) => t.template_key === 'operational_admin');
