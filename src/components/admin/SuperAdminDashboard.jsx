@@ -1015,7 +1015,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
   });
 
   return (
-    <div style={{ padding: '1.5rem', maxWidth: '1440px', margin: '0 auto', color: '#1e293b' }}>
+    <div style={{ padding: '0.75rem 0.5rem', maxWidth: '100%', margin: '0 auto', color: '#1e293b' }}>
 
       {/* Executive Hero Header */}
       <div style={{
@@ -1604,22 +1604,22 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
           </div>
 
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.875rem' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
               <thead>
-                <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #e2e8f0', color: '#475569', fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  <th style={{ padding: '1rem 1.25rem', fontWeight: '800' }}>Empresa / Inquilino</th>
-                  <th style={{ padding: '1rem 1rem', fontWeight: '800' }}>Vendedor</th>
-                  <th style={{ padding: '1rem 1rem', fontWeight: '800' }}>Plan Contratado</th>
-                  <th style={{ padding: '1rem 1rem', fontWeight: '800' }}>Sedes Licenciadas</th>
-                  <th style={{ padding: '1rem 1rem', fontWeight: '800' }}>Asientos de Usuarios</th>
-                  <th style={{ padding: '1rem 1rem', textAlign: 'center', fontWeight: '800' }}>
-                    <span title="Add-on de Suscripciones y Membresías B2C">💎 Add-on Membresías B2C</span>
+                <tr style={{ background: '#f8fafc', borderBottom: '1.5px solid #e2e8f0', color: '#475569', fontSize: '0.71rem', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                  <th style={{ padding: '0.75rem 0.55rem 0.75rem 0.85rem', fontWeight: '800' }}>Empresa / Inquilino</th>
+                  <th style={{ padding: '0.75rem 0.55rem', fontWeight: '800' }}>Vendedor</th>
+                  <th style={{ padding: '0.75rem 0.55rem', fontWeight: '800' }}>Plan Contratado</th>
+                  <th style={{ padding: '0.75rem 0.55rem', fontWeight: '800' }}>Sedes</th>
+                  <th style={{ padding: '0.75rem 0.55rem', fontWeight: '800' }}>Usuarios</th>
+                  <th style={{ padding: '0.75rem 0.55rem', textAlign: 'center', fontWeight: '800' }}>
+                    <span title="Add-on de Suscripciones y Membresías B2C">💎 Membresías B2C</span>
                   </th>
-                  <th style={{ padding: '1rem 1rem', textAlign: 'center', fontWeight: '800' }}>
+                  <th style={{ padding: '0.75rem 0.55rem', textAlign: 'center', fontWeight: '800' }}>
                     <span title="Facturación electrónica DGII República Dominicana">🧾 DGII e-CF</span>
                   </th>
-                  <th style={{ padding: '1rem 1rem', textAlign: 'center', fontWeight: '800' }}>Estado</th>
-                  <th style={{ padding: '1rem 1.25rem', textAlign: 'right', fontWeight: '800' }}>Acciones</th>
+                  <th style={{ padding: '0.75rem 0.55rem', textAlign: 'center', fontWeight: '800' }}>Estado</th>
+                  <th style={{ padding: '0.75rem 0.85rem 0.75rem 0.55rem', textAlign: 'right', fontWeight: '800' }}>Acciones</th>
                 </tr>
               </thead>
               <tbody>
@@ -1644,15 +1644,15 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                       <tr key={t.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
 
                         {/* Empresa */}
-                        <td style={{ padding: '1.15rem 1.25rem' }}>
-                          <div style={{ fontWeight: '800', color: '#0f172a', fontSize: '0.95rem' }}>
+                        <td style={{ padding: '0.8rem 0.55rem 0.8rem 0.85rem', minWidth: '195px', maxWidth: '250px' }}>
+                          <div style={{ fontWeight: '800', color: '#0f172a', fontSize: '0.88rem', lineHeight: 1.25 }}>
                             {t.business_name}
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.25rem', flexWrap: 'wrap' }}>
-                            <span style={{ background: '#eff6ff', color: '#0284c7', padding: '0.15rem 0.45rem', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '700' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', marginTop: '0.2rem', flexWrap: 'wrap' }}>
+                            <span style={{ background: '#eff6ff', color: '#0284c7', padding: '0.12rem 0.4rem', borderRadius: '4px', fontSize: '0.7rem', fontWeight: '700', wordBreak: 'break-word' }}>
                               @{t.slug}
                             </span>
-                            <span style={{ color: '#64748b', fontSize: '0.75rem' }}>
+                            <span style={{ color: '#64748b', fontSize: '0.7rem', wordBreak: 'break-word' }}>
                               {t.email}
                             </span>
                           </div>
@@ -1662,7 +1662,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                             const periodEndStr = formatShortDate(t.subscription_period_end);
                             if (!activatedStr && !periodEndStr) return null;
                             return (
-                              <div style={{ marginTop: '0.28rem', fontSize: '0.71rem', color: '#64748b', display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                              <div style={{ marginTop: '0.24rem', fontSize: '0.68rem', color: '#64748b', display: 'flex', gap: '0.3rem', flexWrap: 'wrap' }}>
                                 {activatedStr && <span>Activada: <strong style={{ color: '#334155' }}>{activatedStr}</strong></span>}
                                 {periodEndStr && (
                                   <span style={{ color: isCancelling ? '#c2410c' : '#64748b' }}>
@@ -1675,17 +1675,17 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         </td>
 
                         {/* Vendedor que gestionó el alta */}
-                        <td style={{ padding: '1.15rem 1rem' }}>
+                        <td style={{ padding: '0.8rem 0.55rem' }}>
                           {(() => {
                             const roleLower = String(t.vendedor_role || '').toLowerCase();
                             if (t.vendedor_name && roleLower === 'vendedor') {
                               return (
                                 <div>
-                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', padding: '0.18rem 0.55rem', borderRadius: '6px', fontSize: '0.76rem', fontWeight: '800' }}>
+                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', padding: '0.15rem 0.45rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '800' }}>
                                     {t.vendedor_name}
                                   </div>
                                   {t.vendedor_email && (
-                                    <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.2rem' }}>
+                                    <div style={{ fontSize: '0.68rem', color: '#64748b', marginTop: '0.18rem', wordBreak: 'break-word', maxWidth: '130px' }}>
                                       {t.vendedor_email}
                                     </div>
                                   )}
@@ -1694,13 +1694,13 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                             }
                             if (roleLower === 'superadmin' || t.created_by_user_id === 'superadmin') {
                               return (
-                                <span style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', color: '#475569', padding: '0.18rem 0.55rem', borderRadius: '6px', fontSize: '0.74rem', fontWeight: '700' }}>
+                                <span style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', color: '#475569', padding: '0.15rem 0.45rem', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '700' }}>
                                   SuperAdmin
                                 </span>
                               );
                             }
                             return (
-                              <span style={{ color: '#94a3b8', fontSize: '0.76rem', fontWeight: '600' }}>
+                              <span style={{ color: '#94a3b8', fontSize: '0.72rem', fontWeight: '600' }}>
                                 Directo / Web
                               </span>
                             );
@@ -1708,7 +1708,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         </td>
 
                         {/* Plan Contratado con Selector */}
-                        <td style={{ padding: '1.15rem 1rem' }}>
+                        <td style={{ padding: '0.8rem 0.55rem' }}>
                           <select
                             value={t.plan_id || getDefaultPrincipalPlan()?.id || ''}
                             onChange={(e) => handleChangeTenantPlan(t.id, e.target.value)}
@@ -1716,13 +1716,14 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                               background: '#f8fafc',
                               border: '1.5px solid #cbd5e1',
                               borderRadius: '8px',
-                              padding: '0.35rem 0.65rem',
-                              fontSize: '0.825rem',
+                              padding: '0.3rem 0.45rem',
+                              fontSize: '0.77rem',
                               fontWeight: '700',
                               color: '#0f172a',
                               cursor: 'pointer',
                               outline: 'none',
-                              maxWidth: '180px'
+                              maxWidth: '165px',
+                              width: '100%'
                             }}
                           >
                             {plans.filter(p => p.is_active !== false || p.id === t.plan_id).map(p => (
@@ -1731,7 +1732,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                               </option>
                             ))}
                           </select>
-                          <div style={{ marginTop: '0.3rem', display: 'flex', gap: '0.3rem', alignItems: 'center' }}>
+                          <div style={{ marginTop: '0.25rem', display: 'flex', gap: '0.3rem', alignItems: 'center' }}>
                             {!t.plan_is_public && (
                               <span style={{ background: '#fef3c7', color: '#b45309', padding: '0.1rem 0.4rem', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '800' }}>
                                 Plan Grandfathered
@@ -1741,81 +1742,83 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         </td>
 
                         {/* Sedes Licenciadas */}
-                        <td style={{ padding: '1.15rem 1rem' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <td style={{ padding: '0.8rem 0.55rem' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
                             <span style={{
                               background: isBranchesAtLimit ? '#fef3c7' : '#ecfdf5',
                               border: `1px solid ${isBranchesAtLimit ? '#fde68a' : '#a7f3d0'}`,
                               color: isBranchesAtLimit ? '#b45309' : '#047857',
-                              padding: '0.2rem 0.6rem',
+                              padding: '0.16rem 0.45rem',
                               borderRadius: '8px',
-                              fontSize: '0.8rem',
-                              fontWeight: '800'
+                              fontSize: '0.74rem',
+                              fontWeight: '800',
+                              whiteSpace: 'nowrap'
                             }}>
                               {currentBranches} / {licensedBranches} {licensedBranches === 1 ? 'sede' : 'sedes'}
                             </span>
-                            <div style={{ display: 'flex', gap: '0.2rem' }}>
+                            <div style={{ display: 'flex', gap: '0.18rem' }}>
                               <button
                                 onClick={() => handleAdjustBranches(t, -1)}
                                 disabled={licensedBranches <= 1}
                                 title="Reducir 1 licencia de sede"
-                                style={{ width: '24px', height: '24px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: licensedBranches <= 1 ? 'not-allowed' : 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}
+                                style={{ width: '22px', height: '22px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: licensedBranches <= 1 ? 'not-allowed' : 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
                               >
                                 -
                               </button>
                               <button
                                 onClick={() => handleAdjustBranches(t, 1)}
                                 title="Agregar 1 licencia adicional de sede"
-                                style={{ width: '24px', height: '24px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}
+                                style={{ width: '22px', height: '22px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
                               >
                                 +
                               </button>
                             </div>
                           </div>
-                          <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.25rem' }}>
-                            {licensedBranches} × {usersPerBranch} usuarios = {licensedBranches * usersPerBranch} base
+                          <div style={{ fontSize: '0.68rem', color: '#64748b', marginTop: '0.22rem' }}>
+                            {licensedBranches} × {usersPerBranch} = {licensedBranches * usersPerBranch} base
                           </div>
                         </td>
 
                         {/* Asientos de Usuarios */}
-                        <td style={{ padding: '1.15rem 1rem' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                        <td style={{ padding: '0.8rem 0.55rem' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
                             <span style={{
                               background: isUsersAtLimit ? '#fef2f2' : '#f0fdf4',
                               border: `1px solid ${isUsersAtLimit ? '#fecaca' : '#bbf7d0'}`,
                               color: isUsersAtLimit ? '#b91c1c' : '#15803d',
-                              padding: '0.2rem 0.6rem',
+                              padding: '0.16rem 0.45rem',
                               borderRadius: '8px',
-                              fontSize: '0.8rem',
-                              fontWeight: '800'
+                              fontSize: '0.74rem',
+                              fontWeight: '800',
+                              whiteSpace: 'nowrap'
                             }}>
                               {currentUsers} / {maxAllowedUsers} usuarios
                             </span>
-                            <div style={{ display: 'flex', gap: '0.2rem' }}>
+                            <div style={{ display: 'flex', gap: '0.18rem' }}>
                               <button
                                 onClick={() => handleAdjustSeats(t, -1)}
                                 disabled={(parseInt(t.extra_user_seats) || 0) <= 0}
                                 title="Quitar 1 asiento adicional"
-                                style={{ width: '24px', height: '24px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: (parseInt(t.extra_user_seats) || 0) <= 0 ? 'not-allowed' : 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}
+                                style={{ width: '22px', height: '22px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: (parseInt(t.extra_user_seats) || 0) <= 0 ? 'not-allowed' : 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
                               >
                                 -
                               </button>
                               <button
                                 onClick={() => handleAdjustSeats(t, 1)}
                                 title={`Agregar 1 asiento adicional (${extraUserRate})`}
-                                style={{ width: '24px', height: '24px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.85rem' }}
+                                style={{ width: '22px', height: '22px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#f8fafc', cursor: 'pointer', fontWeight: 'bold', fontSize: '0.8rem' }}
                               >
                                 +
                               </button>
                             </div>
                           </div>
-                          <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.25rem' }}>
-                            {t.extra_user_seats > 0 ? `+${t.extra_user_seats} asientos extra contratados` : 'Solo asientos base'}
+                          <div style={{ fontSize: '0.68rem', color: '#64748b', marginTop: '0.22rem' }}>
+                            {t.extra_user_seats > 0 ? `+${t.extra_user_seats} extra` : 'Solo base'}
                           </div>
                         </td>
 
                         {/* Switch Membresías (Add-on) */}
-                        <td style={{ padding: '1.15rem 1rem', textAlign: 'center' }}>
+                        <td style={{ padding: '0.8rem 0.55rem', textAlign: 'center' }}>
                           {(() => {
                             const isLegacy = Boolean(t.has_memberships && t.memberships_source === 'legacy_pro_transition');
                             const branchCount = Number(t.memberships_enabled_branch_count || 0);
@@ -1840,19 +1843,20 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                                   background: !t.has_memberships ? '#f8fafc' : isLegacy ? '#fffbeb' : '#ecfdf5',
                                   border: `1.5px solid ${!t.has_memberships ? '#cbd5e1' : isLegacy ? '#f59e0b' : '#10b981'}`,
                                   color: !t.has_memberships ? '#64748b' : isLegacy ? '#b45309' : '#047857',
-                                  padding: '0.35rem 0.75rem',
+                                  padding: '0.26rem 0.55rem',
                                   borderRadius: '20px',
                                   cursor: 'pointer',
                                   display: 'inline-flex',
                                   alignItems: 'center',
-                                  gap: '0.4rem',
-                                  fontSize: '0.78rem',
-                                  fontWeight: '700'
+                                  gap: '0.3rem',
+                                  fontSize: '0.72rem',
+                                  fontWeight: '700',
+                                  whiteSpace: 'nowrap'
                                 }}
                               >
                                 {t.has_memberships
-                                  ? <ToggleRight size={17} color={isLegacy ? '#f59e0b' : '#10b981'} />
-                                  : <ToggleLeft size={17} color="#94a3b8" />}
+                                  ? <ToggleRight size={15} color={isLegacy ? '#f59e0b' : '#10b981'} />
+                                  : <ToggleLeft size={15} color="#94a3b8" />}
                                 {label}
                               </button>
                             );
@@ -1860,7 +1864,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         </td>
 
                         {/* Switch DGII e-CF */}
-                        <td style={{ padding: '1.15rem 1rem', textAlign: 'center' }}>
+                        <td style={{ padding: '0.8rem 0.55rem', textAlign: 'center' }}>
                           {(() => {
                             const ds = t.dgii_status || {};
                             const isLive = Boolean(ds.enabled);
@@ -1886,17 +1890,18 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                                         : '#f8fafc',
                                   border: `1.5px solid ${ds.cert_expired ? '#ef4444' : expiringSoon ? '#f59e0b' : isLive ? '#3b82f6' : '#cbd5e1'}`,
                                   color: ds.cert_expired ? '#b91c1c' : expiringSoon ? '#b45309' : isLive ? '#1d4ed8' : '#64748b',
-                                  padding: '0.35rem 0.75rem',
+                                  padding: '0.26rem 0.55rem',
                                   borderRadius: '20px',
                                   cursor: 'pointer',
                                   display: 'inline-flex',
                                   alignItems: 'center',
-                                  gap: '0.4rem',
-                                  fontSize: '0.78rem',
-                                  fontWeight: '700'
+                                  gap: '0.3rem',
+                                  fontSize: '0.72rem',
+                                  fontWeight: '700',
+                                  whiteSpace: 'nowrap'
                                 }}
                               >
-                                {isLive ? <ToggleRight size={17} color="#3b82f6" /> : <ToggleLeft size={17} color="#94a3b8" />}
+                                {isLive ? <ToggleRight size={15} color="#3b82f6" /> : <ToggleLeft size={15} color="#94a3b8" />}
                                 {envLabel}
                               </button>
                             );
@@ -1904,7 +1909,7 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         </td>
 
                         {/* Estado */}
-                        <td style={{ padding: '1.15rem 1rem', textAlign: 'center' }}>
+                        <td style={{ padding: '0.8rem 0.55rem', textAlign: 'center' }}>
                           {(() => {
                             const { st, isCancelling, isCancelled } = getTenantLifecycleInfo(t);
                             const periodEndStr = formatShortDate(t.subscription_period_end);
@@ -1927,10 +1932,10 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                                   style={{
                                     display: 'inline-flex',
                                     alignItems: 'center',
-                                    gap: '0.35rem',
-                                    padding: '0.25rem 0.7rem',
+                                    gap: '0.3rem',
+                                    padding: '0.22rem 0.55rem',
                                     borderRadius: '20px',
-                                    fontSize: '0.73rem',
+                                    fontSize: '0.71rem',
                                     fontWeight: '800',
                                     background: badgeCfg.bg,
                                     border: `1px solid ${badgeCfg.border}`,
@@ -1941,13 +1946,13 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                                   {badgeCfg.label}
                                 </span>
                                 {isCancelling && (
-                                  <span style={{ fontSize: '0.68rem', color: '#9a3412', fontWeight: '600', whiteSpace: 'nowrap' }}>
+                                  <span style={{ fontSize: '0.66rem', color: '#9a3412', fontWeight: '600', lineHeight: 1.25, textAlign: 'center' }}>
                                     {periodEndStr ? `Hasta ${periodEndStr}` : ''}
                                     {cancelDateStr ? `${periodEndStr ? ' · ' : ''}Cancelada ${cancelDateStr}` : ''}
                                   </span>
                                 )}
                                 {!isCancelling && !isCancelled && st === 'active' && t.auto_renew === false && (
-                                  <span style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: '600', whiteSpace: 'nowrap' }}>
+                                  <span style={{ fontSize: '0.66rem', color: '#64748b', fontWeight: '600', lineHeight: 1.25, textAlign: 'center' }}>
                                     Sin auto-renovación
                                   </span>
                                 )}
@@ -1957,24 +1962,8 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                         </td>
 
                         {/* Acciones */}
-                        <td style={{ padding: '1.15rem 1.25rem', textAlign: 'right' }}>
-                          <div style={{ display: 'inline-flex', gap: '0.45rem', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenDgiiModal(t)}
-                              style={{
-                                background: '#f5f3ff',
-                                border: '1px solid #ddd6fe',
-                                color: '#6d28d9',
-                                borderRadius: '8px',
-                                padding: '0.35rem 0.7rem',
-                                cursor: 'pointer',
-                                fontSize: '0.75rem',
-                                fontWeight: '700'
-                              }}
-                            >
-                              e-CF DGII
-                            </button>
+                        <td style={{ padding: '0.8rem 0.85rem 0.8rem 0.55rem', textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', flexDirection: 'column', gap: '0.3rem', alignItems: 'stretch', minWidth: '112px' }}>
                             <button
                               type="button"
                               onClick={() => handleGeneratePaymentLink(t)}
@@ -1984,10 +1973,11 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                                 border: '1px solid #bfdbfe',
                                 color: '#1d4ed8',
                                 borderRadius: '8px',
-                                padding: '0.35rem 0.7rem',
+                                padding: '0.28rem 0.55rem',
                                 cursor: 'pointer',
-                                fontSize: '0.75rem',
-                                fontWeight: '700'
+                                fontSize: '0.72rem',
+                                fontWeight: '700',
+                                whiteSpace: 'nowrap'
                               }}
                             >
                               {generatingPaymentLinkId === t.id ? 'Generando...' : 'Enlace de pago'}
@@ -1999,10 +1989,11 @@ export default function SuperAdminDashboard({ initialTab = 'tenants' }) {
                                 border: `1px solid ${t.status === 'active' ? '#fecdd3' : '#a7f3d0'}`,
                                 color: t.status === 'active' ? '#e11d48' : '#059669',
                                 borderRadius: '8px',
-                                padding: '0.35rem 0.75rem',
+                                padding: '0.28rem 0.55rem',
                                 cursor: 'pointer',
-                                fontSize: '0.75rem',
-                                fontWeight: '700'
+                                fontSize: '0.72rem',
+                                fontWeight: '700',
+                                whiteSpace: 'nowrap'
                               }}
                             >
                               {t.status === 'active' ? 'Suspender' : t.status === 'pending' ? 'Activar manual' : 'Reactivar'}

@@ -1371,7 +1371,9 @@ const AppContent = () => {
             background: '#ffffff', 
             padding: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile)) 
               ? '0' 
-              : (location.pathname === '/' ? '1.25rem 2rem 2rem 2rem' : '2rem') 
+              : location.pathname.startsWith('/saas')
+                ? '0.75rem 1rem'
+                : (location.pathname === '/' ? '1.25rem 2rem 2rem 2rem' : '2rem') 
           }}
         >
           <AnimatePresence mode="wait" initial={false}>
@@ -1384,8 +1386,8 @@ const AppContent = () => {
               className="content-wrapper"
               style={{ 
                 minHeight: '100%',
-                maxWidth: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile)) ? '100%' : undefined,
-                margin: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile)) ? '0' : '0 auto'
+                maxWidth: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile) || location.pathname.startsWith('/saas')) ? '100%' : undefined,
+                margin: (location.pathname === '/visitas' || (location.pathname === '/' && isReceptionProfile) || location.pathname.startsWith('/saas')) ? '0' : '0 auto'
               }}
             >
               <Suspense fallback={<WorkspaceSkeleton />}>
