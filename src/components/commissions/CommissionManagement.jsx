@@ -2,14 +2,18 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Percent, DollarSign, Calendar, User, Filter, CheckCircle2, Clock, 
   Search, ShieldCheck, Plus, FileText, Tag, Sparkles, Layers,
-  Trash2, Edit2, Info, ArrowRight, MapPin, ChevronDown, ChevronUp, Check, X, Users
+  Trash2, Edit2, Info, ArrowRight, MapPin, ChevronDown, ChevronUp, Check, X, Users,
+  FileSpreadsheet, Download
 } from 'lucide-react';
 import { dataService } from '../../utils/dataService';
 import { useAuth } from '../../context/AuthContext';
+import { useTenantBranding } from '../../context/TenantBrandingContext';
 import { hasUiPermission } from '../../utils/rbacCatalog';
+import { exportCommissionsToExcel } from '../../utils/commissionsExcelExport';
 
 const CommissionManagement = () => {
   const { user } = useAuth();
+  const { branding } = useTenantBranding();
   const canConfigureCommissions = hasUiPermission(user, 'commissions.configure');
   const [activeTab, setActiveTab] = useState('registro'); // 'registro' | 'esquemas' (Default to registro)
 
@@ -25,6 +29,8 @@ const CommissionManagement = () => {
   const [metrics, setMetrics] = useState({ totalGenerado: 0, count: 0 });
   const [employees, setEmployees] = useState([]);
   const [salons, setSalons] = useState([]);
+  const [tenantProfile, setTenantProfile] = useState(null);
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // Filters for Registro tab
@@ -79,18 +85,20 @@ const CommissionManagement = () => {
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [cats, schs, emps, sals, servs] = await Promise.all([
+      const [cats, schs, emps, sals, servs, tProfile] = await Promise.all([
         dataService.getCommissionCategories(),
         dataService.getCommissionSchemes(),
         dataService.getEmployees(),
         dataService.getSalons(),
-        dataService.getServices().catch(() => [])
+        dataService.getServices().catch(() => []),
+        dataService.getTenantProfile().catch(() => null)
       ]);
       setCategories(cats || []);
       setSchemes(schs || []);
       setEmployees(emps || []);
       setSalons(sals || []);
       setAllServices(Array.isArray(servs) ? servs : []);
+      setTenantProfile(tProfile || null);
 
       if (schs && schs.length > 0 && !selectedSchemeId) {
         setSelectedSchemeId(schs[0].id);
@@ -382,6 +390,71 @@ const CommissionManagement = () => {
   const serviceExceptions = schemeRules.filter(r => r.rule_type === 'servicio');
   const specialRules = schemeRules.filter(r => r.rule_type === 'especial');
   const selectedSchemeObj = schemes.find(s => s.id === selectedSchemeId);
+
+  const handleExportExcel = async (singleGroup = null) => {
+    const groupsToExport = singleGroup ? [singleGroup] : groupedCommissions;
+    const rowsToExport = singleGroup ? (singleGroup.items || []) : commissions;
+
+    if (!groupsToExport.length && !rowsToExport.length) {
+      alert('No hay comisiones para exportar con los filtros actuales.');
+      return;
+    }
+
+    setExportingExcel(true);
+    try {
+      const selectedSalonObj = selectedLocation
+        ? (salons || []).find((s) => s.name === selectedLocation || String(s.id) === String(selectedLocation))
+        : (salons && salons.length === 1 ? salons[0] : null);
+
+      const profileData = tenantProfile?.profile || tenantProfile?.tenant || tenantProfile || {};
+      const brandingName = branding && !branding.is_default ? branding.business_name : '';
+      const resolvedBusinessName =
+        brandingName ||
+        profileData.business_name ||
+        profileData.trade_name ||
+        profileData.company_name ||
+        profileData.name ||
+        user?.tenant_name ||
+        selectedSalonObj?.name ||
+        (salons && salons[0]?.name) ||
+        branding?.business_name ||
+        'SalonPro';
+
+      const selectedEmpObj = selectedEmployee
+        ? (employees || []).find((e) => String(e.id) === String(selectedEmployee))
+        : null;
+
+      await exportCommissionsToExcel({
+        groupedCommissions: groupsToExport,
+        commissions: rowsToExport,
+        metrics: singleGroup
+          ? { totalGenerado: singleGroup.totalComision, count: (singleGroup.items || []).length }
+          : metrics,
+        salonInfo: {
+          businessName: resolvedBusinessName,
+          legalName: profileData.legal_name || '',
+          branchName: singleGroup?.location || selectedSalonObj?.name || selectedLocation || (salons?.length === 1 ? salons[0].name : 'Todas las localidades'),
+          rnc: profileData.rnc || profileData.tax_id || '',
+          phone: selectedSalonObj?.phone || profileData.phone || '',
+          address: selectedSalonObj?.address || profileData.address || '',
+        },
+        filters: {
+          startDate,
+          endDate,
+          selectedLocation,
+          selectedEmployeeName: singleGroup ? singleGroup.name : (selectedEmpObj?.nombre || ''),
+          serviceSearch,
+        },
+        generatedBy: user?.name || user?.nombre || user?.email || '',
+        singleEmployeeName: singleGroup ? singleGroup.name : '',
+      });
+    } catch (err) {
+      console.error('Error exportando comisiones a Excel:', err);
+      alert('No se pudo exportar el archivo Excel: ' + (err?.message || err));
+    } finally {
+      setExportingExcel(false);
+    }
+  };
 
   // Unique employee count for metrics
   const uniqueEmpsCount = new Set(commissions.map(c => c.employee_id)).size;
@@ -937,21 +1010,45 @@ const CommissionManagement = () => {
               >
                 Mes Anterior
               </button>
-              {(startDate || endDate || selectedEmployee || selectedLocation || serviceSearch) && (
+              <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {(startDate || endDate || selectedEmployee || selectedLocation || serviceSearch) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStartDate('');
+                      setEndDate('');
+                      setSelectedEmployee('');
+                      setSelectedLocation('');
+                      setServiceSearch('');
+                    }}
+                    style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626', padding: '0.35rem 0.75rem', borderRadius: '8px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    Limpiar Filtros
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setStartDate('');
-                    setEndDate('');
-                    setSelectedEmployee('');
-                    setSelectedLocation('');
-                    setServiceSearch('');
+                  onClick={() => handleExportExcel(null)}
+                  disabled={exportingExcel || loading || groupedCommissions.length === 0}
+                  style={{
+                    background: exportingExcel || loading || groupedCommissions.length === 0 ? '#94a3b8' : '#059669',
+                    border: 'none',
+                    color: '#ffffff',
+                    padding: '0.45rem 0.9rem',
+                    borderRadius: '8px',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    cursor: exportingExcel || loading || groupedCommissions.length === 0 ? 'not-allowed' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    boxShadow: exportingExcel || groupedCommissions.length === 0 ? 'none' : '0 2px 6px rgba(5,150,105,0.28)'
                   }}
-                  style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626', padding: '0.35rem 0.75rem', borderRadius: '8px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer', marginLeft: 'auto' }}
                 >
-                  Limpiar Filtros
+                  <FileSpreadsheet size={15} />
+                  <span>{exportingExcel ? 'Generando...' : 'Exportar Excel (.xlsx)'}</span>
                 </button>
-              )}
+              </div>
             </div>
 
             {/* MANUAL FILTERS ROW */}
@@ -1072,6 +1169,29 @@ const CommissionManagement = () => {
                           RD$ {(group?.totalComision || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}
                         </strong>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleExportExcel(group)}
+                        disabled={exportingExcel}
+                        title={`Exportar comisiones de ${group.name} a Excel`}
+                        style={{
+                          background: '#ecfdf5',
+                          border: '1px solid #6ee7b7',
+                          color: '#047857',
+                          padding: '0.5rem 0.75rem',
+                          borderRadius: '10px',
+                          fontSize: '0.75rem',
+                          fontWeight: 800,
+                          cursor: exportingExcel ? 'not-allowed' : 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.35rem'
+                        }}
+                      >
+                        <Download size={14} />
+                        <span>Excel</span>
+                      </button>
                     </div>
                   </div>
 
