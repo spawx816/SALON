@@ -24,7 +24,7 @@ export const BI_CATEGORIES = [
     name: 'Membresías',
     iconName: 'CreditCard',
     description: 'Cobros recurrentes, renovaciones contractuales y recuperación de fallidos',
-    count: 5
+    count: 4
   },
   {
     id: 'team',
@@ -150,7 +150,6 @@ export const BI_REPORTS_BY_CATEGORY = {
       id: 'membership_cancellations',
       name: 'Cancelación de membresía',
       chartType: 'donut',
-      hasReasonFilter: true,
       description: 'Reporte por sucursal y detallado con la fecha visible de cancelación, usuario que canceló, cliente y plan.',
       note: 'Registra cancelaciones definitivas con auditoría de usuario y sucursal.'
     }

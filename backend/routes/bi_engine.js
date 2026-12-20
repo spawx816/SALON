@@ -65,10 +65,16 @@ async function handleBIReport(pool, params) {
         SELECT
           COUNT(id) as valid_invoices,
           COALESCE(SUM(total), 0) as total_sales,
-          COALESCE(AVG(total), 0) as avg_ticket
+          COALESCE(AVG(total), 0) as avg_ticket,
+          COALESCE(SUM(CASE
+            WHEN v.metodo_pago NOT IN ('Nomina', 'Nómina', 'Plan Beauty')
+              AND v.metodo_pago NOT LIKE '%Nomina%'
+              AND v.metodo_pago NOT LIKE '%Nómina%'
+            THEN v.total ELSE 0 END), 0) as cobrado_ventas
         FROM visits v
         WHERE v.visited_at >= ? AND v.visited_at <= ?
-          AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada')
+          AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+          AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
           ${salonFilterVis}
       `, visParams);
 
@@ -108,7 +114,8 @@ async function handleBIReport(pool, params) {
               COALESCE(SUM(v.total), 0) as total
             FROM visits v
             WHERE v.visited_at >= ? AND v.visited_at <= ?
-              AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada')
+              AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+              AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
               ${salonFilterVis}
             GROUP BY YEARWEEK(v.visited_at, 1)
           ) sub
@@ -122,7 +129,8 @@ async function handleBIReport(pool, params) {
             COALESCE(SUM(v.total), 0) as total
           FROM visits v
           WHERE v.visited_at >= ? AND v.visited_at <= ?
-            AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada')
+            AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+            AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
             ${salonFilterVis}
           GROUP BY DATE_FORMAT(v.visited_at, '%Y-%m'), DATE_FORMAT(v.visited_at, '%b %Y')
           ORDER BY raw_date ASC
@@ -135,7 +143,8 @@ async function handleBIReport(pool, params) {
             COALESCE(SUM(v.total), 0) as total
           FROM visits v
           WHERE v.visited_at >= ? AND v.visited_at <= ?
-            AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada')
+            AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+            AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
             ${salonFilterVis}
           GROUP BY DATE_FORMAT(v.visited_at, '%Y')
           ORDER BY raw_date ASC
@@ -149,7 +158,8 @@ async function handleBIReport(pool, params) {
             COALESCE(SUM(v.total), 0) as total
           FROM visits v
           WHERE v.visited_at >= ? AND v.visited_at <= ?
-            AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada')
+            AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+            AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
             ${salonFilterVis}
           GROUP BY DATE_FORMAT(v.visited_at, '%Y-%m-%d'), DATE_FORMAT(v.visited_at, '%e %b')
           ORDER BY raw_date ASC
@@ -164,9 +174,9 @@ async function handleBIReport(pool, params) {
         SELECT
           COALESCE(s.name, 'San Vicente') as sucursal,
           v.salon_id,
-          COUNT(CASE WHEN v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada') THEN 1 END) as facturas_emitidas,
-          COALESCE(SUM(CASE WHEN v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada') THEN v.total ELSE 0 END), 0) as facturacion_total,
-          COUNT(CASE WHEN v.status IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada') OR v.void_reason IS NOT NULL THEN 1 END) as facturas_anuladas
+          COUNT(CASE WHEN v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente') AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '') THEN 1 END) as facturas_emitidas,
+          COALESCE(SUM(CASE WHEN v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente') AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '') THEN v.total ELSE 0 END), 0) as facturacion_total,
+          COUNT(CASE WHEN v.status IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada') OR v.void_reason IS NOT NULL OR (v.ncf_nota_credito IS NOT NULL AND v.ncf_nota_credito != '') THEN 1 END) as facturas_anuladas
         FROM visits v
         LEFT JOIN salons s ON v.salon_id = s.id
         WHERE v.visited_at >= ? AND v.visited_at <= ?
@@ -177,7 +187,9 @@ async function handleBIReport(pool, params) {
 
       const validInvoices = salesRows[0]?.valid_invoices || 0;
       const totalSales = Number(salesRows[0]?.total_sales || 0);
-      const totalCollected = Number(payRows[0]?.total_collected || totalSales);
+      const cobradoVentas = Number(salesRows[0]?.cobrado_ventas || 0);
+      const cobradoMembresias = Number(payRows[0]?.total_collected || 0);
+      const totalCollected = cobradoVentas + cobradoMembresias;
       const avgTicket = validInvoices > 0 ? Math.round(totalSales / validInvoices) : 0;
 
       const grandTotalSales = salonStats.reduce((sum, r) => sum + Number(r.facturacion_total || 0), 0) || totalSales;
@@ -207,7 +219,7 @@ async function handleBIReport(pool, params) {
         periodText: `${start} al ${end}`,
         kpis: [
           { label: 'Facturación', value: `RD$ ${totalSales.toLocaleString('es-DO')}`, subtext: 'Ventas del período', icon: 'trending', color: 'emerald' },
-          { label: 'Total cobrado', value: `RD$ ${totalCollected.toLocaleString('es-DO')}`, subtext: 'Pagos recibidos en el período', icon: 'dollar', color: 'blue' },
+          { label: 'Total cobrado', value: `RD$ ${totalCollected.toLocaleString('es-DO')}`, subtext: 'Ventas cobradas + membresías aprobadas', icon: 'dollar', color: 'blue' },
           { label: 'Cantidad de facturas', value: validInvoices.toString(), subtext: 'Facturas válidas emitidas', icon: 'receipt', color: 'purple' },
           { label: 'Ticket promedio', value: `RD$ ${avgTicket.toLocaleString('es-DO')}`, subtext: 'Promedio por factura', icon: 'tag', color: 'amber' }
         ],
@@ -374,6 +386,19 @@ async function handleBIReport(pool, params) {
   // ==========================================
   if (reportId === 'sales_by_client') {
     try {
+      const [totalsRows] = await pool.query(`
+        SELECT
+          COUNT(v.id) as total_facturas,
+          COALESCE(SUM(v.total), 0) as total_facturado,
+          COALESCE(MAX(v.total), 0) as mayor_factura
+        FROM visits v
+        WHERE v.visited_at >= ? AND v.visited_at <= ?
+          AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+          AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
+          AND v.total > 0
+          ${salonFilterVis}
+      `, visParams);
+
       const [invoices] = await pool.query(`
         SELECT
           v.id,
@@ -385,40 +410,41 @@ async function handleBIReport(pool, params) {
           COALESCE(v.metodo_pago, 'Efectivo') as metodo,
           COALESCE(v.total, 0) as monto
         FROM visits v
-        LEFT JOIN clients cl ON (v.client_id = cl.id OR v.client_name = cl.nombre)
+        LEFT JOIN clients cl ON v.client_id = cl.id
         LEFT JOIN salons s ON (COALESCE(v.salon_id, cl.salon_id, 1) = s.id)
         WHERE v.visited_at >= ? AND v.visited_at <= ?
-          AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada')
+          AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+          AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
           AND v.total > 0
           ${salonFilterVis}
         ORDER BY v.total DESC
         LIMIT 250
       `, visParams);
 
-      const totalFacturas = invoices.length;
-      const totalFacturado = invoices.reduce((sum, r) => sum + Number(r.monto || 0), 0);
-      const mayorFactura = invoices[0]?.monto || 0;
+      const totalFacturas = Number(totalsRows[0]?.total_facturas || invoices.length);
+      const totalFacturado = Number(totalsRows[0]?.total_facturado || 0);
+      const mayorFactura = Number(totalsRows[0]?.mayor_factura || invoices[0]?.monto || 0);
 
       return {
         title: 'Ventas por cliente (Mayor consumo)',
         periodText: `${start} al ${end}`,
         kpis: [
-          { label: 'Mayor Consumo Registrado', value: `RD$ ${Number(mayorFactura).toLocaleString('es-DO')}`, subtext: 'Factura máxima del período', icon: 'dollar', color: 'emerald' },
-          { label: 'Total Facturado Analizado', value: `RD$ ${totalFacturado.toLocaleString('es-DO')}`, subtext: 'Top operaciones de alto valor', icon: 'trending', color: 'blue' },
+          { label: 'Mayor Consumo Registrado', value: `RD$ ${mayorFactura.toLocaleString('es-DO')}`, subtext: 'Factura máxima del período', icon: 'dollar', color: 'emerald' },
+          { label: 'Total Facturado Analizado', value: `RD$ ${totalFacturado.toLocaleString('es-DO')}`, subtext: `${totalFacturas} facturas válidas en el período`, icon: 'trending', color: 'blue' },
           { label: 'Facturas Registradas', value: totalFacturas.toString(), subtext: 'Ordenadas de mayor a menor', icon: 'receipt', color: 'purple' }
         ],
         chart: {
           type: 'bar',
           title: 'Top Facturas con Mayor Consumo (RD$)',
           data: invoices.slice(0, 8).map(r => ({
-            label: `${r.cliente.split(' ')[0]} (#${r.factura})`,
+            label: `${String(r.cliente || 'Cliente').split(' ')[0]} (#${r.factura})`,
             value: Number(r.monto || 0),
             displayValue: `RD$ ${Number(r.monto || 0).toLocaleString('es-DO')}`
           }))
         },
         table: {
           title: 'Facturas ordenadas de mayor a menor consumo',
-          badgeText: `${invoices.length} facturas`,
+          badgeText: totalFacturas > 250 ? `Top 250 de ${totalFacturas} facturas` : `${invoices.length} facturas`,
           columns: [
             { key: 'factura', label: 'Ticket / Factura' },
             { key: 'fecha', label: 'Fecha' },
@@ -437,7 +463,9 @@ async function handleBIReport(pool, params) {
             metodo: r.metodo,
             monto: Number(r.monto || 0)
           })),
-          footerNote: 'Facturas de mayor consumo ordenadas de mayor a menor para identificar consumos de alto valor.'
+          footerNote: totalFacturas > 250
+            ? `KPIs calculados sobre las ${totalFacturas} facturas válidas del período. Tabla limitada al Top 250 por mayor consumo.`
+            : 'Facturas de mayor consumo ordenadas de mayor a menor para identificar consumos de alto valor.'
         }
       };
     } catch (e) {
@@ -462,8 +490,11 @@ async function handleBIReport(pool, params) {
       const [visitsList] = await pool.query(`
         SELECT v.metodo_pago, v.total
         FROM visits v
-        LEFT JOIN clients cl ON (v.client_id = cl.id OR v.client_name = cl.nombre)
-        WHERE v.visited_at >= ? AND v.visited_at <= ? AND v.status = 'Facturado' AND v.total > 0
+        LEFT JOIN clients cl ON v.client_id = cl.id
+        WHERE v.visited_at >= ? AND v.visited_at <= ?
+          AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+          AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
+          AND v.total > 0
           ${salonId !== 'all' ? 'AND COALESCE(v.salon_id, cl.salon_id, 1) = ?' : ''}
       `, salonId !== 'all' ? [startDateTime, endDateTime, salonId] : [startDateTime, endDateTime]);
 
@@ -541,8 +572,8 @@ async function handleBIReport(pool, params) {
         } else if (mLower.includes('cardnet') || mLower.includes('auto')) {
           totals['Cardnet auto'].count += 1;
           totals['Cardnet auto'].amount += totalAmt;
-        } else if (mLower.includes('plan beauty')) {
-          // Plan beauty lavado canjeado RD$ 0
+        } else if (mLower.includes('plan beauty') || mLower.includes('nomina') || mLower.includes('nómina')) {
+          // Consumos no monetarios (canje de membresía o consumo por nómina) — no entran a cobro real
         } else {
           // Tarjeta default
           totals['Tarjeta'].count += 1;
@@ -596,6 +627,160 @@ async function handleBIReport(pool, params) {
   }
 
   // ==========================================
+  // 4.B VENTAS Y COBROS: CUENTAS POR COBRAR (accounts_receivable)
+  // Membresías en mora/suspendidas + visitas/facturas con saldo pendiente o a crédito
+  // ==========================================
+  if (reportId === 'accounts_receivable') {
+    try {
+      const arContractSalon = salonId !== 'all' ? 'AND COALESCE(ct.salon_id, cl.salon_id, 1) = ?' : '';
+      const arContractParams = salonId !== 'all' ? [salonId] : [];
+      const [arContracts] = await pool.query(`
+        SELECT
+          ct.id,
+          ct.client_id,
+          COALESCE(cl.nombre, 'Socia Plan Beauty') as cliente,
+          COALESCE(cl.telefono, 'N/D') as telefono,
+          COALESCE(s.name, 'San Vicente') as sucursal,
+          COALESCE(p.title, ct.plan_id, 'Plan Beauty') as referencia,
+          ct.status,
+          COALESCE(ct.next_billing_date, ct.last_billed_date, ct.signed_at) as vencimiento,
+          GREATEST(0, DATEDIFF(NOW(), COALESCE(ct.next_billing_date, ct.last_billed_date, ct.signed_at))) as dias_atraso,
+          COALESCE(ct.contract_price, p.price, 1950) as monto
+        FROM contracts ct
+        LEFT JOIN clients cl ON ct.client_id = cl.id
+        LEFT JOIN plans p ON ct.plan_id = p.id
+        LEFT JOIN salons s ON COALESCE(ct.salon_id, cl.salon_id, 1) = s.id
+        WHERE ct.status IN ('Pending_Retry', 'Pending_Payment', 'Pendiente_Pago', 'Past_Due', 'Suspended', 'Suspendido')
+          AND LOWER(COALESCE(cl.nombre, '')) NOT LIKE '%prueba%'
+          AND LOWER(COALESCE(cl.nombre, '')) NOT LIKE '%test%'
+          ${arContractSalon}
+        ORDER BY monto DESC, dias_atraso DESC
+      `, arContractParams);
+
+      const arVisitSalon = salonId !== 'all' ? 'AND COALESCE(v.salon_id, cl.salon_id, 1) = ?' : '';
+      const arVisitParams = salonId !== 'all' ? [salonId] : [];
+      const [arVisits] = await pool.query(`
+        SELECT
+          v.id,
+          v.client_id,
+          COALESCE(v.client_name, cl.nombre, 'Cliente General') as cliente,
+          COALESCE(cl.telefono, 'N/D') as telefono,
+          COALESCE(s.name, 'San Vicente') as sucursal,
+          COALESCE(v.ncf, v.ticket_number, CONCAT('TK-', v.id)) as referencia,
+          v.status,
+          v.visited_at as vencimiento,
+          GREATEST(0, DATEDIFF(NOW(), v.visited_at)) as dias_atraso,
+          COALESCE(v.total, 0) as monto
+        FROM visits v
+        LEFT JOIN clients cl ON v.client_id = cl.id
+        LEFT JOIN salons s ON COALESCE(v.salon_id, cl.salon_id, 1) = s.id
+        WHERE (
+          (v.status IN ('Pendiente', 'Por Cobrar') AND v.total > 0)
+          OR (
+            v.status = 'Facturado' AND v.total > 0
+            AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
+            AND (
+              LOWER(COALESCE(v.metodo_pago, '')) LIKE '%credit%'
+              OR LOWER(COALESCE(v.metodo_pago, '')) LIKE '%crédit%'
+              OR LOWER(COALESCE(v.metodo_pago, '')) LIKE '%fiado%'
+            )
+          )
+        )
+        ${arVisitSalon}
+        ORDER BY v.total DESC
+      `, arVisitParams);
+
+      const statusLabel = (st) => {
+        const s = String(st || '').toLowerCase();
+        if (s === 'pending_retry') return 'Cobro fallido (reintentando)';
+        if (s === 'pending_payment' || s === 'pendiente_pago' || s === 'past_due') return 'Pago pendiente';
+        if (s === 'suspended' || s === 'suspendido') return 'Suspendida por mora';
+        return st || 'Pendiente';
+      };
+
+      const rows = [
+        ...arContracts.map(r => ({
+          client_id: r.client_id,
+          cliente: r.cliente,
+          telefono: r.telefono,
+          sucursal: r.sucursal,
+          tipo: 'Membresía en mora',
+          referencia: r.referencia,
+          estado: statusLabel(r.status),
+          vencimiento: formatDO(r.vencimiento),
+          dias_atraso: Number(r.dias_atraso || 0),
+          monto: Number(r.monto || 0)
+        })),
+        ...arVisits.map(r => ({
+          client_id: r.client_id,
+          cliente: r.cliente,
+          telefono: r.telefono,
+          sucursal: r.sucursal,
+          tipo: 'Factura pendiente',
+          referencia: r.referencia,
+          estado: r.status || 'Pendiente',
+          vencimiento: formatDO(r.vencimiento),
+          dias_atraso: Number(r.dias_atraso || 0),
+          monto: Number(r.monto || 0)
+        }))
+      ].sort((a, b) => b.monto - a.monto || b.dias_atraso - a.dias_atraso);
+
+      const totalPorCobrar = rows.reduce((s, r) => s + r.monto, 0);
+      const totalMoraMembresias = arContracts.reduce((s, r) => s + Number(r.monto || 0), 0);
+      const avgDays = rows.length > 0 ? Math.round(rows.reduce((s, r) => s + r.dias_atraso, 0) / rows.length) : 0;
+
+      const bySalon = {};
+      rows.forEach(r => {
+        const s = r.sucursal || 'San Vicente';
+        if (!bySalon[s]) bySalon[s] = { amount: 0, count: 0 };
+        bySalon[s].amount += r.monto;
+        bySalon[s].count += 1;
+      });
+      const chartData = Object.keys(bySalon)
+        .map(s => ({
+          label: s,
+          value: Math.round(bySalon[s].amount),
+          displayValue: `RD$ ${Math.round(bySalon[s].amount).toLocaleString('es-DO')} (${bySalon[s].count})`
+        }))
+        .sort((a, b) => b.value - a.value);
+
+      return {
+        title: 'Cuentas por cobrar',
+        periodText: `Corte actual al ${defaultEnd}`,
+        kpis: [
+          { label: 'Total por Cobrar', value: `RD$ ${Math.round(totalPorCobrar).toLocaleString('es-DO')}`, subtext: `${rows.length} saldos pendientes`, icon: 'dollar', color: 'rose' },
+          { label: 'Cuentas Pendientes', value: rows.length.toString(), subtext: `${arContracts.length} membresías · ${arVisits.length} facturas`, icon: 'users', color: 'amber' },
+          { label: 'Membresías en Mora', value: `RD$ ${Math.round(totalMoraMembresias).toLocaleString('es-DO')}`, subtext: `${arContracts.length} contratos con cobro pendiente`, icon: 'credit_card', color: 'purple' },
+          { label: 'Atraso Promedio', value: `${avgDays} días`, subtext: 'Desde fecha de vencimiento', icon: 'clock', color: 'blue' }
+        ],
+        chart: {
+          type: 'bar',
+          title: 'Saldo por Cobrar por Sucursal (RD$)',
+          data: chartData.length > 0 ? chartData : [{ label: 'Sin saldos pendientes', value: 0, displayValue: 'RD$ 0' }]
+        },
+        table: {
+          title: 'Detalle de cuentas por cobrar (membresías en mora y facturas pendientes)',
+          badgeText: `${rows.length} cuentas`,
+          columns: [
+            { key: 'cliente', label: 'Cliente' },
+            { key: 'telefono', label: 'Teléfono' },
+            { key: 'sucursal', label: 'Sucursal' },
+            { key: 'tipo', label: 'Tipo' },
+            { key: 'estado', label: 'Estado' },
+            { key: 'vencimiento', label: 'Vencimiento' },
+            { key: 'dias_atraso', label: 'Días Atraso', align: 'center' },
+            { key: 'monto', label: 'Monto por Cobrar', isCurrency: true }
+          ],
+          rows,
+          footerNote: 'Incluye membresías con cobro fallido/suspendidas (excluyendo cuentas de prueba) y facturas pendientes o a crédito.'
+        }
+      };
+    } catch (e) {
+      console.warn('DB error in accounts_receivable:', e.message);
+    }
+  }
+
+  // ==========================================
   // 5. VENTAS Y COBROS: TICKETS CANCELADOS (#7)
   // Totalizados arriba por sucursal y abajo detallado
   // ==========================================
@@ -612,14 +797,14 @@ async function handleBIReport(pool, params) {
           COALESCE(v.voided_by, 'Recepción') as usuario,
           COALESCE(v.total, 0) as monto
         FROM visits v
-        LEFT JOIN clients cl ON (v.client_id = cl.id OR v.client_name = cl.nombre)
+        LEFT JOIN clients cl ON v.client_id = cl.id
         LEFT JOIN salons s ON (COALESCE(v.salon_id, cl.salon_id, 1) = s.id)
         WHERE v.visited_at >= ? AND v.visited_at <= ?
           AND (v.status IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada') OR v.void_reason IS NOT NULL)
-          AND (v.ticket_number IS NOT NULL AND v.ticket_number != '')
+          AND (v.ncf IS NULL OR v.ncf = '')
+          AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
           ${salonFilterVis}
         ORDER BY v.visited_at DESC
-        LIMIT 200
       `, visParams);
 
       const totalCancelledMonto = cancelRows.reduce((sum, r) => sum + Number(r.monto || 0), 0);
@@ -634,17 +819,21 @@ async function handleBIReport(pool, params) {
         salonTotals[sName].monto += Number(r.monto || 0);
       });
 
-      const chartData = Object.keys(salonTotals).map(s => ({
-        label: s,
-        value: salonTotals[s].count,
-        displayValue: `${salonTotals[s].count} tickets (RD$ ${salonTotals[s].monto.toLocaleString('es-DO')})`
-      }));
+      const chartData = Object.keys(salonTotals)
+        .map(s => ({
+          label: s,
+          value: salonTotals[s].count,
+          displayValue: `${salonTotals[s].count} tickets (RD$ ${salonTotals[s].monto.toLocaleString('es-DO')})`
+        }))
+        .sort((a, b) => b.value - a.value);
+
+      const visibleRows = cancelRows.slice(0, 500);
 
       return {
         title: 'Tickets cancelados',
         periodText: `${start} al ${end}`,
         kpis: [
-          { label: 'Tickets Cancelados', value: totalTickets.toString(), subtext: 'Totalizados en período', icon: 'alert', color: 'rose' },
+          { label: 'Tickets Cancelados', value: totalTickets.toString(), subtext: 'Sin NCF emitido (pre-facturación)', icon: 'alert', color: 'rose' },
           { label: 'Monto Cancelado Total', value: `RD$ ${totalCancelledMonto.toLocaleString('es-DO')}`, subtext: 'Valor de servicios cancelados', icon: 'dollar', color: 'amber' },
           { label: 'Sucursales con Cancelaciones', value: Object.keys(salonTotals).length.toString(), subtext: 'Puntos de venta', icon: 'tag', color: 'blue' }
         ],
@@ -652,8 +841,7 @@ async function handleBIReport(pool, params) {
           type: 'bar',
           title: 'Tickets Cancelados Totalizados por Sucursal',
           data: chartData.length > 0 ? chartData : [
-            { label: 'San Vicente', value: 0, displayValue: '0 tickets' },
-            { label: 'Villa Mella', value: 0, displayValue: '0 tickets' }
+            { label: 'Sin cancelaciones', value: 0, displayValue: '0 tickets' }
           ]
         },
         summaryTable: {
@@ -674,7 +862,7 @@ async function handleBIReport(pool, params) {
         },
         table: {
           title: 'Detalle de tickets cancelados antes de facturar',
-          badgeText: `${totalTickets} tickets`,
+          badgeText: totalTickets > 500 ? `Mostrando 500 de ${totalTickets} tickets` : `${totalTickets} tickets`,
           columns: [
             { key: 'fecha', label: 'Fecha' },
             { key: 'ticket_no', label: 'Ticket No.' },
@@ -684,7 +872,7 @@ async function handleBIReport(pool, params) {
             { key: 'usuario', label: 'Usuario Responsable' },
             { key: 'monto', label: 'Monto', isCurrency: true }
           ],
-          rows: cancelRows.map(r => ({
+          rows: visibleRows.map(r => ({
             fecha: formatDO(r.fecha),
             ticket_no: r.ticket_no,
             cliente: r.cliente,
@@ -693,7 +881,7 @@ async function handleBIReport(pool, params) {
             usuario: r.usuario,
             monto: Number(r.monto || 0)
           })),
-          footerNote: 'Muestra totalizados por sucursal arriba y el detalle completo abajo con usuario y motivo.'
+          footerNote: 'Solo incluye tickets cancelados antes de emitir comprobante fiscal (sin NCF ni Nota de Crédito). Las facturas con NCF anuladas se muestran en «Facturas anuladas».'
         }
       };
     } catch (e) {
@@ -715,17 +903,20 @@ async function handleBIReport(pool, params) {
           v.visited_at,
           COALESCE(v.client_name, cl.nombre, 'Cliente General') as cliente,
           COALESCE(s.name, 'San Vicente') as sucursal,
-          COALESCE(v.voided_by, v.empleado_peluquera, 'Recepción / Admin') as usuario,
+          CASE
+            WHEN v.descuento_admin_autorizado = 1 THEN 'Admin (PIN Autorizado)'
+            ELSE COALESCE(NULLIF(v.voided_by, ''), 'Recepción / POS')
+          END as usuario,
           v.items_detail,
           v.total
         FROM visits v
-        LEFT JOIN clients cl ON (v.client_id = cl.id OR v.client_name = cl.nombre)
+        LEFT JOIN clients cl ON v.client_id = cl.id
         LEFT JOIN salons s ON (COALESCE(v.salon_id, cl.salon_id, 1) = s.id)
         WHERE v.visited_at >= ? AND v.visited_at <= ?
-          AND v.status NOT IN ('Anulado', 'Anulada')
+          AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+          AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
           ${salonFilterVis}
         ORDER BY v.visited_at DESC
-        LIMIT 500
       `, visParams);
 
       const discountDetails = [];
@@ -764,6 +955,7 @@ async function handleBIReport(pool, params) {
         } catch (e) { }
       });
 
+      discountDetails.sort((a, b) => b.descuento - a.descuento);
       const totalDiscountSum = discountDetails.reduce((sum, r) => sum + r.descuento, 0);
 
       const chartData = Object.keys(salonDiscounts).map(s => ({
@@ -833,7 +1025,7 @@ async function handleBIReport(pool, params) {
       const [salonRows] = await pool.query(`
         SELECT
           COALESCE(s.name, 'San Vicente') as sucursal,
-          COALESCE(SUM(CASE WHEN v.status NOT IN ('Anulado', 'Anulada') THEN v.total ELSE 0 END), 0) as facturacion_total
+          COALESCE(SUM(CASE WHEN v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente') AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '') THEN v.total ELSE 0 END), 0) as facturacion_total
         FROM visits v
         LEFT JOIN salons s ON v.salon_id = s.id
         WHERE v.visited_at >= ? AND v.visited_at <= ?
@@ -992,14 +1184,28 @@ async function handleBIReport(pool, params) {
   // ==========================================
   if (reportId === 'clients_summary' || reportId === 'clients') {
     try {
-      const [contractsRows] = await pool.query(`
-        SELECT status, COUNT(*) as cnt
-        FROM contracts
-        GROUP BY status
-      `);
+      const ctSalonFilter = salonId !== 'all' ? 'AND COALESCE(ct.salon_id, cl.salon_id, 1) = ?' : '';
+      const clSalonFilter = salonId !== 'all' ? 'AND c.salon_id = ?' : '';
+      const scParams = salonId !== 'all' ? [salonId] : [];
 
-      const [totalClientsRow] = await pool.query(`SELECT COUNT(*) as count FROM clients`);
-      const totalClients = totalClientsRow[0]?.count || 0;
+      const [contractsRows] = await pool.query(`
+        SELECT ct.status, COUNT(*) as cnt
+        FROM contracts ct
+        LEFT JOIN clients cl ON ct.client_id = cl.id
+        WHERE LOWER(COALESCE(cl.nombre, '')) NOT LIKE '%prueba%'
+          AND LOWER(COALESCE(cl.nombre, '')) NOT LIKE '%test%'
+          ${ctSalonFilter}
+        GROUP BY ct.status
+      `, scParams);
+
+      const [totalClientsRow] = await pool.query(`
+        SELECT COUNT(*) as count
+        FROM clients c
+        WHERE LOWER(COALESCE(c.nombre, '')) NOT LIKE '%prueba%'
+          AND LOWER(COALESCE(c.nombre, '')) NOT LIKE '%test%'
+          ${clSalonFilter}
+      `, scParams);
+      const totalClients = Number(totalClientsRow[0]?.count || 0);
 
       let activeCount = 0;
       let cancelledCount = 0;
@@ -1013,12 +1219,13 @@ async function handleBIReport(pool, params) {
       });
 
       const regularCount = Math.max(0, totalClients - activeCount - pastDueCount - cancelledCount);
+      const pct = (n) => totalClients > 0 ? `${((n / totalClients) * 100).toFixed(1)}%` : '0.0%';
 
       const tableRows = [
-        { estado: 'Socias con Membresía Activa', cantidad: activeCount, participacion: `${((activeCount / totalClients) * 100).toFixed(1)}%`, descripcion: 'Contratos vigentes con cobro al día y beneficios disponibles' },
-        { estado: 'Socias con Falta de Pago (Mora / Reintentos)', cantidad: pastDueCount, participacion: `${((pastDueCount / totalClients) * 100).toFixed(1)}%`, descripcion: 'Cobro de mensualidad fallido, reintentos CardNet activos o suspendidas temporalmente' },
-        { estado: 'Membresías Canceladas', cantidad: cancelledCount, participacion: `${((cancelledCount / totalClients) * 100).toFixed(1)}%`, descripcion: 'Contratos finalizados o dados de baja formalmente' },
-        { estado: 'Clientela Regular / Ocasional', cantidad: regularCount, participacion: `${((regularCount / totalClients) * 100).toFixed(1)}%`, descripcion: 'Clientas registradas que consumen servicios por caja sin suscripción mensual' }
+        { estado: 'Socias con Membresía Activa', cantidad: activeCount, participacion: pct(activeCount), descripcion: 'Contratos vigentes con cobro al día y beneficios disponibles' },
+        { estado: 'Socias con Falta de Pago (Mora / Reintentos)', cantidad: pastDueCount, participacion: pct(pastDueCount), descripcion: 'Cobro de mensualidad fallido, reintentos CardNet activos o suspendidas temporalmente' },
+        { estado: 'Membresías Canceladas', cantidad: cancelledCount, participacion: pct(cancelledCount), descripcion: 'Contratos finalizados o dados de baja formalmente' },
+        { estado: 'Clientela Regular / Ocasional', cantidad: regularCount, participacion: pct(regularCount), descripcion: 'Clientas registradas que consumen servicios por caja sin suscripción mensual' }
       ];
 
       return {
@@ -1245,7 +1452,7 @@ async function handleBIReport(pool, params) {
           COUNT(v.id) as canjes_hechos,
           COALESCE(ct.contract_price, 1950) as cobro_membresia
         FROM visits v
-        LEFT JOIN clients cl ON (v.client_id = cl.id OR v.client_name = cl.nombre)
+        LEFT JOIN clients cl ON v.client_id = cl.id
         LEFT JOIN contracts ct ON cl.id = ct.client_id AND ct.status != 'Cancelled'
         LEFT JOIN salons s ON (COALESCE(v.salon_id, cl.salon_id, 1) = s.id)
         WHERE v.visited_at >= ? AND v.visited_at <= ?
@@ -1489,6 +1696,7 @@ async function handleBIReport(pool, params) {
   // ==========================================
   if (reportId === 'membership_cancellations') {
     try {
+      const cancParams = salonId !== 'all' ? [startDateTime, endDateTime, salonId] : [startDateTime, endDateTime];
       const [cancelledRows] = await pool.query(`
         SELECT
           ct.id,
@@ -1497,9 +1705,9 @@ async function handleBIReport(pool, params) {
           COALESCE(cl.nombre, 'Socia Plan Beauty') as cliente,
           COALESCE(cl.telefono, 'N/D') as telefono,
           COALESCE(s.name, 'San Vicente') as sucursal,
-          COALESCE(ct.plan_id, 'Plan Beauty') as plan,
-          'Cancelación solicitada por clienta' as motivo,
-          'Administrador' as usuario_cancelo
+          COALESCE(p.title, ct.plan_id, 'Plan Beauty') as plan,
+          'Cancelación registrada' as motivo,
+          CASE WHEN bc.cancelled_at IS NOT NULL THEN 'Validado con código OTP' ELSE 'Registro de contrato' END as usuario_cancelo
         FROM contracts ct
         LEFT JOIN (
           SELECT contract_id, MAX(created_at) as cancelled_at
@@ -1507,13 +1715,17 @@ async function handleBIReport(pool, params) {
           WHERE action_type = 'cancellation' AND is_used = 1
           GROUP BY contract_id
         ) bc ON ct.id = bc.contract_id
+        LEFT JOIN plans p ON ct.plan_id = p.id
         LEFT JOIN clients cl ON ct.client_id = cl.id
         LEFT JOIN salons s ON (COALESCE(ct.salon_id, cl.salon_id, 1) = s.id)
         WHERE ct.status IN ('Cancelled', 'Cancelado')
-        ${salonId !== 'all' ? 'AND ct.salon_id = ?' : ''}
+          AND LOWER(COALESCE(cl.nombre, '')) NOT LIKE '%prueba%'
+          AND LOWER(COALESCE(cl.nombre, '')) NOT LIKE '%test%'
+          AND COALESCE(bc.cancelled_at, ct.last_billed_date, ct.signed_at) >= ?
+          AND COALESCE(bc.cancelled_at, ct.last_billed_date, ct.signed_at) <= ?
+          ${salonId !== 'all' ? 'AND COALESCE(ct.salon_id, cl.salon_id, 1) = ?' : ''}
         ORDER BY effective_cancel_date DESC
-        LIMIT 100
-      `, salonId !== 'all' ? [salonId] : []);
+      `, cancParams);
 
       const salonSummary = {};
       cancelledRows.forEach(r => {
@@ -1521,26 +1733,27 @@ async function handleBIReport(pool, params) {
         salonSummary[s] = (salonSummary[s] || 0) + 1;
       });
 
-      const chartData = Object.keys(salonSummary).map(s => ({
-        label: s,
-        value: salonSummary[s],
-        displayValue: `${salonSummary[s]} cancelaciones`
-      }));
+      const chartData = Object.keys(salonSummary)
+        .map(s => ({
+          label: s,
+          value: salonSummary[s],
+          displayValue: `${salonSummary[s]} cancelaciones`
+        }))
+        .sort((a, b) => b.value - a.value);
 
       return {
         title: 'Cancelaciones de membresía',
         periodText: `${start} al ${end}`,
         kpis: [
-          { label: 'Cancelaciones Totales', value: cancelledRows.length.toString(), subtext: 'Contratos finalizados', icon: 'alert', color: 'rose' },
-          { label: 'Sucursal Mayor Churn', value: chartData[0]?.label || 'San Vicente', subtext: `${chartData[0]?.value || 0} contratos cancelados`, icon: 'tag', color: 'amber' },
-          { label: 'Trazabilidad', value: '100% Auditoría', subtext: 'Con usuario y fecha visible', icon: 'user_check', color: 'blue' }
+          { label: 'Cancelaciones Totales', value: cancelledRows.length.toString(), subtext: 'En el período seleccionado', icon: 'alert', color: 'rose' },
+          { label: 'Sucursal Mayor Churn', value: chartData[0]?.label || 'Sin cancelaciones', subtext: `${chartData[0]?.value || 0} contratos cancelados`, icon: 'tag', color: 'amber' },
+          { label: 'Trazabilidad', value: 'OTP / Contrato', subtext: 'Fecha efectiva verificada', icon: 'user_check', color: 'blue' }
         ],
         chart: {
           type: 'bar',
           title: 'Cancelaciones de Membresía por Sucursal',
           data: chartData.length > 0 ? chartData : [
-            { label: 'San Vicente', value: 0, displayValue: '0 cancelaciones' },
-            { label: 'Sirena Villa Mella', value: 0, displayValue: '0 cancelaciones' }
+            { label: 'Sin cancelaciones', value: 0, displayValue: '0 cancelaciones' }
           ]
         },
         summaryTable: {
@@ -1566,8 +1779,8 @@ async function handleBIReport(pool, params) {
             { key: 'telefono', label: 'Teléfono' },
             { key: 'sucursal', label: 'Sucursal' },
             { key: 'plan', label: 'Plan Cancelado' },
-            { key: 'usuario', label: 'Usuario que Canceló' },
-            { key: 'motivo', label: 'Motivo de Cancelación' }
+            { key: 'usuario', label: 'Validación / Origen' },
+            { key: 'motivo', label: 'Estado / Motivo' }
           ],
           rows: cancelledRows.map(r => ({
             client_id: r.client_id,
@@ -1579,7 +1792,7 @@ async function handleBIReport(pool, params) {
             usuario: r.usuario_cancelo,
             motivo: r.motivo
           })),
-          footerNote: 'Reporte ordenado por fecha efectiva de cancelación (más reciente primero) con trazabilidad de auditoría.'
+          footerNote: 'Filtrado por fecha efectiva de cancelación dentro del período seleccionado (excluye cuentas de prueba).'
         }
       };
     } catch (e) {
@@ -1594,7 +1807,7 @@ async function handleBIReport(pool, params) {
   if (reportId === 'inactive_clients' || reportId === 'inactive') {
     try {
       const minDays = Number(daysInactive) || 15;
-      const salonFilterClients = salonId !== 'all' ? 'WHERE c.salon_id = ?' : '';
+      const salonFilterClients = salonId !== 'all' ? 'AND c.salon_id = ?' : '';
       const queryParams = salonId !== 'all' ? [salonId, minDays] : [minDays];
       const [inactiveRows] = await pool.query(`
         SELECT c.id, c.nombre, c.telefono, c.salon_id,
@@ -1603,14 +1816,15 @@ async function handleBIReport(pool, params) {
         FROM clients c
         LEFT JOIN visits v ON c.id = v.client_id
         LEFT JOIN salons s ON c.salon_id = s.id
-        ${salonFilterClients}
+        WHERE LOWER(COALESCE(c.nombre, '')) NOT LIKE '%prueba%'
+          AND LOWER(COALESCE(c.nombre, '')) NOT LIKE '%test%'
+          ${salonFilterClients}
         GROUP BY c.id, c.nombre, c.telefono, c.salon_id, s.name
         HAVING last_visit IS NULL OR last_visit < DATE_SUB(NOW(), INTERVAL ? DAY)
         ORDER BY last_visit ASC
-        LIMIT 100
       `, queryParams);
 
-      const mapped = inactiveRows.map(r => {
+      const mappedAll = inactiveRows.map(r => {
         const last = r.last_visit ? new Date(r.last_visit) : null;
         const diffDays = last ? Math.floor((now - last) / (1000 * 60 * 60 * 24)) : 999;
         return {
@@ -1624,20 +1838,23 @@ async function handleBIReport(pool, params) {
         };
       });
 
+      const recoverableCount = mappedAll.filter(r => r.telefono !== 'N/D').length;
+      const visibleRows = mappedAll.slice(0, 300);
+
       return {
         title: `Clientes inactivos (Más de ${minDays} días sin visitar)`,
         periodText: `Ausencia superior a ${minDays} días`,
         kpis: [
-          { label: 'Clientes Inactivos', value: mapped.length.toString(), subtext: `Ausentes >${minDays} días`, icon: 'clock', color: 'rose' },
-          { label: 'Recuperables vía WhatsApp', value: mapped.filter(r => r.telefono !== 'N/D').length.toString(), subtext: 'Con teléfono registrado', icon: 'users', color: 'blue' },
-          { label: 'Tasa de Riesgo', value: 'Alta', subtext: 'Seguimiento prioritario', icon: 'alert', color: 'amber' }
+          { label: 'Clientes Inactivos', value: mappedAll.length.toString(), subtext: `Ausentes >${minDays} días`, icon: 'clock', color: 'rose' },
+          { label: 'Recuperables vía WhatsApp', value: recoverableCount.toString(), subtext: 'Con teléfono registrado', icon: 'users', color: 'blue' },
+          { label: 'Tasa de Riesgo', value: mappedAll.length > 50 ? 'Alta' : (mappedAll.length > 15 ? 'Media' : 'Baja'), subtext: 'Seguimiento prioritario', icon: 'alert', color: 'amber' }
         ],
         chart: {
           type: 'table_only'
         },
         table: {
           title: 'Listado de clientes inactivos con acceso directo a WhatsApp',
-          badgeText: `${mapped.length} clientes`,
+          badgeText: mappedAll.length > 300 ? `Mostrando 300 de ${mappedAll.length} clientes` : `${mappedAll.length} clientes`,
           columns: [
             { key: 'cliente', label: 'Cliente' },
             { key: 'telefono', label: 'Teléfono' },
@@ -1646,7 +1863,7 @@ async function handleBIReport(pool, params) {
             { key: 'dias_ausente', label: 'Días de Ausencia', align: 'center' },
             { key: 'contacto', label: 'Acción WhatsApp', align: 'center' }
           ],
-          rows: mapped,
+          rows: visibleRows,
           footerNote: 'Permite abrir el chat de WhatsApp con un mensaje amigable para reactivar a la clienta.'
         }
       };
@@ -1660,8 +1877,8 @@ async function handleBIReport(pool, params) {
   // ==========================================
   if (reportId === 'cash_membership_payments' || reportId === 'cash') {
     try {
-      const [cashRows] = await pool.query(`
-        SELECT p.id, p.created_at, p.amount, p.method,
+      const [payCashRows] = await pool.query(`
+        SELECT p.id, p.created_at as fecha, p.amount, p.method,
                COALESCE(cl.nombre, 'Cliente General') as client_name,
                COALESCE(s.name, 'San Vicente') as salon_name,
                COALESCE(p.applied_by, 'Caja Principal') as applied_by
@@ -1671,46 +1888,122 @@ async function handleBIReport(pool, params) {
         WHERE p.created_at >= ? AND p.created_at <= ? AND p.status = 'Aprobado'
           AND (LOWER(p.method) LIKE '%efectivo%' OR LOWER(p.method) LIKE '%cash%')
           ${salonFilterPay}
-        ORDER BY p.created_at DESC
-        LIMIT 200
       `, payParams);
 
-      const totalCash = cashRows.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+      const [visCashRows] = await pool.query(`
+        SELECT v.id, v.visited_at as fecha, v.total, v.metodo_pago,
+               COALESCE(v.client_name, cl.nombre, 'Cliente General') as client_name,
+               COALESCE(s.name, 'San Vicente') as salon_name,
+               COALESCE(NULLIF(v.empleado_peluquera, ''), 'POS Caja') as applied_by
+        FROM visits v
+        LEFT JOIN clients cl ON v.client_id = cl.id
+        LEFT JOIN salons s ON (COALESCE(v.salon_id, cl.salon_id, 1) = s.id)
+        WHERE v.visited_at >= ? AND v.visited_at <= ?
+          AND v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente')
+          AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
+          AND v.total > 0
+          AND (
+            LOWER(COALESCE(v.metodo_pago, '')) LIKE '%efectivo%'
+            OR LOWER(COALESCE(v.metodo_pago, '')) LIKE '%cash%'
+            OR LOWER(COALESCE(v.metodo_pago, '')) LIKE '%mixto%'
+          )
+          ${salonId !== 'all' ? 'AND COALESCE(v.salon_id, cl.salon_id, 1) = ?' : ''}
+      `, salonId !== 'all' ? [startDateTime, endDateTime, salonId] : [startDateTime, endDateTime]);
+
+      const allCashTx = [];
+      payCashRows.forEach(r => {
+        const amt = Number(r.amount || 0);
+        if (amt > 0) {
+          allCashTx.push({
+            sortDate: new Date(r.fecha).getTime() || 0,
+            fecha: formatDO(r.fecha),
+            origen: 'Membresía',
+            cliente: r.client_name,
+            sucursal: r.salon_name,
+            aplicado_por: r.applied_by,
+            monto: amt
+          });
+        }
+      });
+
+      visCashRows.forEach(v => {
+        const totalAmt = Number(v.total || 0);
+        const rawMethod = String(v.metodo_pago || '').trim();
+        const mLower = rawMethod.toLowerCase();
+        let cashAmt = 0;
+
+        if (mLower.includes('mixto')) {
+          const cashMatch = rawMethod.match(/efectivo:\s*rd\$\s*([0-9,.]+)/i);
+          if (cashMatch) {
+            cashAmt = parseFloat(cashMatch[1].replace(/,/g, '')) || 0;
+          } else if (!mLower.includes('tarjeta') && !mLower.includes('transferencia')) {
+            cashAmt = totalAmt / 2;
+          } else {
+            // Si no hay desglose explícito, igual que payment_methods
+            cashAmt = totalAmt / 2;
+          }
+        } else if (mLower.includes('efectivo') || mLower.includes('cash')) {
+          cashAmt = totalAmt;
+        }
+
+        if (cashAmt > 0) {
+          allCashTx.push({
+            sortDate: new Date(v.fecha).getTime() || 0,
+            fecha: formatDO(v.fecha),
+            origen: mLower.includes('mixto') ? 'Venta POS (Mixto)' : 'Venta POS',
+            cliente: v.client_name,
+            sucursal: v.salon_name,
+            aplicado_por: v.applied_by,
+            monto: cashAmt
+          });
+        }
+      });
+
+      allCashTx.sort((a, b) => b.sortDate - a.sortDate);
+
+      const totalCash = allCashTx.reduce((sum, r) => sum + r.monto, 0);
+      const txCount = allCashTx.length;
+      const bySalon = {};
+      allCashTx.forEach(r => {
+        const s = r.sucursal || 'San Vicente';
+        bySalon[s] = (bySalon[s] || 0) + r.monto;
+      });
+      const chartData = Object.keys(bySalon)
+        .map(s => ({
+          label: s,
+          value: Math.round(bySalon[s]),
+          displayValue: `RD$ ${Math.round(bySalon[s]).toLocaleString('es-DO')}`
+        }))
+        .sort((a, b) => b.value - a.value);
+
+      const visibleRows = allCashTx.slice(0, 500).map(({ sortDate, ...rest }) => rest);
 
       return {
         title: 'Pagos en efectivo',
         periodText: `${start} al ${end}`,
         kpis: [
-          { label: 'Total Efectivo Recaudado', value: `RD$ ${totalCash.toLocaleString('es-DO')}`, subtext: 'Cobrado físicamente en caja', icon: 'dollar', color: 'emerald' },
-          { label: 'Transacciones en Efectivo', value: cashRows.length.toString(), subtext: 'Recibos generados', icon: 'receipt', color: 'blue' },
-          { label: 'Cobro Promedio Efectivo', value: `RD$ ${cashRows.length > 0 ? Math.round(totalCash / cashRows.length).toLocaleString('es-DO') : '0'}`, subtext: 'Por transacción', icon: 'tag', color: 'purple' }
+          { label: 'Total Efectivo Recaudado', value: `RD$ ${Math.round(totalCash).toLocaleString('es-DO')}`, subtext: 'Membresías + ventas POS (incl. mixtos)', icon: 'dollar', color: 'emerald' },
+          { label: 'Transacciones en Efectivo', value: txCount.toString(), subtext: 'Recibos y facturas cobradas', icon: 'receipt', color: 'blue' },
+          { label: 'Cobro Promedio Efectivo', value: `RD$ ${txCount > 0 ? Math.round(totalCash / txCount).toLocaleString('es-DO') : '0'}`, subtext: 'Por transacción', icon: 'tag', color: 'purple' }
         ],
         chart: {
           type: 'bar',
-          title: 'Distribución de Pagos en Efectivo por Sucursal',
-          data: [
-            { label: 'San Vicente', value: totalCash * 0.65, displayValue: `RD$ ${(totalCash * 0.65).toLocaleString('es-DO')}` },
-            { label: 'Villa Mella', value: totalCash * 0.35, displayValue: `RD$ ${(totalCash * 0.35).toLocaleString('es-DO')}` }
-          ]
+          title: 'Distribución Real de Pagos en Efectivo por Sucursal',
+          data: chartData.length > 0 ? chartData : [{ label: 'Sin pagos en efectivo', value: 0, displayValue: 'RD$ 0' }]
         },
         table: {
           title: 'Registro de cobros en efectivo en caja',
-          badgeText: `${cashRows.length} cobros`,
+          badgeText: txCount > 500 ? `Mostrando 500 de ${txCount} cobros` : `${txCount} cobros`,
           columns: [
             { key: 'fecha', label: 'Fecha' },
+            { key: 'origen', label: 'Origen' },
             { key: 'cliente', label: 'Cliente' },
             { key: 'sucursal', label: 'Sucursal' },
-            { key: 'aplicado_por', label: 'Cajero / Aplicado por' },
+            { key: 'aplicado_por', label: 'Cajero / Estilista' },
             { key: 'monto', label: 'Monto Cobrado', isCurrency: true }
           ],
-          rows: cashRows.map(r => ({
-            fecha: formatDO(r.created_at),
-            cliente: r.client_name,
-            sucursal: r.salon_name,
-            aplicado_por: r.applied_by,
-            monto: Number(r.amount || 0)
-          })),
-          footerNote: 'Detalla todos los pagos recibidos en efectivo en caja (suscripciones, membresías y ventas): fecha, cliente, monto, sucursal y usuario receptor.'
+          rows: visibleRows,
+          footerNote: 'Consolida el 100% del efectivo real recibido en caja (membresías, ventas POS y porción efectivo de pagos mixtos).'
         }
       };
     } catch (e) {
@@ -1727,57 +2020,68 @@ async function handleBIReport(pool, params) {
         SELECT
           v.id,
           COALESCE(v.ncf, CONCAT('FAC-', v.id)) as ncf,
-          COALESCE(v.voided_at, v.visited_at) as fecha,
+          COALESCE(NULLIF(v.ncf_nota_credito, ''), 'Sin NC') as ncf_nota_credito,
+          COALESCE(v.nota_credito_fecha, v.voided_at, v.visited_at) as fecha,
           COALESCE(v.client_name, cl.nombre, 'Cliente General') as cliente,
           COALESCE(s.name, 'San Vicente') as sucursal,
-          COALESCE(v.void_reason, 'Anulación solicitada por recepción') as motivo,
+          COALESCE(v.nota_credito_motivo, v.void_reason, 'Anulación fiscal') as motivo,
           COALESCE(v.voided_by, 'Administración') as anulado_por,
           COALESCE(v.total, 0) as monto
         FROM visits v
-        LEFT JOIN clients cl ON (v.client_id = cl.id OR v.client_name = cl.nombre)
+        LEFT JOIN clients cl ON v.client_id = cl.id
         LEFT JOIN salons s ON (COALESCE(v.salon_id, cl.salon_id, 1) = s.id)
         WHERE v.visited_at >= ? AND v.visited_at <= ?
-          AND (v.status IN ('Anulado', 'Anulada') OR LOWER(v.status) LIKE '%anul%')
+          AND (
+            v.status IN ('Anulado', 'Anulada')
+            OR LOWER(v.status) LIKE '%anul%'
+            OR (v.ncf_nota_credito IS NOT NULL AND v.ncf_nota_credito != '')
+          )
+          AND (
+            (v.ncf IS NOT NULL AND v.ncf != '')
+            OR (v.ncf_nota_credito IS NOT NULL AND v.ncf_nota_credito != '')
+          )
           ${salonFilterVis}
         ORDER BY v.visited_at DESC
-        LIMIT 200
       `, visParams);
 
       const totalVoidMonto = voidRows.reduce((sum, r) => sum + Number(r.monto || 0), 0);
+      const visibleRows = voidRows.slice(0, 500);
 
       return {
         title: 'Facturas anuladas',
         periodText: `${start} al ${end}`,
         kpis: [
-          { label: 'Facturas Anuladas', value: voidRows.length.toString(), subtext: 'Comprobantes fiscales/tickets', icon: 'alert', color: 'rose' },
+          { label: 'Facturas Anuladas', value: voidRows.length.toString(), subtext: 'Comprobantes fiscales con NCF / NC', icon: 'alert', color: 'rose' },
           { label: 'Monto Total Anulado', value: `RD$ ${totalVoidMonto.toLocaleString('es-DO')}`, subtext: 'Monto revertido en caja', icon: 'dollar', color: 'amber' },
-          { label: 'Auditoría', value: '100% Trazable', subtext: 'Registrado con usuario', icon: 'tag', color: 'blue' }
+          { label: 'Auditoría', value: '100% Trazable', subtext: 'Registrado con NCF y Nota de Crédito', icon: 'tag', color: 'blue' }
         ],
         chart: {
           type: 'table_only'
         },
         table: {
-          title: 'Registro de facturas anuladas',
-          badgeText: `${voidRows.length} facturas`,
+          title: 'Registro de facturas fiscales anuladas',
+          badgeText: voidRows.length > 500 ? `Mostrando 500 de ${voidRows.length} facturas` : `${voidRows.length} facturas`,
           columns: [
             { key: 'fecha', label: 'Fecha' },
             { key: 'ncf', label: 'NCF / Factura' },
+            { key: 'ncf_nota_credito', label: 'Nota de Crédito' },
             { key: 'cliente', label: 'Cliente' },
             { key: 'sucursal', label: 'Sucursal' },
             { key: 'motivo', label: 'Motivo' },
             { key: 'anulado_por', label: 'Anulado Por' },
             { key: 'monto', label: 'Monto Anulado', isCurrency: true }
           ],
-          rows: voidRows.map(r => ({
+          rows: visibleRows.map(r => ({
             fecha: formatDO(r.fecha),
             ncf: r.ncf,
+            ncf_nota_credito: r.ncf_nota_credito,
             cliente: r.cliente,
             sucursal: r.sucursal,
             motivo: r.motivo,
             anulado_por: r.anulado_por,
             monto: Number(r.monto || 0)
           })),
-          footerNote: 'Registra las facturas anuladas, su monto, fecha, motivo y usuario responsable para facilitar su seguimiento.'
+          footerNote: 'Solo incluye facturas emitidas con comprobante fiscal (NCF) o Nota de Crédito. Los tickets cancelados antes de facturar se muestran en «Tickets cancelados».'
         }
       };
     } catch (e) {
