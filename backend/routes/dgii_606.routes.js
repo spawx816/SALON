@@ -55,6 +55,18 @@ function createDgii606Router(pool) {
     } catch (_) {}
   };
 
+  // Helper para derivar el período fiscal YYYYMM de forma estricta a partir de fecha_factura
+  const derivePeriodoFromDate = (fechaStr, fallbackPeriodo = '') => {
+    const clean = String(fechaStr || '').trim().replace(/\//g, '-');
+    const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (match) return `${match[1]}${match[2]}`;
+    const digits = clean.replace(/\D/g, '');
+    if (/^\d{6}/.test(digits)) return digits.slice(0, 6);
+    if (/^\d{6}$/.test(String(fallbackPeriodo || ''))) return String(fallbackPeriodo);
+    const now = new Date();
+    return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
+  };
+
   // Helper para determinar Tipo de Identificación (1 = RNC 9 dígitos, 2 = Cédula 11 dígitos, 3 = Pasaporte)
   const computeTipoId = (rnc) => {
     const clean = String(rnc || '').replace(/\D/g, '');
@@ -273,8 +285,8 @@ function createDgii606Router(pool) {
       const fechaFactura = data.fecha_factura || new Date().toISOString().slice(0, 10);
       const fechaPago = data.fecha_pago || fechaFactura;
 
-      // Período YYYYMM derivado de fecha_factura
-      const periodo = data.periodo || fechaFactura.replace(/-/g, '').slice(0, 6);
+      // Período YYYYMM derivado AUTORITATIVAMENTE de fecha_factura (evita caer en el mes del filtro UI)
+      const periodo = derivePeriodoFromDate(fechaFactura, data.periodo);
 
       // Desglose de bienes y servicios
       const tipoCompra = data.tipo_compra || 'Bienes';
@@ -343,6 +355,7 @@ function createDgii606Router(pool) {
         success: true,
         message: 'Factura registrada exitosamente en Reporte 606',
         id: insertResult.insertId,
+        periodo,
         estado: compliance.estado
       });
     } catch (err) {
@@ -380,8 +393,13 @@ function createDgii606Router(pool) {
       const itbisCosto = Number(data.itbis_costo || 0);
       const itbisAdelantar = Number(data.itbis_adelantar || Math.max(0, itbisFacturado - itbisRetenido - itbisCosto));
 
-      const fechaFactura = data.fecha_factura || new Date().toISOString().slice(0, 10);
+      const [existingRows] = await pool.query(`SELECT fecha_factura, periodo FROM dgii_606_purchases WHERE id = ? LIMIT 1`, [id]);
+      if (existingRows.length === 0) {
+        return res.status(404).json({ success: false, error: 'Factura 606 no encontrada.' });
+      }
+      const fechaFactura = data.fecha_factura || existingRows[0].fecha_factura || new Date().toISOString().slice(0, 10);
       const fechaPago = data.fecha_pago || fechaFactura;
+      const periodo = derivePeriodoFromDate(fechaFactura, existingRows[0].periodo || data.periodo);
 
       const compliance = evaluateInvoiceCompliance({
         rnc_cedula: cleanRnc,
@@ -430,7 +448,7 @@ function createDgii606Router(pool) {
           notas = COALESCE(?, notas)
         WHERE id = ?
       `, [
-        data.periodo, cleanRnc || null, tipoId, data.tipo_bienes_servicios, data.proveedor,
+        periodo, cleanRnc || null, tipoId, data.tipo_bienes_servicios, data.proveedor,
         cleanNcf || null, data.ncf_modificado, fechaFactura, fechaPago, tipoCompra,
         data.clasificacion_gasto, montoServicios, montoBienes, totalFacturado,
         itbisFacturado, itbisRetenido, data.itbis_proporcionalidad, itbisCosto,
@@ -439,7 +457,7 @@ function createDgii606Router(pool) {
         compliance.estado, JSON.stringify(compliance.errores), data.notas, id
       ]);
 
-      res.json({ success: true, message: 'Factura 606 actualizada correctamente', estado: compliance.estado });
+      res.json({ success: true, message: 'Factura 606 actualizada correctamente', periodo, estado: compliance.estado });
     } catch (err) {
       console.error('Error updating 606 purchase:', err);
       res.status(500).json({ success: false, error: err.message });

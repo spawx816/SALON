@@ -41,6 +41,12 @@ export default function Reporte606Module() {
 
   const currentPeriod = `${selectedYear}${selectedMonth}`;
 
+  // Helper de fecha local YYYY-MM-DD (evita salto de día UTC después de las 8pm RD)
+  const getTodayLocalYMD = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
   // Form State
   const initialFormState = {
     rnc_cedula: '',
@@ -48,8 +54,8 @@ export default function Reporte606Module() {
     proveedor: '',
     ncf: '',
     ncf_modificado: '',
-    fecha_factura: new Date().toISOString().slice(0, 10),
-    fecha_pago: new Date().toISOString().slice(0, 10),
+    fecha_factura: getTodayLocalYMD(),
+    fecha_pago: getTodayLocalYMD(),
     clasificacion_gasto: '02 - Gastos por trabajos, suministros y servicios',
     tipo_bienes_servicios: '02',
     tipo_compra: 'Bienes', // 'Bienes' | 'Servicios' | 'Ambos'
@@ -85,11 +91,21 @@ export default function Reporte606Module() {
 
   const formRef = useRef(null);
 
+  // Período fiscal YYYYMM derivado directamente de la fecha de factura
+  const getPeriodFromDate = (dateStr) => {
+    const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-\d{2}/);
+    return m ? `${m[1]}${m[2]}` : currentPeriod;
+  };
+  const derivedPeriod = getPeriodFromDate(formData.fecha_factura);
+  const derivedYear = derivedPeriod.slice(0, 4);
+  const derivedMonth = derivedPeriod.slice(4, 6);
+
   // Fetch Report Data
-  const fetchReport = async () => {
+  const fetchReport = async (overridePeriod = null) => {
+    const targetPeriod = overridePeriod || currentPeriod;
     setLoading(true);
     try {
-      const res = await dataService.getReporte606(currentPeriod, { search: searchTerm });
+      const res = await dataService.getReporte606(targetPeriod, { search: searchTerm });
       if (res && res.success) {
         setReportData(res);
       } else {
@@ -97,7 +113,7 @@ export default function Reporte606Module() {
           header: {
             empresa: 'ETEREAS SRL',
             rnc: '131917038',
-            periodo: currentPeriod,
+            periodo: targetPeriod,
             cantidad_registros: 0,
             facturas_por_revisar: 0,
             fecha_impresion: new Date().toLocaleDateString('es-DO')
@@ -174,8 +190,12 @@ export default function Reporte606Module() {
     }
 
     try {
+      const targetPeriod = getPeriodFromDate(formData.fecha_factura);
+      const targetMonthLabel = (monthNamesLong.find(m => m.num === targetPeriod.slice(4, 6))?.name) || targetPeriod.slice(4, 6);
+      const targetPeriodLabel = `${targetMonthLabel} ${targetPeriod.slice(0, 4)}`;
+
       const payload = {
-        periodo: currentPeriod,
+        periodo: targetPeriod,
         rnc_cedula: formData.rnc_cedula,
         proveedor: formData.proveedor,
         ncf: formData.ncf || 'PENDIENTE',
@@ -200,16 +220,23 @@ export default function Reporte606Module() {
         notas: formData.notas
       };
 
+      let saveRes;
       if (editingId) {
-        await dataService.updateReporte606Record(editingId, payload);
-        showNotification('Factura de compra actualizada exitosamente', 'success');
+        saveRes = await dataService.updateReporte606Record(editingId, payload);
+        showNotification(`Factura actualizada en el período ${targetPeriodLabel}`, 'success');
         setEditingId(null);
       } else {
-        await dataService.createReporte606Record(payload);
-        showNotification('Factura de compra registrada exitosamente en 606', 'success');
+        saveRes = await dataService.createReporte606Record(payload);
+        showNotification(`Factura registrada en el período ${targetPeriodLabel}`, 'success');
       }
 
-      await fetchReport();
+      const finalPeriod = saveRes?.periodo || targetPeriod;
+      if (finalPeriod !== currentPeriod) {
+        setSelectedYear(finalPeriod.slice(0, 4));
+        setSelectedMonth(finalPeriod.slice(4, 6));
+      } else {
+        await fetchReport(finalPeriod);
+      }
 
       if (stayInForm) {
         setFormData({
@@ -220,7 +247,11 @@ export default function Reporte606Module() {
           clasificacion_gasto: formData.clasificacion_gasto
         });
       } else {
-        setFormData(initialFormState);
+        setFormData({
+          ...initialFormState,
+          fecha_factura: formData.fecha_factura,
+          fecha_pago: formData.fecha_pago
+        });
       }
     } catch (err) {
       console.error('Error saving 606:', err);
@@ -416,6 +447,8 @@ export default function Reporte606Module() {
   ];
 
   const currentMonthObj = monthNamesLong.find(m => m.num === selectedMonth) || monthNamesLong[9];
+  const derivedMonthObj = monthNamesLong.find(m => m.num === derivedMonth) || currentMonthObj;
+  const periodDiffersFromFilter = derivedPeriod !== currentPeriod;
 
   return (
     <div style={{ padding: '1.5rem 2rem 3rem 2rem', maxWidth: '1200px', margin: '0 auto', background: '#f8fafc', minHeight: '100vh' }}>
@@ -448,8 +481,9 @@ export default function Reporte606Module() {
             {editingId ? 'Editar factura' : 'Nueva factura'}
           </h2>
           <div style={{
-            background: '#eff6ff',
-            color: '#1d4ed8',
+            background: periodDiffersFromFilter ? '#fef3c7' : '#eff6ff',
+            color: periodDiffersFromFilter ? '#b45309' : '#1d4ed8',
+            border: periodDiffersFromFilter ? '1px solid #fcd34d' : '1px solid transparent',
             padding: '0.35rem 0.85rem',
             borderRadius: '10px',
             fontSize: '0.8rem',
@@ -459,7 +493,7 @@ export default function Reporte606Module() {
             gap: '0.4rem'
           }}>
             <Calendar size={14} />
-            <span>{currentMonthObj.name} {selectedYear}</span>
+            <span>{periodDiffersFromFilter ? `Se guardará en: ${derivedMonthObj.name} ${derivedYear}` : `${derivedMonthObj.name} ${derivedYear}`}</span>
           </div>
         </div>
 
