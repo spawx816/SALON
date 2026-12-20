@@ -2242,6 +2242,11 @@ export const BusinessIntelligence = ({ standalone = true }) => {
                     {reportData.reconciliation_meta.pending_606_count > 0 && (
                       <div>• <strong>DGII 606 sin desembolso comprobado:</strong> {reportData.reconciliation_meta.pending_606_count} compra (RD$ {Number(reportData.reconciliation_meta.pending_606_amount || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })})</div>
                     )}
+                    {reportData.reconciliation_meta.credit_606_count > 0 && (
+                      <div style={{ marginTop: '0.35rem' }}>
+                        • <strong>Facturas 606 a crédito (forma 04):</strong> {reportData.reconciliation_meta.credit_606_count} factura(s) excluida(s) hasta registrar su pago (RD$ {Number(reportData.reconciliation_meta.credit_606_amount || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })})
+                      </div>
+                    )}
                     {reportData.reconciliation_meta.pending_payroll_amount > 0 && (
                       <div style={{ marginTop: '0.35rem' }}>
                         • <strong>Nómina calculada en plantilla:</strong> {reportData.reconciliation_meta.pending_payroll_periods_count || 2} períodos calculados (RD$ {Number(reportData.reconciliation_meta.pending_payroll_amount).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) pendientes de soporte de desembolso bancario.
@@ -2345,8 +2350,8 @@ export const BusinessIntelligence = ({ standalone = true }) => {
                               borderRadius: '9999px',
                               fontSize: '0.72rem',
                               fontWeight: 700,
-                              background: String(exp.source || '').includes('Caja') ? '#fef3c7' : (String(exp.source || '').includes('606') ? '#f3e8ff' : '#eff6ff'),
-                              color: String(exp.source || '').includes('Caja') ? '#92400e' : (String(exp.source || '').includes('606') ? '#6b21a8' : '#1d4ed8')
+                              background: String(exp.source || '').includes('Caja') ? '#fef3c7' : (String(exp.source || '').includes('Nómina') ? '#d1fae5' : (String(exp.source || '').includes('606') ? '#f3e8ff' : '#eff6ff')),
+                              color: String(exp.source || '').includes('Caja') ? '#92400e' : (String(exp.source || '').includes('Nómina') ? '#065f46' : (String(exp.source || '').includes('606') ? '#6b21a8' : '#1d4ed8'))
                             }}>
                               {exp.source}
                             </span>

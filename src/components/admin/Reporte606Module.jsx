@@ -582,7 +582,16 @@ export default function Reporte606Module() {
             <input
               type="date"
               value={formData.fecha_factura}
-              onChange={(e) => setFormData({ ...formData, fecha_factura: e.target.value })}
+              onChange={(e) => {
+                const newFecha = e.target.value;
+                setFormData(prev => ({
+                  ...prev,
+                  fecha_factura: newFecha,
+                  fecha_pago: (!editingId && !['04', '05', '06'].includes(String(prev.forma_pago || '')))
+                    ? newFecha
+                    : prev.fecha_pago
+                }));
+              }}
               style={{
                 width: '100%',
                 padding: '0.65rem 0.85rem',

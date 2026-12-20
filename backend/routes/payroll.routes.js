@@ -2505,9 +2505,18 @@ function createPayrollRouter(pool) {
 
       await conn.commit();
 
+      // E. Sincronización automática e idempotente de nómina aprobada hacia Egresos (Flujo de efectivo)
+      let expenseSync = null;
+      try {
+        expenseSync = await syncApprovedPayrollToExpenses(pool, payroll_id, approved_by);
+      } catch (syncErr) {
+        console.warn('[PAYROLL -> EXPENSES SYNC WARN]:', syncErr.message);
+      }
+
       res.json({
         success: true,
-        message: 'Nómina aprobada exitosamente. Se han saldado los descuentos y liquidado las comisiones de los colaboradores para este período.'
+        message: 'Nómina aprobada exitosamente. Se han saldado los descuentos y liquidado las comisiones de los colaboradores para este período.',
+        expenseSync
       });
     } catch (err) {
       await conn.rollback();
@@ -2877,4 +2886,77 @@ function createPayrollRouter(pool) {
   return router;
 }
 
-module.exports = { createPayrollRouter };
+/**
+ * Sincroniza de forma idempotente una nómina aprobada hacia la tabla `expenses` (Egresos)
+ * para que se refleje tanto en el módulo de Egresos como en Flujo de efectivo sin duplicarse.
+ */
+async function syncApprovedPayrollToExpenses(pool, payrollId, approvedBy = 'Sistema') {
+  const numId = Number(payrollId);
+  if (!numId || Number.isNaN(numId)) return { synced: false, skipped: true, reason: 'invalid_id' };
+
+  const [rows] = await pool.query(`
+    SELECT id, period_name,
+           DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date,
+           DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date,
+           sucursal, status, total_neto, total_empleados, approved_by
+    FROM payroll_periods
+    WHERE id = ?
+    LIMIT 1
+  `, [numId]);
+
+  if (rows.length === 0) return { synced: false, skipped: true, reason: 'not_found' };
+  const p = rows[0];
+  const nameLower = String(p.period_name || '').toLowerCase();
+  if (p.status !== 'Aprobada') return { synced: false, skipped: true, reason: 'not_approved' };
+  if (nameLower.includes('test') || nameLower.includes('prueba')) {
+    return { synced: false, skipped: true, reason: 'test_period' };
+  }
+  const amount = Number(p.total_neto || 0);
+  if (amount <= 0) return { synced: false, skipped: true, reason: 'zero_amount' };
+
+  const reference = `PAYROLL-${p.id}`;
+  const [existing] = await pool.query(`SELECT id FROM expenses WHERE reference = ? LIMIT 1`, [reference]);
+  if (existing.length > 0) {
+    return { synced: true, skipped: true, reason: 'already_exists', expenseId: existing[0].id };
+  }
+
+  const paymentDate = p.end_date || p.start_date;
+  const periodYm = String(paymentDate || '').slice(0, 7);
+  let salonId = null;
+  let salonName = p.sucursal || 'Todas';
+  if (p.sucursal && p.sucursal !== 'Todas') {
+    const [salonRows] = await pool.query(`SELECT id, name FROM salons WHERE name = ? LIMIT 1`, [p.sucursal]);
+    if (salonRows.length > 0) {
+      salonId = salonRows[0].id;
+      salonName = salonRows[0].name;
+    }
+  }
+
+  const observation = `[Nómina aprobada #${p.id}] ${p.period_name}${p.total_empleados ? ` (${p.total_empleados} empleados)` : ''}`;
+  const [ins] = await pool.query(`
+    INSERT INTO expenses (
+      concept_id, concept_name, payment_date, period, amount,
+      payment_method, account_name, salon_id, salon_name,
+      reference, observation, is_loan, status, created_by
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [
+    null,
+    'Nómina',
+    paymentDate,
+    periodYm,
+    amount,
+    'Transferencia',
+    'Nómina aprobada',
+    salonId,
+    salonName,
+    reference,
+    observation,
+    0,
+    'Completado',
+    approvedBy || p.approved_by || 'Sistema'
+  ]);
+
+  return { synced: true, skipped: false, expenseId: ins.insertId, reference, amount, paymentDate, period: periodYm };
+}
+
+module.exports = { createPayrollRouter, syncApprovedPayrollToExpenses };

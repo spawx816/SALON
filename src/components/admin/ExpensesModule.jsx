@@ -1395,6 +1395,7 @@ export default function ExpensesModule() {
                 }).map((r) => {
                   const isVoided = r.status === 'Anulado';
                   const isFromCash = String(r.reference || '').toUpperCase().startsWith('CRM-');
+                  const isFromPayroll = String(r.reference || '').toUpperCase().startsWith('PAYROLL-');
                   return (
                     <tr
                       key={r.id}
@@ -1426,10 +1427,28 @@ export default function ExpensesModule() {
                               Caja POS
                             </span>
                           )}
+                          {isFromPayroll && (
+                            <span style={{
+                              display: 'inline-block',
+                              padding: '0.12rem 0.45rem',
+                              borderRadius: '9999px',
+                              background: '#d1fae5',
+                              color: '#065f46',
+                              fontSize: '0.68rem',
+                              fontWeight: 800
+                            }}>
+                              Nómina
+                            </span>
+                          )}
                         </div>
                         {isFromCash && r.observation && (
                           <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500, marginTop: '0.15rem' }}>
                             {r.observation.replace(/^\[Gasto de Caja POS #\d+\]\s*/i, '')}
+                          </div>
+                        )}
+                        {isFromPayroll && r.observation && (
+                          <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500, marginTop: '0.15rem' }}>
+                            {r.observation.replace(/^\[Nómina aprobada #\d+\]\s*/i, '')}
                           </div>
                         )}
                       </td>

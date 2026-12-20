@@ -4544,10 +4544,11 @@ async function handleBIReport(pool, params) {
 
             if (amt > 0) {
               const isFromCash = /^CRM[-_:\s]*\d+/i.test(ref) || /^CAJA[-_:\s]*\d+/i.test(ref);
+              const isFromPayroll = /^PAYROLL[-_:\s]*\d+/i.test(ref);
               expensesDetail.push({
                 id: `EXP-${row.id}`,
                 date: row.payment_date ? new Date(row.payment_date).toISOString().slice(0, 10) : null,
-                source: isFromCash ? 'Caja POS (Egresos)' : 'Egresos',
+                source: isFromCash ? 'Caja POS (Egresos)' : (isFromPayroll ? 'Nómina (Egresos)' : 'Egresos'),
                 concept: classifiedConcept,
                 original_concept: row.concept_name || classifiedConcept,
                 description: obs || ref || row.concept_name || '',
@@ -4564,6 +4565,8 @@ async function handleBIReport(pool, params) {
       // B. FUENTE A: Reporte DGII 606 (Compras pagadas con fecha real de desembolso)
       let reconciled606Count = 0;
       let reconciled606Amount = 0;
+      let credit606Count = 0;
+      let credit606Amount = 0;
       const pending606Purchases = [];
       let pending606Amount = 0;
 
@@ -4617,6 +4620,10 @@ async function handleBIReport(pool, params) {
             // Exclusión de compras a crédito pendientes de pago o permutas
             const formaPago = String(p.forma_pago || '').trim();
             if (formaPago === '04' || formaPago === '05' || formaPago === '06') {
+              if (formaPago === '04') {
+                credit606Count++;
+                credit606Amount += amt606;
+              }
               continue;
             }
 
@@ -4790,8 +4797,8 @@ async function handleBIReport(pool, params) {
         }
       }
 
-      // D. Auditoría de Nómina Calculada Pendiente de Conciliación Bancaria
-      // Conserva la nómina calculada del período como información pendiente hasta disponer de soporte bancario
+      // D. Auditoría de Nómina Calculada Pendiente de Aprobación / Sincronización
+      // Solo reporta como pendiente las nóminas NO aprobadas (o aún no sincronizadas a Egresos)
       let pendingPayrollAmount = 0;
       let pendingPayrollPeriodsCount = 0;
       try {
@@ -4807,6 +4814,12 @@ async function handleBIReport(pool, params) {
           )
           AND LOWER(pp.period_name) NOT LIKE '%test%'
           AND LOWER(pp.period_name) NOT LIKE '%prueba%'
+          AND pp.status != 'Aprobada'
+          AND NOT EXISTS (
+            SELECT 1 FROM expenses e2
+            WHERE e2.reference = CONCAT('PAYROLL-', pp.id)
+              AND e2.status NOT IN ('voided', 'Anulado', 'anulado', 'Cancelado', 'cancelado', 'Pendiente', 'pendiente')
+          )
         `, [start, end, start, end]);
         pendingPayrollAmount = Number(payrollRows[0]?.total_neto_calculado || 0);
         pendingPayrollPeriodsCount = Number(payrollRows[0]?.count_periods || 0);
@@ -4840,7 +4853,10 @@ async function handleBIReport(pool, params) {
         concretePendingItems.push(`${pending606Purchases.length} compra(s) 606 pendiente(s) de conciliación`);
       }
       if (pendingPayrollAmount > 0) {
-        concretePendingItems.push(`Nómina calculada en plantilla pendiente de desembolso bancario (RD$ ${pendingPayrollAmount.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`);
+        concretePendingItems.push(`Nómina en preparación pendiente de aprobación (RD$ ${pendingPayrollAmount.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`);
+      }
+      if (credit606Count > 0) {
+        concretePendingItems.push(`${credit606Count} factura(s) 606 a crédito (forma 04) excluida(s) hasta su pago (RD$ ${credit606Amount.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`);
       }
 
       const isPartialFlow = concretePendingItems.length > 0 || !hasExpensesTable || !has606Table;
@@ -4985,6 +5001,8 @@ async function handleBIReport(pool, params) {
           pending_606_count: pending606Purchases.length,
           pending_606_amount: pending606Amount,
           pending_606_items: pending606Purchases,
+          credit_606_count: credit606Count,
+          credit_606_amount: credit606Amount,
           cash_register_expenses_count: cashRegisterExpensesCount,
           cash_register_expenses_amount: cashRegisterExpensesAmount,
           cash_register_deduplicated_count: cashRegisterDeduplicatedCount,
