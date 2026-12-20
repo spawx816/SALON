@@ -4446,6 +4446,8 @@ async function handleBIReport(pool, params) {
         total_prestamos: 0
       };
 
+      const expensesDetail = [];
+
       const matchedNcfsInExpenses = new Set();
       const matchedCrmIdsInExpenses = new Set();
       let hasNominaInExpenses = false;
@@ -4508,8 +4510,10 @@ async function handleBIReport(pool, params) {
             }
 
             // Clasificación precisa del egreso
+            let classifiedConcept = 'Otros pagos';
             if (row.is_loan === 1 || cName.includes('préstamo') || cName.includes('prestamo')) {
               catPrestamos += amt;
+              classifiedConcept = 'Préstamos';
               const cap = Number(row.breakdown_capital || 0);
               const intAmt = Number(row.breakdown_interest || 0);
               const chg = Number(row.breakdown_charges || 0);
@@ -4519,17 +4523,37 @@ async function handleBIReport(pool, params) {
               loansDetail.total_prestamos += amt;
             } else if (cName.includes('tss') || cName.includes('seguridad social') || cName.includes('infotep')) {
               catTss += amt;
+              classifiedConcept = 'TSS';
             } else if (cName.includes('alquiler') || cName.includes('renta')) {
               catAlquileres += amt;
+              classifiedConcept = 'Alquileres';
             } else if (cName.includes('energ') || cName.includes('luz') || cName.includes('edeeste') || cName.includes('edesur') || cName.includes('edenorte')) {
               catEnergia += amt;
+              classifiedConcept = 'Energía eléctrica';
             } else if (cName.includes('nómina') || cName.includes('nomina') || cName.includes('salario') || cName.includes('sueldo')) {
               catNomina += amt;
+              classifiedConcept = 'Nómina';
               hasNominaInExpenses = true;
             } else if (cName.includes('mercanc') || cName.includes('insumo') || cName.includes('producto') || cName.includes('suministro') || cName.includes('material')) {
               catMercancias += amt;
+              classifiedConcept = 'Mercancías e insumos';
             } else {
               catOtros += amt;
+              classifiedConcept = 'Otros pagos';
+            }
+
+            if (amt > 0) {
+              const isFromCash = /^CRM[-_:\s]*\d+/i.test(ref) || /^CAJA[-_:\s]*\d+/i.test(ref);
+              expensesDetail.push({
+                id: `EXP-${row.id}`,
+                date: row.payment_date ? new Date(row.payment_date).toISOString().slice(0, 10) : null,
+                source: isFromCash ? 'Caja POS (Egresos)' : 'Egresos',
+                concept: classifiedConcept,
+                original_concept: row.concept_name || classifiedConcept,
+                description: obs || ref || row.concept_name || '',
+                reference: ref || null,
+                amount: amt
+              });
             }
           }
         } catch (errExp) {
@@ -4620,22 +4644,43 @@ async function handleBIReport(pool, params) {
             // Clasificación rigurosa de compras 606 reales y pagadas no duplicadas
             const clasif = (p.clasificacion_gasto || '').toLowerCase();
             const notas = (p.notas || '').toLowerCase();
+            let classified606Concept = 'Otros pagos';
 
             if (clasif.includes('01') || clasif.includes('personal') || provLower.includes('nómina') || provLower.includes('nomina')) {
               catNomina += amt606;
+              classified606Concept = 'Nómina';
             } else if (clasif.includes('03') || clasif.includes('arrendamiento') || provLower.includes('alquiler') || provLower.includes('renta')) {
               catAlquileres += amt606;
+              classified606Concept = 'Alquileres';
             } else if (clasif.includes('07') || clasif.includes('financiero') || provLower.includes('prestamo') || provLower.includes('banco')) {
               catPrestamos += amt606;
+              classified606Concept = 'Préstamos';
               loansDetail.total_prestamos += amt606;
             } else if (provLower.includes('edeeste') || provLower.includes('edesur') || provLower.includes('edenorte') || provLower.includes('luz') || notas.includes('electricidad') || notas.includes('energía')) {
               catEnergia += amt606;
+              classified606Concept = 'Energía eléctrica';
             } else if (provLower.includes('tss') || provLower.includes('seguridad social') || provLower.includes('infotep')) {
               catTss += amt606;
+              classified606Concept = 'TSS';
             } else if (clasif.includes('02') || clasif.includes('09') || clasif.includes('suministro') || Number(p.monto_bienes || 0) > 0) {
               catMercancias += amt606;
+              classified606Concept = 'Mercancías e insumos';
             } else {
               catOtros += amt606;
+              classified606Concept = 'Otros pagos';
+            }
+
+            if (amt606 > 0) {
+              expensesDetail.push({
+                id: `606-${p.id}`,
+                date: p.fecha_pago ? String(p.fecha_pago).slice(0, 10) : null,
+                source: 'DGII 606',
+                concept: classified606Concept,
+                original_concept: p.clasificacion_gasto || classified606Concept,
+                description: p.proveedor ? `${p.proveedor}${ncfUpper ? ` (${ncfUpper})` : ''}` : (ncfUpper || 'Compra 606'),
+                reference: ncfUpper || null,
+                amount: amt606
+              });
             }
           }
         } catch (err606) {
@@ -4702,14 +4747,17 @@ async function handleBIReport(pool, params) {
             cashRegisterExpensesAmount += amt;
 
             // Clasificación rigurosa del desembolso de caja POS en los 7 conceptos
+            let classifiedCrmConcept = 'Otros pagos';
             if (concLower.includes('prestamo') || concLower.includes('préstamo')) {
               catPrestamos += amt;
               loansDetail.total_prestamos += amt;
+              classifiedCrmConcept = 'Préstamos';
             } else if (
               concLower.includes('pago a') || concLower.includes('pago de') ||
               concLower.includes('wandy') || concLower.includes('manuela') || concLower.includes('loraly')
             ) {
               catNomina += amt;
+              classifiedCrmConcept = 'Nómina';
             } else if (
               concLower.includes('agua') || concLower.includes('detergente') || concLower.includes('alisado') ||
               concLower.includes('vinadre') || concLower.includes('coqui') || concLower.includes('papel') ||
@@ -4718,8 +4766,23 @@ async function handleBIReport(pool, params) {
               concLower.includes('conectore') || concLower.includes('top')
             ) {
               catMercancias += amt;
+              classifiedCrmConcept = 'Mercancías e insumos';
             } else {
               catOtros += amt;
+              classifiedCrmConcept = 'Otros pagos';
+            }
+
+            if (amt > 0) {
+              expensesDetail.push({
+                id: `CRM-${crm.id}`,
+                date: crm.created_at ? new Date(crm.created_at).toISOString().slice(0, 10) : null,
+                source: 'Caja POS',
+                concept: classifiedCrmConcept,
+                original_concept: 'Gasto de Caja POS',
+                description: conc || `Gasto de caja #${crm.cash_register_id}`,
+                reference: `CRM-${crm.id}`,
+                amount: amt
+              });
             }
           }
         } catch (errCrm) {
@@ -4836,12 +4899,20 @@ async function handleBIReport(pool, params) {
 
         let prevCrmAmt = 0;
         if (hasCashRegisterMovements) {
+          const prevExpDedupeClause = hasExpensesTable
+            ? `AND NOT EXISTS (
+                SELECT 1 FROM expenses e2
+                WHERE e2.reference = CONCAT('CRM-', crm.id)
+                  AND e2.status NOT IN ('voided', 'Anulado', 'anulado', 'Cancelado', 'cancelado', 'Pendiente', 'pendiente')
+              )`
+            : '';
           const [prevCrm] = await pool.query(`
             SELECT COALESCE(SUM(crm.amount), 0) as pagado_caja
             FROM cash_register_movements crm
             JOIN cash_registers cr ON crm.cash_register_id = cr.id
             WHERE crm.created_at >= ? AND crm.created_at <= ?
               AND crm.type = 'Gasto_Imprevisto'
+              ${prevExpDedupeClause}
               ${salonId !== 'all' ? 'AND cr.salon_id = ?' : ''}
           `, salonId !== 'all' ? [prevStartDateTime, prevEndDateTime, salonId] : [prevStartDateTime, prevEndDateTime]);
           prevCrmAmt = Number(prevCrm[0]?.pagado_caja || 0);
@@ -4868,8 +4939,10 @@ async function handleBIReport(pool, params) {
         deltaDirection = 'neutral';
       }
 
-      // Ordenar conceptos de mayor a menor
+      // Ordenar conceptos, detalle de gastos y pendientes de mayor a menor según el monto del gasto
       rawConcepts.sort((a, b) => b.amount - a.amount);
+      expensesDetail.sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
+      pending606Purchases.sort((a, b) => Number(b.monto_efectivo || b.total_facturado || 0) - Number(a.monto_efectivo || a.total_facturado || 0));
 
       const conceptsBreakdown = rawConcepts.map(c => {
         const pct = realTotalPagado > 0 ? Number(((c.amount / realTotalPagado) * 100).toFixed(1)) : 0;
@@ -4986,6 +5059,7 @@ async function handleBIReport(pool, params) {
           }
         ],
         concepts_breakdown: conceptsBreakdown,
+        expenses_detail: expensesDetail,
         badges: badges,
         sources_text: 'Fuentes: Cobros · DGII 606 pagado · Contabilidad/Egresos · Gastos de caja POS',
         footnote: 'El excedente corresponde a cobros menos pagos del período. No equivale a utilidad contable ni al saldo bancario.'

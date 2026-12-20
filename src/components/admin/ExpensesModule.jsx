@@ -22,12 +22,14 @@ export default function ExpensesModule() {
   const [salons, setSalons] = useState([]);
   const [migrationPending, setMigrationPending] = useState(false);
 
-  // Período y filtros (por defecto Octubre 2026 alineado con la línea base y datos del boceto)
-  const [selectedYear, setSelectedYear] = useState('2026');
-  const [selectedMonth, setSelectedMonth] = useState('10');
+  // Período y filtros (por defecto mes/año actual en República Dominicana)
+  const nowDate = new Date();
+  const [selectedYear, setSelectedYear] = useState(String(nowDate.getFullYear()));
+  const [selectedMonth, setSelectedMonth] = useState(String(nowDate.getMonth() + 1).padStart(2, '0'));
   const [filterSalon, setFilterSalon] = useState('all');
   const [filterConcept, setFilterConcept] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const [sortBy, setSortBy] = useState('date_desc'); // 'date_desc' | 'amount_desc' | 'amount_asc'
 
   // Menú contextual de acciones por fila
   const [openActionMenuId, setOpenActionMenuId] = useState(null);
@@ -1304,6 +1306,31 @@ export default function ExpensesModule() {
               <X size={14} onClick={() => setSearchTerm('')} style={{ position: 'absolute', right: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8', cursor: 'pointer' }} />
             )}
           </div>
+
+          {/* Selector de Orden */}
+          <div style={{ position: 'relative', minWidth: '170px' }}>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '0.6rem 0.85rem',
+                borderRadius: '8px',
+                border: '1px solid #cbd5e1',
+                background: '#ffffff',
+                fontSize: '0.88rem',
+                fontWeight: 700,
+                color: '#1e293b',
+                appearance: 'none',
+                cursor: 'pointer'
+              }}
+            >
+              <option value="date_desc">Más recientes</option>
+              <option value="amount_desc">Mayor gasto</option>
+              <option value="amount_asc">Menor gasto</option>
+            </select>
+            <ChevronDown size={14} style={{ position: 'absolute', right: '0.75rem', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', color: '#64748b' }} />
+          </div>
         </div>
 
         {/* Resumen de conteo y total registrado */}
@@ -1360,8 +1387,14 @@ export default function ExpensesModule() {
                   </td>
                 </tr>
               ) : (
-                expenses.map((r) => {
+                [...expenses].sort((a, b) => {
+                  if (sortBy === 'amount_desc') return Number(b.amount || 0) - Number(a.amount || 0);
+                  if (sortBy === 'amount_asc') return Number(a.amount || 0) - Number(b.amount || 0);
+                  const dateDiff = new Date(b.payment_date || 0).getTime() - new Date(a.payment_date || 0).getTime();
+                  return dateDiff !== 0 ? dateDiff : Number(b.id || 0) - Number(a.id || 0);
+                }).map((r) => {
                   const isVoided = r.status === 'Anulado';
+                  const isFromCash = String(r.reference || '').toUpperCase().startsWith('CRM-');
                   return (
                     <tr
                       key={r.id}
@@ -1378,7 +1411,27 @@ export default function ExpensesModule() {
 
                       {/* Concepto */}
                       <td style={{ padding: '0.85rem 0.65rem', fontWeight: 600, color: '#0f172a' }}>
-                        {r.concept_name}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <span>{r.concept_name}</span>
+                          {isFromCash && (
+                            <span style={{
+                              display: 'inline-block',
+                              padding: '0.12rem 0.45rem',
+                              borderRadius: '9999px',
+                              background: '#fef3c7',
+                              color: '#92400e',
+                              fontSize: '0.68rem',
+                              fontWeight: 800
+                            }}>
+                              Caja POS
+                            </span>
+                          )}
+                        </div>
+                        {isFromCash && r.observation && (
+                          <div style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500, marginTop: '0.15rem' }}>
+                            {r.observation.replace(/^\[Gasto de Caja POS #\d+\]\s*/i, '')}
+                          </div>
+                        )}
                       </td>
 
                       {/* Banco / Préstamo */}

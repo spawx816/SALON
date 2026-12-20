@@ -1580,11 +1580,13 @@ export const BusinessIntelligence = ({ standalone = true }) => {
                           { key: 'amount', label: 'Monto (RD$)', isCurrency: true },
                           { key: 'percentage', label: '% del total pagado' }
                         ],
-                        rows: (reportData?.concepts_breakdown || []).map(c => ({
-                          concept: c.concept,
-                          amount: c.amount,
-                          percentage: `${c.percentage}%`
-                        })),
+                        rows: [...(reportData?.concepts_breakdown || [])]
+                          .sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0))
+                          .map(c => ({
+                            concept: c.concept,
+                            amount: c.amount,
+                            percentage: `${c.percentage}%`
+                          })),
                         activeFilters: { salon: selectedSalon, period }
                       });
                     } else {
@@ -1982,7 +1984,7 @@ export const BusinessIntelligence = ({ standalone = true }) => {
             {/* Lista de Filas con Barras Horizontales */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
               {(() => {
-                const breakdownItems = reportData?.concepts_breakdown || (useSampleData ? [
+                const breakdownItems = [...(reportData?.concepts_breakdown || (useSampleData ? [
                   { concept: 'Nómina', amount: 300000, percentage: 40.0, bar_pct: 40.0 },
                   { concept: 'Mercancías e insumos', amount: 150000, percentage: 20.0, bar_pct: 20.0 },
                   { concept: 'Alquileres', amount: 100000, percentage: 13.3, bar_pct: 13.3 },
@@ -1990,7 +1992,7 @@ export const BusinessIntelligence = ({ standalone = true }) => {
                   { concept: 'TSS', amount: 60000, percentage: 8.0, bar_pct: 8.0 },
                   { concept: 'Energía eléctrica', amount: 40000, percentage: 5.3, bar_pct: 5.3 },
                   { concept: 'Otros pagos', amount: 20000, percentage: 2.7, bar_pct: 2.7 }
-                ] : []);
+                ] : []))].sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
 
                 if (breakdownItems.length === 0) {
                   return (
@@ -2280,6 +2282,88 @@ export const BusinessIntelligence = ({ standalone = true }) => {
                     </div>
                   </div>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {/* Detalle de Gastos del Período (Ordenado de mayor a menor) */}
+          {Array.isArray(reportData?.expenses_detail) && reportData.expenses_detail.length > 0 && (
+            <div
+              data-testid="cash-flow-expenses-detail"
+              style={{
+                background: '#ffffff',
+                borderRadius: '1.25rem',
+                padding: '1.75rem',
+                border: '1px solid #f1f5f9',
+                boxShadow: '0 2px 4px rgba(0,0,0,0.02)',
+                marginBottom: '1.5rem'
+              }}
+            >
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
+                paddingBottom: '1rem',
+                borderBottom: '1px solid #f1f5f9',
+                marginBottom: '1rem'
+              }}>
+                <div>
+                  <h3 style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f172a', margin: '0 0 0.2rem 0' }}>
+                    Detalle de gastos del período
+                  </h3>
+                  <span style={{ fontSize: '0.82rem', color: '#64748b', fontWeight: 500 }}>
+                    Ordenado de mayor a menor según el gasto ({reportData.expenses_detail.length} movimientos)
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem', textAlign: 'left' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b', fontWeight: 700, fontSize: '0.78rem', textTransform: 'uppercase' }}>
+                      <th style={{ padding: '0.65rem 0.6rem' }}>Fecha</th>
+                      <th style={{ padding: '0.65rem 0.6rem' }}>Origen</th>
+                      <th style={{ padding: '0.65rem 0.6rem' }}>Concepto</th>
+                      <th style={{ padding: '0.65rem 0.6rem' }}>Detalle / Referencia</th>
+                      <th style={{ padding: '0.65rem 0.6rem', textAlign: 'right' }}>Monto (RD$)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[...reportData.expenses_detail]
+                      .sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0))
+                      .map((exp, idx) => (
+                        <tr key={exp.id || idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                          <td style={{ padding: '0.65rem 0.6rem', color: '#475569', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                            {exp.date || '—'}
+                          </td>
+                          <td style={{ padding: '0.65rem 0.6rem', whiteSpace: 'nowrap' }}>
+                            <span style={{
+                              display: 'inline-block',
+                              padding: '0.18rem 0.5rem',
+                              borderRadius: '9999px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              background: String(exp.source || '').includes('Caja') ? '#fef3c7' : (String(exp.source || '').includes('606') ? '#f3e8ff' : '#eff6ff'),
+                              color: String(exp.source || '').includes('Caja') ? '#92400e' : (String(exp.source || '').includes('606') ? '#6b21a8' : '#1d4ed8')
+                            }}>
+                              {exp.source}
+                            </span>
+                          </td>
+                          <td style={{ padding: '0.65rem 0.6rem', fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap' }}>
+                            {exp.concept}
+                          </td>
+                          <td style={{ padding: '0.65rem 0.6rem', color: '#334155', maxWidth: '380px' }}>
+                            {exp.description || exp.reference || '—'}
+                          </td>
+                          <td style={{ padding: '0.65rem 0.6rem', textAlign: 'right', fontWeight: 800, color: '#0f172a', whiteSpace: 'nowrap' }}>
+                            RD$ {Number(exp.amount || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

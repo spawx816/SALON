@@ -1,6 +1,154 @@
 const express = require('express');
 const nodemailer = require('nodemailer');
 
+// Clasificación compartida de gastos de caja POS alineada con Flujo de efectivo (bi_engine.js)
+function classifyCashExpenseConcept(conceptText) {
+  const concLower = String(conceptText || '').toLowerCase();
+  if (concLower.includes('prestamo') || concLower.includes('préstamo')) {
+    return { conceptName: 'Préstamos', isLoan: 1 };
+  }
+  if (
+    concLower.includes('pago a') ||
+    concLower.includes('pago de') ||
+    concLower.includes('nomina') ||
+    concLower.includes('nómina') ||
+    concLower.includes('quincena') ||
+    concLower.includes('sueldo') ||
+    concLower.includes('doble sueldo') ||
+    concLower.includes('wandy') ||
+    concLower.includes('manuela') ||
+    concLower.includes('loraly')
+  ) {
+    return { conceptName: 'Nómina', isLoan: 0 };
+  }
+  if (concLower.includes('alquiler') || concLower.includes('renta')) {
+    return { conceptName: 'Alquileres', isLoan: 0 };
+  }
+  if (
+    concLower.includes('edeeste') ||
+    concLower.includes('edesur') ||
+    concLower.includes('edenorte') ||
+    concLower.includes('energia') ||
+    concLower.includes('energía')
+  ) {
+    return { conceptName: 'Energía eléctrica', isLoan: 0 };
+  }
+  if (concLower.includes('tss') || concLower.includes('infotep') || concLower.includes('seguridad social')) {
+    return { conceptName: 'TSS', isLoan: 0 };
+  }
+  if (
+    concLower.includes('agua') ||
+    concLower.includes('botellon') ||
+    concLower.includes('detergente') ||
+    concLower.includes('alisado') ||
+    concLower.includes('vinadre') ||
+    concLower.includes('coqui') ||
+    concLower.includes('papel') ||
+    concLower.includes('vasos') ||
+    concLower.includes('material') ||
+    concLower.includes('rollo') ||
+    concLower.includes('bombillo') ||
+    concLower.includes('pilidora') ||
+    concLower.includes('blower') ||
+    concLower.includes('conectore') ||
+    concLower.includes('top')
+  ) {
+    return { conceptName: 'Mercancías e insumos', isLoan: 0 };
+  }
+  return { conceptName: 'Otros', isLoan: 0 };
+}
+
+function formatDRDateYMD(dateInput) {
+  try {
+    const d = dateInput ? new Date(dateInput) : new Date();
+    if (isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
+    return d.toLocaleDateString('en-CA', { timeZone: 'America/Santo_Domingo' });
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+// Sincroniza un Gasto_Imprevisto de caja POS hacia la tabla `expenses` (Egresos) de forma idempotente.
+// Usa reference = `CRM-${movementId}` para evitar duplicidad en Flujo de efectivo (bi_engine.js).
+async function syncCashExpenseToExpenses(pool, {
+  movementId,
+  cashRegisterId,
+  amount,
+  concept,
+  paymentMethod,
+  userName,
+  createdAt,
+  salonId = null,
+  salonName = null
+}) {
+  if (!movementId || !amount || Number(amount) <= 0) return { synced: false, skipped: true };
+
+  const reference = `CRM-${movementId}`;
+  const [existing] = await pool.query('SELECT id FROM expenses WHERE reference = ? LIMIT 1', [reference]);
+  if (existing.length > 0) {
+    return { synced: true, skipped: true, expenseId: existing[0].id };
+  }
+
+  let resolvedSalonId = salonId;
+  let resolvedSalonName = salonName;
+  if ((!resolvedSalonId || !resolvedSalonName) && cashRegisterId) {
+    const [regInfo] = await pool.query(
+      `SELECT cr.salon_id, s.name as salon_name
+       FROM cash_registers cr
+       LEFT JOIN salons s ON cr.salon_id = s.id
+       WHERE cr.id = ? LIMIT 1`,
+      [cashRegisterId]
+    );
+    if (regInfo.length > 0) {
+      resolvedSalonId = resolvedSalonId || regInfo[0].salon_id || null;
+      resolvedSalonName = resolvedSalonName || (regInfo[0].salon_name ? String(regInfo[0].salon_name).replace(/^Abatte Peluquería\s+/i, '').trim() : null);
+    }
+  }
+
+  const { conceptName, isLoan } = classifyCashExpenseConcept(concept);
+  let conceptId = null;
+  try {
+    const [cRows] = await pool.query(
+      'SELECT id FROM expense_concepts WHERE LOWER(name) = LOWER(?) AND is_active = 1 LIMIT 1',
+      [conceptName]
+    );
+    if (cRows.length > 0) conceptId = cRows[0].id;
+  } catch {
+    // Si no existe la tabla o concepto, mantener concept_id = NULL
+  }
+
+  const paymentDate = formatDRDateYMD(createdAt);
+  const period = paymentDate.slice(0, 7);
+  const numAmount = Math.abs(Number(amount));
+  const cleanConcept = String(concept || 'Gasto imprevisto de caja').trim();
+  const observation = `[Gasto de Caja POS #${cashRegisterId}] ${cleanConcept}`;
+
+  const [insertRes] = await pool.query(
+    `INSERT INTO expenses (
+      concept_id, concept_name, payment_date, period, amount, payment_method,
+      account_id, account_name, salon_id, salon_name, reference,
+      observation, is_loan, status, created_by
+    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 'Completado', ?)`,
+    [
+      conceptId,
+      conceptName,
+      paymentDate,
+      period,
+      numAmount,
+      paymentMethod || 'Efectivo',
+      `Caja POS #${cashRegisterId}`,
+      resolvedSalonId,
+      resolvedSalonName,
+      reference,
+      observation,
+      isLoan,
+      userName || 'Cajero'
+    ]
+  );
+
+  return { synced: true, skipped: false, expenseId: insertRes.insertId, reference };
+}
+
 function createCashRegistersRouter(pool) {
   const router = express.Router();
 
@@ -803,21 +951,46 @@ function createCashRegistersRouter(pool) {
         return res.status(400).json({ error: 'Tipo y monto válido son requeridos.' });
       }
 
+      let result;
       try {
-        const [result] = await pool.query(
+        [result] = await pool.query(
           `INSERT INTO cash_register_movements (cash_register_id, type, payment_method, amount, concept, user_id, user_name, employee_id, employee_name, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
           [id, type, payment_method || 'Efectivo', amount, concept || '', user_id || 'SYS', user_name || 'Cajero', employee_id || null, employee_name || null]
         );
-        res.json({ success: true, movementId: result.insertId, message: 'Movimiento registrado exitosamente' });
       } catch (colErr) {
-        const [result] = await pool.query(
+        [result] = await pool.query(
           `INSERT INTO cash_register_movements (cash_register_id, type, payment_method, amount, concept, user_id, user_name, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
           [id, type, payment_method || 'Efectivo', amount, concept || '', user_id || 'SYS', user_name || 'Cajero']
         );
-        res.json({ success: true, movementId: result.insertId, message: 'Movimiento registrado exitosamente' });
       }
+
+      let expenseSync = null;
+      if (type === 'Gasto_Imprevisto') {
+        try {
+          expenseSync = await syncCashExpenseToExpenses(pool, {
+            movementId: result.insertId,
+            cashRegisterId: id,
+            amount,
+            concept,
+            paymentMethod: payment_method || 'Efectivo',
+            userName: user_name || 'Cajero',
+            createdAt: new Date()
+          });
+        } catch (expSyncErr) {
+          console.warn('[CASH REGISTER -> EXPENSES SYNC WARN]:', expSyncErr.message);
+          expenseSync = { synced: false, error: expSyncErr.message };
+        }
+      }
+
+      res.json({
+        success: true,
+        movementId: result.insertId,
+        expenseSynced: Boolean(expenseSync?.synced),
+        expenseId: expenseSync?.expenseId || null,
+        message: 'Movimiento registrado exitosamente'
+      });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -910,5 +1083,7 @@ function createCashRegistersRouter(pool) {
 }
 
 module.exports = {
-  createCashRegistersRouter
+  createCashRegistersRouter,
+  classifyCashExpenseConcept,
+  syncCashExpenseToExpenses
 };
