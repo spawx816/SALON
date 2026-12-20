@@ -52,6 +52,62 @@ const NPSScale = ({ value, onChange }) => {
   );
 };
 
+const INVALID_STAFF_NAMES = new Set(['', 'n/a', 'na', 'sin asignar', 'no asignada', 'no asignado', 'ninguna', 'ninguno', 'null', 'undefined']);
+
+const isValidStaffName = (name) => {
+  if (typeof name !== 'string') return false;
+  return !INVALID_STAFF_NAMES.has(name.trim().toLowerCase());
+};
+
+const extractStylistFromItems = (visit) => {
+  if (!visit?.items_detail) return null;
+  try {
+    const parsed = typeof visit.items_detail === 'string'
+      ? JSON.parse(visit.items_detail)
+      : visit.items_detail;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        const candidate = item?.empleado_nombre || item?.empleado;
+        if (isValidStaffName(candidate)) return candidate.trim();
+      }
+    }
+  } catch {
+    // ignore malformed JSON
+  }
+  return null;
+};
+
+const resolveStylistName = (visit) => {
+  const candidates = [
+    visit?.empleado_peluquera,
+    visit?.empleadoPeluquera,
+    extractStylistFromItems(visit)
+  ];
+  const valid = candidates.find(isValidStaffName);
+  return valid ? valid.trim() : 'N/A';
+};
+
+const pickLatestValidVisit = (visits) => {
+  if (!Array.isArray(visits) || visits.length === 0) return null;
+  const nonVoided = visits.filter(v => String(v?.status || '').trim().toLowerCase() !== 'anulado');
+  const pool = nonVoided.length > 0 ? nonVoided : visits;
+
+  const sorted = [...pool].sort((a, b) => {
+    const aBilled = String(a?.status || '').trim().toLowerCase() === 'facturado' ? 0 : 1;
+    const bBilled = String(b?.status || '').trim().toLowerCase() === 'facturado' ? 0 : 1;
+    if (aBilled !== bBilled) return aBilled - bBilled;
+    return new Date(b?.visited_at || 0).getTime() - new Date(a?.visited_at || 0).getTime();
+  });
+
+  const latestBilledWithStylist = sorted.find(
+    v => String(v?.status || '').trim().toLowerCase() === 'facturado' && isValidStaffName(resolveStylistName(v))
+  );
+  if (latestBilledWithStylist) return latestBilledWithStylist;
+
+  const latestWithStylist = sorted.find(v => isValidStaffName(resolveStylistName(v)));
+  return latestWithStylist || sorted[0] || null;
+};
+
 const SatisfactionSurvey = () => {
   const { t } = useTranslation();
   const location = useLocation();
@@ -98,7 +154,7 @@ const SatisfactionSurvey = () => {
             
             const visits = await dataService.getVisitsByClient(found.id);
             if (visits.length > 0) {
-              setLastVisit(visits[visits.length - 1]);
+              setLastVisit(pickLatestValidVisit(visits));
             }
           }
         } catch (e) {
@@ -127,7 +183,7 @@ const SatisfactionSurvey = () => {
         setHasPending(pending);
         const visits = await dataService.getVisitsByClient(found.id);
         if (visits.length > 0) {
-          setLastVisit(visits[visits.length - 1]);
+          setLastVisit(pickLatestValidVisit(visits));
         }
       } else {
         alert('Cliente no encontrado');
@@ -139,9 +195,11 @@ const SatisfactionSurvey = () => {
     }
   };
 
-  const peluqueraName = lastVisit?.empleado_peluquera || lastVisit?.empleadoPeluquera || 'N/A';
-  const lavaPeloName = lastVisit?.empleado_lava_pelo || lastVisit?.empleadoLavaPelo || 'N/A';
-  const manicuristaName = lastVisit?.empleado_manicurista || lastVisit?.empleadoManicurista || 'N/A';
+  const peluqueraName = resolveStylistName(lastVisit);
+  const rawLavaPelo = lastVisit?.empleado_lava_pelo || lastVisit?.empleadoLavaPelo;
+  const lavaPeloName = isValidStaffName(rawLavaPelo) ? rawLavaPelo.trim() : 'N/A';
+  const rawManicurista = lastVisit?.empleado_manicurista || lastVisit?.empleadoManicurista;
+  const manicuristaName = isValidStaffName(rawManicurista) ? rawManicurista.trim() : 'N/A';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -168,7 +226,9 @@ const SatisfactionSurvey = () => {
       await dataService.submitSurvey(client?.id, {
         ...responses,
         clientName: client?.nombre,
-        salonName: client?.salon_name || 'San Vicente'
+        salonName: client?.salon_name || 'San Vicente',
+        visitId: lastVisit?.id || null,
+        staffPeluquera: peluqueraName
       });
       setIsSubmitted(true);
       setClient(null);

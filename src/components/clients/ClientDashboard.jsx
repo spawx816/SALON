@@ -141,7 +141,7 @@ const ClientDashboard = () => {
         setSalon(salons.find(s => s.id === cContract.salon_id));
       }
 
-      const hasActiveContract = cContract && (cContract.status === 'Active' || cContract.status === 'Pending_Retry');
+      const hasActiveContract = cContract && (cContract.status === 'Active' || cContract.status === 'Activo');
       if (hasActiveContract) {
         processUsage(cContract, pastVisits);
       } else {

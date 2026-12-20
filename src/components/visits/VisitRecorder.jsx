@@ -446,7 +446,8 @@ const VisitRecorder = () => {
       let statusBorder = '#86efac';
 
       const s = (chosenContract.status || '').toLowerCase();
-      if (s === 'pending_retry') {
+      const isStrictlyActive = s === 'active' || s === 'activo';
+      if (s === 'pending_retry' || s === 'pending_payment' || s === 'pendiente_pago' || s === 'past_due') {
         statusLabel = 'Membresía Suspendida (Cobro Pendiente)';
         statusColor = '#d97706';
         statusBg = '#fffbeb';
@@ -461,11 +462,33 @@ const VisitRecorder = () => {
         statusColor = '#dc2626';
         statusBg = '#fef2f2';
         statusBorder = '#fca5a5';
-      } else if (s !== 'active' && s !== 'activo') {
+      } else if (!isStrictlyActive) {
         statusLabel = `Membresía ${chosenContract.status}`;
         statusColor = '#64748b';
         statusBg = '#f8fafc';
         statusBorder = '#cbd5e1';
+      }
+
+      if (!isStrictlyActive) {
+        const matchedPlanBlocked = (allPlans || []).find(p => p.id === chosenContract.plan_id || String(p.id) === String(chosenContract.plan_id));
+        setTicketClientMembership({
+          hasContract: true,
+          isActive: false,
+          isPaymentBlocked: true,
+          contract: chosenContract,
+          status: chosenContract.status,
+          statusLabel,
+          statusColor,
+          statusBg,
+          statusBorder,
+          isPromoActive: false,
+          promoExpiry: null,
+          servicesList: [],
+          totalAvailableCount: 0,
+          washesAvailable: 0,
+          planName: chosenContract.planTitle || chosenContract.plan_name || matchedPlanBlocked?.title || 'Plan Beauty'
+        });
+        return;
       }
 
       // Cálculo de ciclo idéntico a ClientProfile.jsx
@@ -604,6 +627,8 @@ const VisitRecorder = () => {
 
       setTicketClientMembership({
         hasContract: true,
+        isActive: true,
+        isPaymentBlocked: false,
         contract: chosenContract,
         status: chosenContract.status,
         statusLabel,
@@ -1328,11 +1353,12 @@ const VisitRecorder = () => {
 
       // Detect if client has active Plan Beauty or Birthday
       const isClientBday = checkClientBirthday(selectedClientForTicket);
-      let isPlanActive = ticketType === 'plan_beauty' || (currentMembership?.hasContract && (currentMembership?.status === 'Active' || currentMembership?.status === 'Activo'));
-      let washesAvailable = currentMembership?.washesAvailable !== undefined
-        ? String(currentMembership.washesAvailable)
-        : '____';
-      if (selectedClientForTicket?.id && washesAvailable === '____') {
+      const isMembershipActive = Boolean(currentMembership?.hasContract && currentMembership?.isActive);
+      let isPlanActive = isMembershipActive;
+      let washesAvailable = isMembershipActive
+        ? String(currentMembership.washesAvailable ?? 0)
+        : (currentMembership?.hasContract ? '0' : '____');
+      if (selectedClientForTicket?.id && !currentMembership) {
         try {
           const contracts = await dataService.getContractByClient(selectedClientForTicket.id);
           const activeC = (Array.isArray(contracts) ? contracts : []).filter(c => c.status === 'Active' || c.status === 'Activo');
@@ -5392,11 +5418,13 @@ const VisitRecorder = () => {
                                   style={{
                                     fontSize: '0.85rem',
                                     fontWeight: 700,
-                                    color: '#1e293b',
+                                    color: (ticketClientMembership && ticketClientMembership.hasContract && !ticketClientMembership.isActive) ? '#b45309' : '#1e293b',
                                     letterSpacing: '-0.01em'
                                   }}
                                 >
-                                  Lavados disponibles: {ticketClientMembership ? ticketClientMembership.washesAvailable : '...'}
+                                  {ticketClientMembership && ticketClientMembership.hasContract && !ticketClientMembership.isActive
+                                    ? 'Lavados disponibles: 0 (Bloqueado por cobro pendiente)'
+                                    : `Lavados disponibles: ${ticketClientMembership ? ticketClientMembership.washesAvailable : '...'}`}
                                 </span>
                               </div>
                             </div>

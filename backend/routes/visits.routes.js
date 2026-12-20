@@ -752,6 +752,7 @@ function createVisitsRouter(pool, deps = {}) {
         const pendingContract = contracts.find(c => 
           c.status === 'Pending_Payment' || 
           c.status === 'Pending_Retry' || 
+          c.status === 'Pendiente_Pago' ||
           c.status === 'Past_Due' || 
           c.status === 'Suspended' || 
           c.status === 'Suspendido' || 
@@ -760,6 +761,7 @@ function createVisitsRouter(pool, deps = {}) {
         const hasActiveContract = contracts.some(c => c.status === 'Active' || c.status === 'Activo');
 
         if (pendingContract || (!hasActiveContract && contracts.length > 0)) {
+          await pool.query("UPDATE visits SET status = 'Pendiente' WHERE id = ? AND status = 'Procesando'", [id]);
           return res.status(400).json({
             success: false,
             error: 'Membresía con cobro pendiente. Regularice el pago para utilizar sus beneficios.',

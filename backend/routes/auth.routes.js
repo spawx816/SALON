@@ -782,6 +782,23 @@ function createAuthRouter(pool, helpers = {}) {
       let visitId = null;
       if (verified && visitData && (clientId || visitData.clientId)) {
         const targetClientId = clientId || visitData.clientId;
+        const [clientContracts] = await pool.query(
+          'SELECT id, status FROM contracts WHERE client_id = ? ORDER BY id DESC',
+          [targetClientId]
+        );
+        if (clientContracts.length > 0) {
+          const blockedStatuses = new Set(['Pending_Payment', 'Pending_Retry', 'Pendiente_Pago', 'Past_Due', 'Suspended', 'Suspendido']);
+          const hasPendingContract = clientContracts.some(c => blockedStatuses.has(c.status));
+          const hasActiveContract = clientContracts.some(c => c.status === 'Active' || c.status === 'Activo');
+          if (hasPendingContract || !hasActiveContract) {
+            return res.status(400).json({
+              success: false,
+              error: 'Membresía con cobro pendiente. Regularice el pago para utilizar sus beneficios.',
+              code: 'MEMBERSHIP_PAYMENT_PENDING'
+            });
+          }
+        }
+
         visitId = Date.now().toString();
         const serviciosArray = Array.isArray(visitData.servicios) ? visitData.servicios : [visitData.servicios || 'Servicio Facturado'];
 

@@ -292,22 +292,61 @@ function createGiftsSurveysRouter(pool, helpers = {}) {
   router.post('/surveys', async (req, res) => {
     try {
       const id = Date.now().toString();
-      const { clientId, responses } = req.body;
+      const { clientId, responses = {} } = req.body;
       const cleanCedula = clientId ? String(clientId).replace(/\D/g, '') : '';
 
+      const invalidStaffNames = new Set(['', 'n/a', 'na', 'sin asignar', 'no asignada', 'no asignado', 'ninguna', 'ninguno', 'null', 'undefined']);
+      const isValidStaff = (name) => typeof name === 'string' && !invalidStaffNames.has(name.trim().toLowerCase());
+      const extractStylistFromItems = (visit) => {
+        if (!visit?.items_detail) return null;
+        try {
+          const parsed = typeof visit.items_detail === 'string' ? JSON.parse(visit.items_detail) : visit.items_detail;
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              const candidate = item?.empleado_nombre || item?.empleado;
+              if (isValidStaff(candidate)) return candidate.trim();
+            }
+          }
+        } catch {
+          // ignore malformed JSON
+        }
+        return null;
+      };
+      const resolvePeluquera = (visit) => {
+        const direct = isValidStaff(visit?.empleado_peluquera) ? visit.empleado_peluquera.trim() : null;
+        return direct || extractStylistFromItems(visit) || 'N/A';
+      };
+
       const [visits] = await pool.query(
-        'SELECT salon_id, empleado_peluquera, empleado_lava_pelo, empleado_manicurista FROM visits WHERE client_id = ? OR client_id = ? ORDER BY visited_at DESC LIMIT 1',
+        `SELECT id, salon_id, status, empleado_peluquera, empleado_lava_pelo, empleado_manicurista, items_detail
+         FROM visits
+         WHERE (client_id = ? OR client_id = ?) AND COALESCE(status, '') != 'Anulado'
+         ORDER BY CASE WHEN status = 'Facturado' THEN 0 ELSE 1 END, visited_at DESC
+         LIMIT 5`,
         [clientId, cleanCedula]
       );
-      
-      const v = visits[0] || {};
+
+      let v = null;
+      if (responses.visitId) {
+        v = visits.find(row => String(row.id) === String(responses.visitId)) || null;
+      }
+      if (!v) {
+        v = visits.find(row => row.status === 'Facturado' && isValidStaff(resolvePeluquera(row))) || visits[0] || {};
+      }
+
+      const resolvedFromVisit = resolvePeluquera(v);
+      const staffPeluquera = isValidStaff(resolvedFromVisit)
+        ? resolvedFromVisit
+        : (isValidStaff(responses.staffPeluquera) ? responses.staffPeluquera.trim() : 'N/A');
+      const staffLavaPelo = isValidStaff(v.empleado_lava_pelo) ? v.empleado_lava_pelo.trim() : 'N/A';
+      const staffManicurista = isValidStaff(v.empleado_manicurista) ? v.empleado_manicurista.trim() : 'N/A';
 
       await pool.query(
         'INSERT INTO surveys (id, client_id, client_name, salon_id, salon_name, staff_peluquera, staff_lava_pelo, staff_manicurista, q1, q2, q3, q4, q5, q6, q7, q8) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           id, clientId, responses.clientName || 'Cliente', 
           v.salon_id || 1, responses.salonName || 'San Vicente',
-          v.empleado_peluquera || 'N/A', v.empleado_lava_pelo || 'N/A', v.empleado_manicurista || 'N/A',
+          staffPeluquera, staffLavaPelo, staffManicurista,
           responses.q1, responses.q2, responses.q3, responses.q4, responses.q5, responses.q6, responses.q7, responses.q8
         ]
       );

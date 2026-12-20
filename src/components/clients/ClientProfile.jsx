@@ -1625,25 +1625,36 @@ const ClientProfile = () => {
                     
                     if (!Array.isArray(effectiveServices)) effectiveServices = [];
 
+                    const contractStatusLower = String(contract?.status || '').toLowerCase();
+                    const isContractStrictlyActive = contractStatusLower === 'active' || contractStatusLower === 'activo';
+                    const isContractPaymentPending = [
+                      'pending_retry',
+                      'pending_payment',
+                      'pendiente_pago',
+                      'past_due',
+                      'suspended',
+                      'suspendido'
+                    ].includes(contractStatusLower);
+
                     return (
                       <div key={plan.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                         <div style={{ 
-                          background: isPromoActive ? '#f0fdf4' : (contract?.status === 'Pending_Retry' ? '#fffbeb' : (contract?.status === 'Cancelled' ? '#fef2f2' : '#ecfdf5')), 
-                          border: isPromoActive ? '1px solid #166534' : (contract?.status === 'Pending_Retry' ? '1px solid #f59e0b' : (contract?.status === 'Cancelled' ? '1px solid #fca5a5' : '1px solid #a7f3d0')), 
+                          background: (isPromoActive && isContractStrictlyActive) ? '#f0fdf4' : (isContractPaymentPending ? '#fffbeb' : (contract?.status === 'Cancelled' ? '#fef2f2' : '#ecfdf5')), 
+                          border: (isPromoActive && isContractStrictlyActive) ? '1px solid #166534' : (isContractPaymentPending ? '1px solid #f59e0b' : (contract?.status === 'Cancelled' ? '1px solid #fca5a5' : '1px solid #a7f3d0')), 
                           padding: '1rem', 
                           borderRadius: 'var(--radius-md)' 
                         }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <p style={{ fontWeight: 700, color: isPromoActive ? '#166534' : (contract?.status === 'Pending_Retry' ? '#d97706' : (contract?.status === 'Cancelled' ? '#dc2626' : '#059669')), marginBottom: '0.25rem', fontSize: '0.9rem' }}>{plan.title}</p>
-                            {isPromoActive && <span style={{ fontSize: '0.6rem', background: '#166534', color: 'white', padding: '0.2rem 0.5rem', borderRadius: '99px', fontWeight: 900 }}>PROMO ACTIVA</span>}
-                            {contract?.status === 'Pending_Retry' && <span style={{ fontSize: '0.65rem', background: '#d97706', color: 'white', padding: '0.2rem 0.6rem', borderRadius: '99px', fontWeight: 900 }}>COBRO PENDIENTE</span>}
+                            <p style={{ fontWeight: 700, color: (isPromoActive && isContractStrictlyActive) ? '#166534' : (isContractPaymentPending ? '#d97706' : (contract?.status === 'Cancelled' ? '#dc2626' : '#059669')), marginBottom: '0.25rem', fontSize: '0.9rem' }}>{plan.title}</p>
+                            {isPromoActive && isContractStrictlyActive && <span style={{ fontSize: '0.6rem', background: '#166534', color: 'white', padding: '0.2rem 0.5rem', borderRadius: '99px', fontWeight: 900 }}>PROMO ACTIVA</span>}
+                            {isContractPaymentPending && <span style={{ fontSize: '0.65rem', background: '#d97706', color: 'white', padding: '0.2rem 0.6rem', borderRadius: '99px', fontWeight: 900 }}>{contractStatusLower.includes('suspend') ? 'SUSPENDIDO' : 'COBRO PENDIENTE'}</span>}
                             {contract?.status === 'Cancelled' && <span style={{ fontSize: '0.65rem', background: '#dc2626', color: 'white', padding: '0.2rem 0.6rem', borderRadius: '99px', fontWeight: 900 }}>CANCELADO</span>}
                           </div>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.7rem', color: isPromoActive ? '#166534' : (contract?.status === 'Pending_Retry' ? '#b45309' : (contract?.status === 'Cancelled' ? '#991b1b' : '#059669')), fontWeight: 600, marginTop: '0.25rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.7rem', color: (isPromoActive && isContractStrictlyActive) ? '#166534' : (isContractPaymentPending ? '#b45309' : (contract?.status === 'Cancelled' ? '#991b1b' : '#059669')), fontWeight: 600, marginTop: '0.25rem' }}>
                             <span>{contract?.auto_billing_enabled ? 'Auto-cobro Activo' : 'Manual'}</span>
-                            <span>{isPromoActive ? `Fin Promo: ${promoExpiry.toLocaleDateString()}` : (contract?.status === 'Pending_Retry' ? 'PAGO PENDIENTE (REINTENTANDO)' : (contract?.status === 'Cancelled' ? 'Contrato Cancelado' : 'Contrato Activo'))}</span>
+                            <span>{(isPromoActive && isContractStrictlyActive) ? `Fin Promo: ${promoExpiry.toLocaleDateString()}` : (isContractPaymentPending ? 'PAGO PENDIENTE (REINTENTANDO)' : (contract?.status === 'Cancelled' ? 'Contrato Cancelado' : 'Contrato Activo'))}</span>
                           </div>
-                          {contract?.status === 'Pending_Retry' && (
+                          {isContractPaymentPending && (
                             <div style={{ marginTop: '0.75rem', paddingTop: '0.75rem', borderTop: '1px dashed #fcd34d', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                               <span style={{ fontSize: '0.7rem', color: '#92400e', fontWeight: 600 }}>¿Clienta en salón? Puedes cobrarle directamente:</span>
                               <button 
@@ -1669,7 +1680,7 @@ const ClientProfile = () => {
                         </div>
 
                         {/* Services included in this plan */}
-                        {(contract?.status === 'Active' || contract?.status === 'Pending_Retry') && (
+                        {isContractStrictlyActive && (
                           <div style={{ padding: '0.5rem 0' }}>
                             <p style={{ fontSize: '0.65rem', fontWeight: 800, color: 'var(--text-secondary)', textTransform: 'uppercase', marginBottom: '0.75rem', letterSpacing: '0.05em' }}>
                               Servicios del Plan y Beneficios
@@ -1728,7 +1739,22 @@ const ClientProfile = () => {
                             })}
                           </div>
                         </div>
-                      )}
+                        )}
+                        {isContractPaymentPending && (
+                          <div style={{ padding: '0.5rem 0' }}>
+                            <p style={{ fontSize: '0.65rem', fontWeight: 800, color: 'var(--text-secondary)', textTransform: 'uppercase', marginBottom: '0.5rem', letterSpacing: '0.05em' }}>
+                              Servicios del Plan y Beneficios
+                            </p>
+                            <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '10px', padding: '0.85rem 1rem' }}>
+                              <p style={{ margin: 0, fontSize: '0.82rem', fontWeight: 800, color: '#991b1b' }}>
+                                🔒 0 lavados disponibles — Beneficios suspendidos por cobro pendiente.
+                              </p>
+                              <p style={{ margin: '0.35rem 0 0 0', fontSize: '0.72rem', color: '#b91c1c', lineHeight: 1.4 }}>
+                                Los lavados del ciclo anterior vencieron al cumplirse los 30 días. Al aprobarse el pago se reactivarán automáticamente sus 4 lavados del nuevo ciclo.
+                              </p>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })
