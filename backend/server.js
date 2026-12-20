@@ -88,56 +88,155 @@ app.use((req, res, next) => {
   next();
 });
 
-// === RBAC ANTI-TAMPERING SECURITY SHIELD ===
-const ADMIN_PROTECTED_ROUTES = [
-  '/api/payroll',
-  '/api/security',
-  '/api/users',
-  '/api/roles',
-  '/api/rrhh',
-  '/api/dgii-sequences',
-  '/api/credit-notes',
-  '/api/reports/607',
-  '/api/dgii/it1',
-  '/api/email-settings',
-  '/api/expenses'
-];
+// === RBAC SESSION-VERIFIED SECURITY SHIELD ===
+const resolveAuthUserFromSession = async (req) => {
+  const sessionId = req.headers['x-session-id'];
+  if (!sessionId || typeof pool === 'undefined') return null;
+  try {
+    const [sessRows] = await pool.query(
+      'SELECT id, user_id, role, is_active FROM user_sessions WHERE id = ? LIMIT 1',
+      [sessionId]
+    );
+    if (sessRows.length === 0 || Number(sessRows[0].is_active) !== 1) return null;
+    const sess = sessRows[0];
+    if (sess.role === 'client') {
+      return { id: sess.user_id, role: 'client', sessionId: sess.id };
+    }
+    const [uRows] = await pool.query(`
+      SELECT u.id, u.nombre, u.salon_id, u.role_id, COALESCE(u.status, 'Activo') as status, r.nombre as role_name
+      FROM users u
+      LEFT JOIN roles r ON u.role_id = r.id
+      WHERE u.id = ?
+      LIMIT 1
+    `, [sess.user_id]);
+    if (uRows.length === 0 || uRows[0].status === 'Inactivo') return null;
+    const u = uRows[0];
+    const rn = String(u.role_name || '').trim().toLowerCase();
+    const computedRole = (rn === 'administrador' || rn === 'admin' || String(u.role_id) === '1')
+      ? 'admin'
+      : (rn === 'contador' ? 'contador' : 'employee');
+    return {
+      id: u.id,
+      nombre: u.nombre,
+      role: computedRole,
+      role_name: u.role_name,
+      salon_id: u.salon_id,
+      sessionId: sess.id
+    };
+  } catch (err) {
+    console.error('[RBAC SESSION LOOKUP ERROR]:', err.message);
+    return null;
+  }
+};
 
-app.use((req, res, next) => {
-  const userRole = (req.headers['x-user-role'] || '').toLowerCase().trim();
+const isAdminOnlyPath = (reqPath, method) => {
+  if (reqPath.startsWith('/api/users')) {
+    return reqPath !== '/api/users/verify';
+  }
+  if (reqPath.startsWith('/api/roles')) return true;
+  if (reqPath.startsWith('/api/email-settings')) return true;
+  if (reqPath.startsWith('/api/payroll')) {
+    // El kiosco de asistencia consulta volantes sin sesión de admin
+    return reqPath !== '/api/payroll/employee-slip';
+  }
+  if (reqPath.startsWith('/api/security')) {
+    const publicOrStaffSecurity = [
+      '/api/security/request-auth',
+      '/api/security/verify-auth',
+      '/api/security/log-request',
+      '/api/security/verify-pin'
+    ];
+    return !publicOrStaffSecurity.some(p => reqPath.startsWith(p));
+  }
+  return false;
+};
 
-  // Rol Contador: acceso exclusivo a contabilidad, egresos y reportes fiscales; bloqueo de endpoints operativos ajenos
-  if (userRole === 'contador') {
+const isAccountingProtectedPath = (reqPath) => (
+  reqPath.startsWith('/api/expenses') ||
+  reqPath.startsWith('/api/reports/607') ||
+  reqPath.startsWith('/api/dgii/it1') ||
+  reqPath.startsWith('/api/credit-notes')
+);
+
+app.use(async (req, res, next) => {
+  const reqPath = req.path;
+  const authUser = await resolveAuthUserFromSession(req);
+  if (authUser) {
+    req.authUser = authUser;
+  }
+  const effectiveRole = authUser ? authUser.role : (req.headers['x-user-role'] || '').toLowerCase().trim();
+
+  // 1. Rutas estrictamente solo-Admin (requieren sesión activa verificada en BD + rol admin)
+  if (isAdminOnlyPath(reqPath, req.method)) {
+    if (!authUser) {
+      return res.status(401).json({
+        error: 'Sesión requerida o expirada. Inicie sesión nuevamente.',
+        code: 'AUTH_REQUIRED'
+      });
+    }
+    if (authUser.role !== 'admin') {
+      return res.status(403).json({
+        error: 'Acceso estrictamente denegado: Esta operación requiere privilegios de Administrador.',
+        code: 'FORBIDDEN_ADMIN_ONLY'
+      });
+    }
+  }
+
+  // 2. Rutas de Contabilidad: requieren sesión activa de admin o contador
+  if (isAccountingProtectedPath(reqPath)) {
+    if (authUser && authUser.role !== 'admin' && authUser.role !== 'contador') {
+      return res.status(403).json({
+        error: 'Acceso estrictamente denegado: Solo Administrador o Contador pueden acceder a este módulo.',
+        code: 'FORBIDDEN_ACCOUNTING'
+      });
+    }
+    if (!authUser && effectiveRole && (effectiveRole === 'client' || effectiveRole === 'cliente')) {
+      return res.status(403).json({ error: 'Acceso estrictamente denegado: Esta operación requiere privilegios de administración del sistema.' });
+    }
+  }
+
+  // 3. POST /api/users/verify requiere sesión válida de cualquier miembro del equipo
+  if (reqPath === '/api/users/verify') {
+    if (!authUser || authUser.role === 'client') {
+      return res.status(401).json({
+        error: 'Sesión de personal requerida.',
+        code: 'AUTH_REQUIRED'
+      });
+    }
+  }
+
+  // 4. Rol Contador: acceso exclusivo a contabilidad, egresos y reportes fiscales; bloqueo de endpoints operativos ajenos
+  if (effectiveRole === 'contador') {
     const isAllowedForContador = 
-      req.path.startsWith('/api/expenses') ||
-      req.path.startsWith('/api/reports/607') ||
-      req.path.startsWith('/api/reports/606') ||
-      req.path.startsWith('/api/reports/fiscal') ||
-      req.path.startsWith('/api/dgii/report-606') ||
-      req.path.startsWith('/api/dgii-606') ||
-      req.path.startsWith('/api/dgii/it1') ||
-      req.path.startsWith('/api/credit-notes') ||
-      req.path.startsWith('/api/invoices') ||
-      req.path.startsWith('/api/auth') ||
-      req.path.startsWith('/api/health') ||
-      req.path.startsWith('/api/ping') ||
-      req.path.startsWith('/api/status') ||
-      (req.path.startsWith('/api/salons') && req.method === 'GET') ||
-      (req.path.startsWith('/api/dgii') && req.method === 'GET');
+      reqPath.startsWith('/api/expenses') ||
+      reqPath.startsWith('/api/reports/607') ||
+      reqPath.startsWith('/api/reports/606') ||
+      reqPath.startsWith('/api/reports/fiscal') ||
+      reqPath.startsWith('/api/dgii/report-606') ||
+      reqPath.startsWith('/api/dgii-606') ||
+      reqPath.startsWith('/api/dgii/it1') ||
+      reqPath.startsWith('/api/credit-notes') ||
+      reqPath.startsWith('/api/invoices') ||
+      reqPath.startsWith('/api/auth') ||
+      reqPath.startsWith('/api/health') ||
+      reqPath.startsWith('/api/ping') ||
+      reqPath.startsWith('/api/status') ||
+      (reqPath.startsWith('/api/salons') && req.method === 'GET') ||
+      (reqPath.startsWith('/api/dgii') && req.method === 'GET');
 
     const isForeignOperational = 
-      req.path.startsWith('/api/visits') ||
-      req.path.startsWith('/api/cash-registers') ||
-      req.path.startsWith('/api/contracts') ||
-      req.path.startsWith('/api/payroll') ||
-      req.path.startsWith('/api/attendance') ||
-      req.path.startsWith('/api/security') ||
-      req.path.startsWith('/api/users') ||
-      req.path.startsWith('/api/roles') ||
-      req.path.startsWith('/api/settings') ||
-      req.path.startsWith('/api/marketing') ||
-      req.path.startsWith('/api/cardnet') ||
-      ((req.path.startsWith('/api/clients') || req.path.startsWith('/api/services') || req.path.startsWith('/api/salons') || (req.path.startsWith('/api/dgii') && !req.path.startsWith('/api/dgii/it1') && !req.path.startsWith('/api/dgii/report-606') && !req.path.startsWith('/api/dgii-606'))) && req.method !== 'GET');
+      reqPath.startsWith('/api/visits') ||
+      reqPath.startsWith('/api/cash-registers') ||
+      reqPath.startsWith('/api/contracts') ||
+      reqPath.startsWith('/api/payroll') ||
+      reqPath.startsWith('/api/attendance') ||
+      reqPath.startsWith('/api/security') ||
+      reqPath.startsWith('/api/users') ||
+      reqPath.startsWith('/api/roles') ||
+      reqPath.startsWith('/api/settings') ||
+      reqPath.startsWith('/api/marketing') ||
+      reqPath.startsWith('/api/cardnet') ||
+      ((reqPath.startsWith('/api/clients') || reqPath.startsWith('/api/services') || reqPath.startsWith('/api/salons') || (reqPath.startsWith('/api/dgii') && !reqPath.startsWith('/api/dgii/it1') && !reqPath.startsWith('/api/dgii/report-606') && !reqPath.startsWith('/api/dgii-606'))) && req.method !== 'GET');
 
     if (!isAllowedForContador || isForeignOperational) {
       return res.status(403).json({
@@ -147,14 +246,11 @@ app.use((req, res, next) => {
     }
   }
 
-  const isProtected = ADMIN_PROTECTED_ROUTES.some(route => req.path.startsWith(route));
-  if (isProtected) {
-    if (userRole && (userRole === 'client' || userRole === 'cliente')) {
-      const clientIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.socket?.remoteAddress || req.ip || '127.0.0.1';
-      console.warn(`[SECURITY ALERT] Intento no autorizado bloqueado desde IP ${clientIp} con rol cliente intentando acceder a ${req.method} ${req.path}`);
-      return res.status(403).json({ error: 'Acceso estrictamente denegado: Esta operación requiere privilegios de administración del sistema.' });
-    }
+  // 5. Bloqueo adicional a clientes en RRHH y secuencias DGII
+  if ((reqPath.startsWith('/api/rrhh') || reqPath.startsWith('/api/dgii-sequences')) && (effectiveRole === 'client' || effectiveRole === 'cliente')) {
+    return res.status(403).json({ error: 'Acceso estrictamente denegado: Esta operación requiere privilegios de administración del sistema.' });
   }
+
   next();
 });
 

@@ -1,5 +1,6 @@
 const express = require('express');
 const nodemailer = require('nodemailer');
+const { hashPassword, verifyPassword, isHashedPassword, generateSecureOtp } = require('../utils/passwordHash');
 
 function getClientIp(req) {
   const forwarded = req.headers['x-forwarded-for'];
@@ -39,6 +40,44 @@ const escapeHtml = (str) => {
 function createAuthRouter(pool, helpers = {}) {
   const router = express.Router();
   const sendSurveyEmail = helpers.sendSurveyEmail || (() => {});
+  let statusColumnEnsured = false;
+
+  const computeSystemRole = (roleName) => {
+    const rn = String(roleName || '').trim().toLowerCase();
+    if (rn === 'administrador' || rn === 'admin') return 'admin';
+    if (rn === 'contador') return 'contador';
+    return 'employee';
+  };
+
+  const safeParsePermissions = (raw) => {
+    if (!raw) return {};
+    if (typeof raw === 'object') return raw;
+    try { return JSON.parse(raw); } catch { return {}; }
+  };
+
+  const ensureUsersStatusColumn = async () => {
+    if (statusColumnEnsured) return;
+    try {
+      await pool.query("ALTER TABLE users ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'Activo'");
+    } catch (err) {
+      if (err && err.code !== 'ER_DUP_FIELDNAME') {
+        console.warn('[AUTH] ensureUsersStatusColumn warn:', err.message);
+      }
+    }
+    statusColumnEnsured = true;
+  };
+
+  const countOtherActiveAdmins = async (excludeUserId) => {
+    const [rows] = await pool.query(`
+      SELECT COUNT(*) AS cnt
+      FROM users u
+      LEFT JOIN roles r ON u.role_id = r.id
+      WHERE (LOWER(COALESCE(r.nombre, '')) IN ('administrador', 'admin') OR u.role_id = 1)
+        AND COALESCE(u.status, 'Activo') = 'Activo'
+        AND u.id != ?
+    `, [excludeUserId]);
+    return Number(rows[0]?.cnt || 0);
+  };
 
   async function logSecurityAudit(userId, userName, action, details, req) {
     try {
@@ -71,12 +110,20 @@ function createAuthRouter(pool, helpers = {}) {
 
   router.post('/roles', async (req, res) => {
     try {
-      const { nombre, permisos } = req.body;
-      const safePerms = permisos || {};
+      const nombre = String(req.body.nombre || '').trim();
+      if (!nombre) {
+        return res.status(400).json({ error: 'El nombre del rol es obligatorio.' });
+      }
+      const [dup] = await pool.query('SELECT id FROM roles WHERE LOWER(TRIM(nombre)) = LOWER(TRIM(?)) LIMIT 1', [nombre]);
+      if (dup.length > 0) {
+        return res.status(409).json({ error: `Ya existe un rol llamado "${nombre}".` });
+      }
+      const safePerms = req.body.permisos || {};
       const [result] = await pool.query(
         'INSERT INTO roles (nombre, permisos) VALUES (?, ?)',
         [nombre, JSON.stringify(safePerms)]
       );
+      await logSecurityAudit(req.authUser?.id || req.headers['x-user-id'] || 'admin', req.authUser?.nombre || req.headers['x-user-name'] || 'Administrador', 'ROLE_CREATED', { role_id: result.insertId, nombre, permisos: safePerms }, req);
       res.json({ success: true, id: result.insertId, nombre, permisos: safePerms });
     } catch (err) {
       console.error('[ROLES ERROR]', err.message);
@@ -86,11 +133,56 @@ function createAuthRouter(pool, helpers = {}) {
 
   router.put('/roles/:id', async (req, res) => {
     try {
-      const { nombre, permisos } = req.body;
+      const roleId = req.params.id;
+      const nombre = String(req.body.nombre || '').trim();
+      if (!nombre) {
+        return res.status(400).json({ error: 'El nombre del rol es obligatorio.' });
+      }
+      const [existing] = await pool.query('SELECT * FROM roles WHERE id = ? LIMIT 1', [roleId]);
+      if (existing.length === 0) {
+        return res.status(404).json({ error: 'Rol no encontrado.' });
+      }
+      const [dup] = await pool.query('SELECT id FROM roles WHERE LOWER(TRIM(nombre)) = LOWER(TRIM(?)) AND id != ? LIMIT 1', [nombre, roleId]);
+      if (dup.length > 0) {
+        return res.status(409).json({ error: `Ya existe otro rol llamado "${nombre}".` });
+      }
+
+      let permsToSave = req.body.permisos;
+      const isAdminRole = String(roleId) === '1' || nombre.toLowerCase() === 'administrador';
+      if (isAdminRole) {
+        const emptyObj = permsToSave && typeof permsToSave === 'object' && !Array.isArray(permsToSave) && Object.values(permsToSave).filter(Boolean).length === 0;
+        if (!permsToSave || emptyObj) {
+          permsToSave = ['all'];
+        }
+      }
       await pool.query(
         'UPDATE roles SET nombre = ?, permisos = ? WHERE id = ?',
-        [nombre, JSON.stringify(permisos), req.params.id]
+        [nombre, JSON.stringify(permsToSave || {}), roleId]
       );
+      await pool.query('UPDATE users SET role = ? WHERE role_id = ?', [computeSystemRole(nombre), roleId]);
+      await logSecurityAudit(req.authUser?.id || req.headers['x-user-id'] || 'admin', req.authUser?.nombre || req.headers['x-user-name'] || 'Administrador', 'ROLE_UPDATED', { role_id: roleId, nombre, permisos: permsToSave }, req);
+      res.json({ success: true });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.delete('/roles/:id', async (req, res) => {
+    try {
+      const roleId = req.params.id;
+      if (String(roleId) === '1') {
+        return res.status(400).json({ error: 'El rol Administrador principal no puede eliminarse.' });
+      }
+      const [existing] = await pool.query('SELECT id, nombre FROM roles WHERE id = ? LIMIT 1', [roleId]);
+      if (existing.length === 0) {
+        return res.status(404).json({ error: 'Rol no encontrado.' });
+      }
+      const [assigned] = await pool.query('SELECT COUNT(*) AS cnt FROM users WHERE role_id = ?', [roleId]);
+      if (Number(assigned[0]?.cnt || 0) > 0) {
+        return res.status(409).json({ error: `No se puede eliminar "${existing[0].nombre}" porque tiene ${assigned[0].cnt} usuario(s) asignado(s).` });
+      }
+      await pool.query('DELETE FROM roles WHERE id = ?', [roleId]);
+      await logSecurityAudit(req.authUser?.id || req.headers['x-user-id'] || 'admin', req.authUser?.nombre || req.headers['x-user-name'] || 'Administrador', 'ROLE_DELETED', { role_id: roleId, nombre: existing[0].nombre }, req);
       res.json({ success: true });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -100,9 +192,11 @@ function createAuthRouter(pool, helpers = {}) {
   // === USERS ===
   router.get('/users', async (req, res) => {
     try {
+      await ensureUsersStatusColumn();
       const [rows] = await pool.query(`
-        SELECT u.id, u.nombre, u.email, u.role_id, u.salon_id, u.staff_id, u.profile_photo, 
-               u.hora_entrada, u.hora_salida, u.dias_laborables, u.tolerancia_minutos, 
+        SELECT u.id, u.nombre, u.email, u.role_id, u.role, u.salon_id, u.staff_id,
+               COALESCE(u.status, 'Activo') as status, u.last_login,
+               u.hora_entrada, u.hora_salida, u.dias_laborables, u.tolerancia_minutos,
                r.nombre as role_name, r.permisos,
                s.name as salon_name,
                st.nombre as staff_nombre, st.posicion as staff_posicion
@@ -120,26 +214,48 @@ function createAuthRouter(pool, helpers = {}) {
 
   router.post('/users', async (req, res) => {
     try {
-      const { nombre, email, password, role_id, tipo, salon_id, staff_id, profile_photo, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos } = req.body;
-      
-      if (!nombre || !email || !password) {
+      await ensureUsersStatusColumn();
+      const { nombre, email, password, role_id, tipo, salon_id, staff_id, profile_photo, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, status } = req.body;
+      const cleanNombre = String(nombre || '').trim();
+      const cleanEmail = String(email || '').trim().toLowerCase();
+
+      if (!cleanNombre || !cleanEmail || !password) {
         return res.status(400).json({ error: 'Nombre, email y contraseña son requeridos.' });
+      }
+      if (String(password).length < 6) {
+        return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+      }
+
+      const [dupRows] = await pool.query('SELECT id FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1', [cleanEmail]);
+      if (dupRows.length > 0) {
+        return res.status(409).json({ error: 'Ya existe un usuario registrado con ese correo electrónico.' });
+      }
+
+      let resolvedRole = 'employee';
+      let resolvedRoleId = role_id || null;
+      if (resolvedRoleId) {
+        const [rRows] = await pool.query('SELECT id, nombre FROM roles WHERE id = ? LIMIT 1', [resolvedRoleId]);
+        if (rRows.length > 0) resolvedRole = computeSystemRole(rRows[0].nombre);
       }
 
       const id = Date.now().toString();
       const cleanStaffId = (staff_id && !isNaN(parseInt(staff_id, 10))) ? parseInt(staff_id, 10) : null;
+      const hashedPassword = hashPassword(password);
+      const safeStatus = status === 'Inactivo' ? 'Inactivo' : 'Activo';
 
       await pool.query(
-        'INSERT INTO users (id, nombre, email, password, role_id, tipo, salon_id, staff_id, profile_photo, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO users (id, nombre, email, password, role_id, role, tipo, salon_id, staff_id, status, profile_photo, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           id,
-          nombre, 
-          email, 
-          password, 
-          role_id || null, 
+          cleanNombre,
+          cleanEmail,
+          hashedPassword,
+          resolvedRoleId,
+          resolvedRole,
           tipo || 'employee',
           salon_id || null,
           cleanStaffId,
+          safeStatus,
           profile_photo || null,
           hora_entrada || null,
           hora_salida || null,
@@ -148,7 +264,7 @@ function createAuthRouter(pool, helpers = {}) {
         ]
       );
 
-      // Separación estricta: No alterar jamás la tabla staff_records al crear usuarios
+      await logSecurityAudit(req.authUser?.id || req.headers['x-user-id'] || 'admin', req.authUser?.nombre || req.headers['x-user-name'] || 'Administrador', 'USER_CREATED', { user_id: id, nombre: cleanNombre, email: cleanEmail, role_id: resolvedRoleId, role: resolvedRole, salon_id: salon_id || null }, req);
       res.json({ success: true, id });
     } catch (err) {
       console.error('[USERS CREATE ERROR] Full Stack:', err);
@@ -158,48 +274,134 @@ function createAuthRouter(pool, helpers = {}) {
 
   router.put('/users/:id', async (req, res) => {
     try {
-      const { nombre, email, password, role_id, salon_id, staff_id, profile_photo, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos } = req.body;
-      const cleanStaffId = (staff_id && !isNaN(parseInt(staff_id, 10))) ? parseInt(staff_id, 10) : null;
+      await ensureUsersStatusColumn();
+      const targetId = req.params.id;
+      const [existingRows] = await pool.query('SELECT * FROM users WHERE id = ? LIMIT 1', [targetId]);
+      if (existingRows.length === 0) {
+        return res.status(404).json({ error: 'Usuario no encontrado.' });
+      }
+      const existingUser = existingRows[0];
 
-      if (password && String(password).trim() !== '') {
-        await pool.query(
-          'UPDATE users SET nombre = ?, email = ?, password = ?, role_id = ?, salon_id = ?, staff_id = ?, profile_photo = ?, hora_entrada = ?, hora_salida = ?, dias_laborables = ?, tolerancia_minutos = ? WHERE id = ?',
-          [
-            nombre, 
-            email, 
-            password, 
-            role_id || null, 
-            salon_id || null,
-            cleanStaffId,
-            profile_photo || null, 
-            hora_entrada || null, 
-            hora_salida || null, 
-            dias_laborables || null, 
-            tolerancia_minutos !== undefined ? tolerancia_minutos : 15,
-            req.params.id
-          ]
-        );
-      } else {
-        await pool.query(
-          'UPDATE users SET nombre = ?, email = ?, role_id = ?, salon_id = ?, staff_id = ?, profile_photo = ?, hora_entrada = ?, hora_salida = ?, dias_laborables = ?, tolerancia_minutos = ? WHERE id = ?',
-          [
-            nombre, 
-            email, 
-            role_id || null, 
-            salon_id || null,
-            cleanStaffId,
-            profile_photo || null, 
-            hora_entrada || null, 
-            hora_salida || null, 
-            dias_laborables || null, 
-            tolerancia_minutos !== undefined ? tolerancia_minutos : 15,
-            req.params.id
-          ]
-        );
+      const { nombre, email, password, role_id, salon_id, staff_id, profile_photo, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, status } = req.body;
+      const cleanNombre = nombre !== undefined ? String(nombre).trim() : existingUser.nombre;
+      const cleanEmail = email !== undefined ? String(email).trim().toLowerCase() : String(existingUser.email || '').trim().toLowerCase();
+
+      if (!cleanNombre || !cleanEmail) {
+        return res.status(400).json({ error: 'Nombre y correo electrónico son obligatorios.' });
       }
 
-      // Separación estricta: No alterar jamás la tabla staff_records al editar usuarios
-      res.json({ success: true });
+      const [dupRows] = await pool.query('SELECT id FROM users WHERE LOWER(TRIM(email)) = ? AND id != ? LIMIT 1', [cleanEmail, targetId]);
+      if (dupRows.length > 0) {
+        return res.status(409).json({ error: 'Ya existe otro usuario registrado con ese correo electrónico.' });
+      }
+
+      const resolvedRoleId = role_id !== undefined ? (role_id || null) : existingUser.role_id;
+      let resolvedRole = existingUser.role || 'employee';
+      if (resolvedRoleId) {
+        const [rRows] = await pool.query('SELECT id, nombre FROM roles WHERE id = ? LIMIT 1', [resolvedRoleId]);
+        if (rRows.length > 0) resolvedRole = computeSystemRole(rRows[0].nombre);
+      }
+
+      const safeStatus = status !== undefined ? (status === 'Inactivo' ? 'Inactivo' : 'Activo') : (existingUser.status || 'Activo');
+      const wasAdmin = String(existingUser.role_id) === '1' || String(existingUser.role || '').toLowerCase() === 'admin';
+      const willBeAdmin = resolvedRole === 'admin' && safeStatus === 'Activo';
+      if (wasAdmin && !willBeAdmin) {
+        const otherAdmins = await countOtherActiveAdmins(targetId);
+        if (otherAdmins === 0) {
+          return res.status(400).json({ error: 'No se puede desactivar ni quitar privilegios al último administrador activo del sistema.' });
+        }
+      }
+
+      const cleanStaffId = staff_id !== undefined
+        ? ((staff_id && !isNaN(parseInt(staff_id, 10))) ? parseInt(staff_id, 10) : null)
+        : existingUser.staff_id;
+
+      const resolvedPhoto = profile_photo !== undefined ? (profile_photo || null) : existingUser.profile_photo;
+      const passwordChanged = Boolean(password && String(password).trim() !== '');
+      if (passwordChanged && String(password).length < 6) {
+        return res.status(400).json({ error: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+      }
+
+      const fields = [
+        'nombre = ?', 'email = ?', 'role_id = ?', 'role = ?', 'salon_id = ?',
+        'staff_id = ?', 'status = ?', 'profile_photo = ?', 'hora_entrada = ?',
+        'hora_salida = ?', 'dias_laborables = ?', 'tolerancia_minutos = ?'
+      ];
+      const params = [
+        cleanNombre, cleanEmail, resolvedRoleId, resolvedRole,
+        salon_id !== undefined ? (salon_id || null) : existingUser.salon_id,
+        cleanStaffId, safeStatus, resolvedPhoto,
+        hora_entrada !== undefined ? (hora_entrada || null) : existingUser.hora_entrada,
+        hora_salida !== undefined ? (hora_salida || null) : existingUser.hora_salida,
+        dias_laborables !== undefined ? (dias_laborables || null) : existingUser.dias_laborables,
+        tolerancia_minutos !== undefined ? tolerancia_minutos : existingUser.tolerancia_minutos
+      ];
+
+      if (passwordChanged) {
+        fields.push('password = ?');
+        params.push(hashPassword(password));
+      }
+
+      params.push(targetId);
+      await pool.query(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`, params);
+
+      const roleChanged = String(resolvedRoleId) !== String(existingUser.role_id);
+      const statusChangedToInactive = safeStatus === 'Inactivo' && (existingUser.status || 'Activo') !== 'Inactivo';
+      if (passwordChanged || roleChanged || statusChangedToInactive) {
+        await pool.query('UPDATE user_sessions SET is_active = 0 WHERE user_id = ?', [targetId]);
+      }
+
+      await logSecurityAudit(req.authUser?.id || req.headers['x-user-id'] || 'admin', req.authUser?.nombre || req.headers['x-user-name'] || 'Administrador', 'USER_UPDATED', {
+        user_id: targetId,
+        nombre: cleanNombre,
+        email: cleanEmail,
+        role_id: resolvedRoleId,
+        role: resolvedRole,
+        status: safeStatus,
+        password_changed: passwordChanged,
+        role_changed: roleChanged,
+        sessions_revoked: passwordChanged || roleChanged || statusChangedToInactive
+      }, req);
+
+      res.json({ success: true, sessionsRevoked: passwordChanged || roleChanged || statusChangedToInactive });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.patch('/users/:id/status', async (req, res) => {
+    try {
+      await ensureUsersStatusColumn();
+      const targetId = req.params.id;
+      const newStatus = req.body.status === 'Inactivo' ? 'Inactivo' : (req.body.status === 'Activo' ? 'Activo' : null);
+      if (!newStatus) {
+        return res.status(400).json({ error: 'Estado inválido. Use "Activo" o "Inactivo".' });
+      }
+      const actorId = String(req.authUser?.id || req.headers['x-user-id'] || '');
+      if (newStatus === 'Inactivo' && actorId && actorId === String(targetId)) {
+        return res.status(400).json({ error: 'No puedes desactivar tu propia cuenta en sesión.' });
+      }
+
+      const [existingRows] = await pool.query('SELECT id, nombre, role_id, role, status FROM users WHERE id = ? LIMIT 1', [targetId]);
+      if (existingRows.length === 0) {
+        return res.status(404).json({ error: 'Usuario no encontrado.' });
+      }
+      const targetUser = existingRows[0];
+      const isAdmin = String(targetUser.role_id) === '1' || String(targetUser.role || '').toLowerCase() === 'admin';
+      if (newStatus === 'Inactivo' && isAdmin) {
+        const otherAdmins = await countOtherActiveAdmins(targetId);
+        if (otherAdmins === 0) {
+          return res.status(400).json({ error: 'No se puede desactivar al último administrador activo del sistema.' });
+        }
+      }
+
+      await pool.query('UPDATE users SET status = ? WHERE id = ?', [newStatus, targetId]);
+      if (newStatus === 'Inactivo') {
+        await pool.query('UPDATE user_sessions SET is_active = 0 WHERE user_id = ?', [targetId]);
+      }
+
+      await logSecurityAudit(actorId || 'admin', req.authUser?.nombre || req.headers['x-user-name'] || 'Administrador', 'USER_STATUS_CHANGED', { user_id: targetId, nombre: targetUser.nombre, old_status: targetUser.status || 'Activo', new_status: newStatus }, req);
+      res.json({ success: true, status: newStatus });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
@@ -207,13 +409,30 @@ function createAuthRouter(pool, helpers = {}) {
 
   router.delete('/users/:id', async (req, res) => {
     try {
-      const [userRows] = await pool.query('SELECT nombre, email FROM users WHERE id = ?', [req.params.id]);
-      const uName = userRows[0]?.nombre || req.params.id;
+      await ensureUsersStatusColumn();
+      const actorId = String(req.authUser?.id || req.headers['x-user-id'] || '');
+      if (actorId && actorId === String(req.params.id)) {
+        return res.status(400).json({ error: 'No puedes eliminar tu propia cuenta en sesión.' });
+      }
+
+      const [userRows] = await pool.query('SELECT id, nombre, email, role_id, role FROM users WHERE id = ?', [req.params.id]);
+      if (userRows.length === 0) {
+        return res.status(404).json({ error: 'Usuario no encontrado.' });
+      }
+      const targetUser = userRows[0];
+      const isAdmin = String(targetUser.role_id) === '1' || String(targetUser.role || '').toLowerCase() === 'admin';
+      if (isAdmin) {
+        const otherAdmins = await countOtherActiveAdmins(req.params.id);
+        if (otherAdmins === 0) {
+          return res.status(400).json({ error: 'No se puede eliminar al último administrador activo del sistema.' });
+        }
+      }
+      const uName = targetUser.nombre || req.params.id;
 
       await pool.query('DELETE FROM users WHERE id = ?', [req.params.id]);
       await pool.query('UPDATE user_sessions SET is_active = 0 WHERE user_id = ?', [req.params.id]);
 
-      await logSecurityAudit(req.headers['x-user-id'] || 'admin', req.headers['x-user-name'] || 'Administrador', 'USER_DELETED', `Usuario eliminado del sistema: ${uName} (ID: ${req.params.id}) y sus sesiones activas fueron cerradas forzosamente.`, req);
+      await logSecurityAudit(actorId || 'admin', req.authUser?.nombre || req.headers['x-user-name'] || 'Administrador', 'USER_DELETED', `Usuario eliminado del sistema: ${uName} (ID: ${req.params.id}) y sus sesiones activas fueron cerradas forzosamente.`, req);
 
       res.json({ success: true });
     } catch (err) {
@@ -233,7 +452,7 @@ function createAuthRouter(pool, helpers = {}) {
         return res.status(404).json({ error: 'Usuario no encontrado.' });
       }
       
-      const matches = (password === rows[0].password);
+      const matches = verifyPassword(password, rows[0].password);
       res.json({ success: matches });
     } catch (err) {
       console.error('[USERS VERIFY ERROR]:', err.message);
@@ -290,9 +509,10 @@ function createAuthRouter(pool, helpers = {}) {
       }
 
       // 3. Usuarios de sistema
+      await ensureUsersStatusColumn();
       const cleanIdent = String(email || '').trim().toLowerCase();
-      const [users] = await pool.query(`
-        SELECT u.*, r.nombre as role_name, r.permisos 
+      const [userCandidates] = await pool.query(`
+        SELECT DISTINCT u.*, r.nombre as role_name, r.permisos 
         FROM users u
         LEFT JOIN roles r ON u.role_id = r.id
         LEFT JOIN staff_records s ON (LOWER(TRIM(s.nombre)) = LOWER(TRIM(u.nombre)) OR (s.email IS NOT NULL AND LOWER(TRIM(s.email)) = LOWER(TRIM(u.email))))
@@ -303,17 +523,25 @@ function createAuthRouter(pool, helpers = {}) {
           OR (? IN ('yafreisi', 'yafreisi@planbeautyrd.com', 'yafreisidonejimenez@gmail.com') AND (LOWER(TRIM(u.email)) IN ('yafreisi@planbeautyrd.com', 'yafreisidonejimenez@gmail.com') OR LOWER(TRIM(u.nombre)) LIKE '%yafreisi%'))
           OR (? IN ('antia', 'antia@planbeautyrd.com') AND (LOWER(TRIM(u.email)) = 'antia@planbeautyrd.com' OR LOWER(TRIM(u.nombre)) LIKE '%antia%'))
           OR (s.cedula IS NOT NULL AND REPLACE(s.cedula, '-', '') = REPLACE(?, '-', ''))
-        ) AND u.password = ? AND u.tipo != 'client'
-      `, [cleanIdent, cleanIdent, cleanIdent, cleanIdent, cleanIdent, cleanIdent, password]);
+        ) AND u.tipo != 'client'
+      `, [cleanIdent, cleanIdent, cleanIdent, cleanIdent, cleanIdent, cleanIdent]);
 
-      if (users.length > 0) {
-        const user = users[0];
-        await pool.query('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
+      const matchedUser = userCandidates.find(u => verifyPassword(password, u.password));
+      if (matchedUser) {
+        const user = matchedUser;
+        if ((user.status || 'Activo') === 'Inactivo') {
+          await logSecurityAudit(user.id, user.nombre, 'LOGIN_BLOCKED_INACTIVE', `Intento de acceso a cuenta desactivada desde ${clientIp}`, req);
+          return res.status(403).json({ error: 'Esta cuenta de usuario se encuentra desactivada. Contacte al administrador.' });
+        }
+
+        const computedRole = computeSystemRole(user.role_name);
+        if (!isHashedPassword(user.password)) {
+          await pool.query('UPDATE users SET password = ?, role = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?', [hashPassword(password), computedRole, user.id]);
+        } else {
+          await pool.query('UPDATE users SET role = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?', [computedRole, user.id]);
+        }
 
         const sessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
-        const computedRole = (user.role_name === 'Administrador' || user.role_name === 'admin')
-          ? 'admin'
-          : ((user.role_name && user.role_name.toLowerCase() === 'contador') ? 'contador' : 'employee');
 
         await pool.query(`
           INSERT INTO user_sessions (id, user_id, user_name, role, salon_id, ip_address, user_agent, device_info, is_active, last_activity)
@@ -330,18 +558,18 @@ function createAuthRouter(pool, helpers = {}) {
           sessionId,
           nombre: user.nombre,
           email: user.email,
-          role: (user.role_name === 'Administrador' || user.role_name === 'admin') ? 'admin' : ((user.role_name && user.role_name.toLowerCase() === 'contador') ? 'contador' : 'employee'),
+          role: computedRole,
           role_id: user.role_id,
           role_name: user.role_name,
           salon_id: user.salon_id,
-          permissions: typeof user.permisos === 'string' ? JSON.parse(user.permisos) : user.permisos
+          permissions: safeParsePermissions(user.permisos)
         });
       }
 
       // 4. Clientes
-      const [clients] = await pool.query('SELECT * FROM clients WHERE (email = ? OR cedula = ?) AND password = ?', [email, email, password]);
-      if (clients.length > 0) {
-        const client = clients[0];
+      const [clientCandidates] = await pool.query('SELECT * FROM clients WHERE (email = ? OR cedula = ?)', [email, email]);
+      const client = clientCandidates.find(c => verifyPassword(password, c.password));
+      if (client) {
         const sessionId = 'sess_cli_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9);
 
         await pool.query(`
@@ -419,9 +647,10 @@ function createAuthRouter(pool, helpers = {}) {
     }
   });
 
-  // === SESSION STATUS (HEARTBEAT) ===
+  // === SESSION STATUS (HEARTBEAT — ESTRICTO: nunca crea sesiones sin contraseña) ===
   router.get('/auth/session-status', async (req, res) => {
     try {
+      await ensureUsersStatusColumn();
       const sessionId = req.headers['x-session-id'] || req.query.sessionId;
       const userId = req.headers['x-user-id'] || req.query.userId;
       const userRole = req.headers['x-user-role'] || req.query.role;
@@ -429,61 +658,44 @@ function createAuthRouter(pool, helpers = {}) {
       const ua = req.headers['user-agent'] || '';
       const deviceInfo = parseDeviceInfo(ua);
 
-      if (!sessionId && !userId) {
-        return res.json({ valid: true });
+      if (!sessionId) {
+        return res.json({ valid: false, reason: 'terminated' });
       }
 
-      if (userId && userRole !== 'client') {
-        const [u] = await pool.query('SELECT u.id, u.nombre, u.email, r.nombre as role_name, u.salon_id FROM users u LEFT JOIN roles r ON u.role_id = r.id WHERE u.id = ?', [userId]);
-        if (u.length === 0) {
-          if (sessionId) {
-            await pool.query('UPDATE user_sessions SET is_active = 0 WHERE id = ?', [sessionId]);
-          }
+      const [sessRows] = await pool.query('SELECT * FROM user_sessions WHERE id = ? LIMIT 1', [sessionId]);
+      if (sessRows.length === 0 || Number(sessRows[0].is_active) !== 1) {
+        return res.json({ valid: false, reason: 'terminated' });
+      }
+      const sess = sessRows[0];
+
+      if (userId && String(sess.user_id) !== String(userId)) {
+        return res.json({ valid: false, reason: 'terminated' });
+      }
+
+      if (userRole !== 'client' && sess.role !== 'client') {
+        const [u] = await pool.query(`
+          SELECT u.id, COALESCE(u.status, 'Activo') as status
+          FROM users u
+          WHERE u.id = ?
+          LIMIT 1
+        `, [sess.user_id]);
+        if (u.length === 0 || u[0].status === 'Inactivo') {
+          await pool.query('UPDATE user_sessions SET is_active = 0 WHERE id = ?', [sessionId]);
           return res.json({ valid: false, reason: 'user_deleted' });
         }
-
-        const userData = u[0];
-
-        if (sessionId) {
-          const [sess] = await pool.query('SELECT * FROM user_sessions WHERE id = ?', [sessionId]);
-          if (sess.length > 0) {
-            if (sess[0].is_active !== 1) {
-              return res.json({ valid: false, reason: 'terminated' });
-            }
-            await pool.query('UPDATE user_sessions SET last_activity = NOW(), ip_address = ?, device_info = ?, is_active = 1 WHERE id = ?', [clientIp, deviceInfo, sessionId]);
-            return res.json({ valid: true, sessionId });
-          }
-        }
-
-        const newSessionId = sessionId || ('sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9));
-        await pool.query(`
-          INSERT INTO user_sessions (id, user_id, user_name, role, salon_id, ip_address, user_agent, device_info, is_active, last_activity)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NOW())
-          ON DUPLICATE KEY UPDATE is_active = 1, last_activity = NOW(), ip_address = VALUES(ip_address), device_info = VALUES(device_info)
-        `, [newSessionId, userData.id, userData.nombre, userData.role_name || 'admin', userData.salon_id || null, clientIp, ua, deviceInfo]);
-
-        return res.json({ valid: true, sessionId: newSessionId });
-      }
-
-      if (userId && userRole === 'client') {
-        const [c] = await pool.query('SELECT id, nombre FROM clients WHERE id = ?', [userId]);
+      } else {
+        const [c] = await pool.query('SELECT id FROM clients WHERE id = ? LIMIT 1', [sess.user_id]);
         if (c.length === 0) {
+          await pool.query('UPDATE user_sessions SET is_active = 0 WHERE id = ?', [sessionId]);
           return res.json({ valid: false, reason: 'user_deleted' });
         }
-        const clientData = c[0];
-        const newSessionId = sessionId || ('sess_cli_' + Date.now() + '_' + Math.random().toString(36).substring(2, 9));
-        await pool.query(`
-          INSERT INTO user_sessions (id, user_id, user_name, role, salon_id, ip_address, user_agent, device_info, is_active, last_activity)
-          VALUES (?, ?, ?, 'client', NULL, ?, ?, ?, 1, NOW())
-          ON DUPLICATE KEY UPDATE is_active = 1, last_activity = NOW(), ip_address = VALUES(ip_address), device_info = VALUES(device_info)
-        `, [newSessionId, clientData.id, clientData.nombre, clientIp, ua, deviceInfo]);
-        return res.json({ valid: true, sessionId: newSessionId });
       }
 
-      res.json({ valid: true });
+      await pool.query('UPDATE user_sessions SET last_activity = NOW(), ip_address = ?, device_info = ? WHERE id = ?', [clientIp, deviceInfo, sessionId]);
+      return res.json({ valid: true, sessionId });
     } catch (err) {
       console.error('[SESSION STATUS ERROR]:', err.message);
-      res.json({ valid: true });
+      return res.status(500).json({ valid: false, reason: 'server_error' });
     }
   });
 
@@ -526,7 +738,7 @@ function createAuthRouter(pool, helpers = {}) {
         return res.status(400).json({ error: 'La cuenta encontrada no tiene un correo electrónico asociado.' });
       }
 
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      const code = generateSecureOtp(6);
       const expiresAt = new Date(Date.now() + 3600000);
 
       await pool.query(
@@ -617,8 +829,12 @@ function createAuthRouter(pool, helpers = {}) {
       }
 
       const table = isClient ? 'clients' : 'users';
-      await pool.query(`UPDATE ${table} SET password = ? WHERE id = ?`, [newPassword, account.id]);
+      const passwordToStore = isClient ? newPassword : hashPassword(newPassword);
+      await pool.query(`UPDATE ${table} SET password = ? WHERE id = ?`, [passwordToStore, account.id]);
       await pool.query('UPDATE verification_codes SET is_used = 1 WHERE id = ?', [codeRecord.id]);
+      if (!isClient) {
+        await pool.query('UPDATE user_sessions SET is_active = 0 WHERE user_id = ?', [account.id]);
+      }
 
       res.json({ success: true, message: 'Contraseña actualizada con éxito.' });
     } catch (err) {
@@ -644,7 +860,7 @@ function createAuthRouter(pool, helpers = {}) {
         }
       }
 
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      const code = generateSecureOtp(6);
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
       const targetClientId = clientId || 'INVITADO';

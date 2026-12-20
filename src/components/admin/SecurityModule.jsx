@@ -162,6 +162,9 @@ export default function SecurityModule() {
         salon_id: userForm.salon_id ? parseInt(userForm.salon_id) : null,
         staff_id: userForm.staff_id ? parseInt(userForm.staff_id, 10) : null
       };
+      if (editingUser && !userForm.profile_photo) {
+        delete payload.profile_photo;
+      }
 
       await dataService.saveUser(payload);
       setShowUserModal(false);
@@ -240,17 +243,58 @@ export default function SecurityModule() {
     }));
   };
 
+  const handleToggleUserStatus = async (u) => {
+    if (String(u.id) === String(currentUser?.id)) {
+      alert('No puedes desactivar tu propia cuenta en sesión.');
+      return;
+    }
+    const isInactive = u.status === 'Inactivo';
+    const nextStatus = isInactive ? 'Activo' : 'Inactivo';
+    if (!window.confirm(`¿Deseas ${isInactive ? 'reactivar' : 'desactivar'} la cuenta de "${u.nombre}"?${!isInactive ? ' Sus sesiones activas se cerrarán de inmediato.' : ''}`)) {
+      return;
+    }
+    try {
+      await dataService.toggleUserStatus(u.id, nextStatus);
+      await loadAllSecurityData();
+      alert(`Cuenta ${nextStatus === 'Activo' ? 'reactivada' : 'desactivada'} correctamente.`);
+    } catch (err) {
+      alert('Error al cambiar estado del usuario: ' + err.message);
+    }
+  };
+
+  const handleDeleteRole = async (r) => {
+    if (!window.confirm(`¿Eliminar el rol "${r.nombre}"?`)) return;
+    try {
+      await dataService.deleteRole(r.id);
+      await loadAllSecurityData();
+      alert('Rol eliminado correctamente.');
+    } catch (err) {
+      alert('Error al eliminar rol: ' + err.message);
+    }
+  };
+
+  const normalizeRolePermissions = (rawPerms) => {
+    let parsed = {};
+    if (typeof rawPerms === 'string') {
+      try { parsed = JSON.parse(rawPerms); } catch { parsed = {}; }
+    } else if (rawPerms && typeof rawPerms === 'object') {
+      parsed = rawPerms;
+    }
+    const isAll = (Array.isArray(parsed) && parsed.includes('all')) || parsed?.all === true;
+    if (isAll) {
+      const expanded = { all: true };
+      permissionModules.forEach(m => m.perms.forEach(p => { expanded[p.key] = true; }));
+      return { permsObj: expanded, isAll: true };
+    }
+    return { permsObj: Array.isArray(parsed) ? {} : parsed, isAll: false };
+  };
+
   const startEditRole = (r) => {
     setEditingRole(r);
-    let perms = {};
-    if (typeof r.permisos === 'string') {
-      try { perms = JSON.parse(r.permisos); } catch (e) { perms = {}; }
-    } else if (typeof r.permisos === 'object' && r.permisos !== null) {
-      perms = r.permisos;
-    }
+    const { permsObj } = normalizeRolePermissions(r.permisos);
     setRoleForm({
       nombre: r.nombre || '',
-      permisos: perms
+      permisos: permsObj
     });
     setShowRoleModal(true);
   };
@@ -599,7 +643,19 @@ export default function SecurityModule() {
                             {u.nombre ? u.nombre.charAt(0).toUpperCase() : 'U'}
                           </div>
                           <div>
-                            <div style={{ fontWeight: 700, color: '#0f172a' }}>{u.nombre}</div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                              <span style={{ fontWeight: 700, color: u.status === 'Inactivo' ? '#64748b' : '#0f172a' }}>{u.nombre}</span>
+                              <span style={{
+                                fontSize: '0.68rem',
+                                padding: '0.12rem 0.45rem',
+                                borderRadius: '999px',
+                                fontWeight: 800,
+                                background: u.status === 'Inactivo' ? '#fee2e2' : '#dcfce7',
+                                color: u.status === 'Inactivo' ? '#991b1b' : '#166534'
+                              }}>
+                                {u.status === 'Inactivo' ? 'Inactivo' : 'Activo'}
+                              </span>
+                            </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.2rem', flexWrap: 'wrap' }}>
                               <span style={{ fontSize: '0.72rem', color: '#64748b' }}>ID: {u.id}</span>
                               {u.staff_nombre ? (
@@ -655,6 +711,22 @@ export default function SecurityModule() {
                       </td>
                       <td style={{ padding: '1rem 1.5rem', textAlign: 'right' }}>
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                          <button
+                            onClick={() => handleToggleUserStatus(u)}
+                            disabled={String(u.id) === String(currentUser?.id)}
+                            style={{
+                              padding: '0.5rem',
+                              borderRadius: '8px',
+                              border: u.status === 'Inactivo' ? '1px solid #bbf7d0' : '1px solid #fde68a',
+                              background: u.status === 'Inactivo' ? '#f0fdf4' : '#fffbeb',
+                              color: u.status === 'Inactivo' ? '#16a34a' : '#d97706',
+                              cursor: String(u.id) === String(currentUser?.id) ? 'not-allowed' : 'pointer',
+                              opacity: String(u.id) === String(currentUser?.id) ? 0.45 : 1
+                            }}
+                            title={u.status === 'Inactivo' ? 'Reactivar usuario' : 'Desactivar usuario'}
+                          >
+                            {u.status === 'Inactivo' ? <Unlock size={16} /> : <Lock size={16} />}
+                          </button>
                           <button
                             onClick={() => startEditUser(u)}
                             style={{
@@ -737,13 +809,8 @@ export default function SecurityModule() {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.5rem' }}>
             {roles.map(r => {
-              let perms = {};
-              if (typeof r.permisos === 'string') {
-                try { perms = JSON.parse(r.permisos); } catch (e) { perms = {}; }
-              } else if (typeof r.permisos === 'object' && r.permisos !== null) {
-                perms = r.permisos;
-              }
-              const activeCount = Object.values(perms).filter(Boolean).length;
+              const { permsObj: perms, isAll } = normalizeRolePermissions(r.permisos);
+              const activeCount = Object.keys(perms).filter(k => k !== 'all' && perms[k]).length;
 
               return (
                 <div key={r.id} style={{
@@ -768,25 +835,38 @@ export default function SecurityModule() {
                       }}>
                         {r.nombre}
                       </span>
-                      <span style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600 }}>
-                        {activeCount} permisos activos
+                      <span style={{ fontSize: '0.8rem', color: isAll ? '#15803d' : '#64748b', fontWeight: 700 }}>
+                        {isAll ? 'Acceso Total' : `${activeCount} permisos activos`}
                       </span>
                     </div>
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', marginBottom: '1.5rem' }}>
-                      {Object.keys(perms).map(k => perms[k] && (
-                        <span key={k} style={{
-                          background: '#f1f5f9',
-                          color: '#334155',
+                      {isAll ? (
+                        <span style={{
+                          background: '#dcfce7',
+                          color: '#166534',
                           fontSize: '0.75rem',
-                          fontWeight: 600,
-                          padding: '0.2rem 0.5rem',
+                          fontWeight: 700,
+                          padding: '0.25rem 0.6rem',
                           borderRadius: '6px'
                         }}>
-                          {k}
+                          Todos los módulos y privilegios de administración
                         </span>
-                      ))}
-                      {activeCount === 0 && (
+                      ) : (
+                        Object.keys(perms).map(k => k !== 'all' && perms[k] && (
+                          <span key={k} style={{
+                            background: '#f1f5f9',
+                            color: '#334155',
+                            fontSize: '0.75rem',
+                            fontWeight: 600,
+                            padding: '0.2rem 0.5rem',
+                            borderRadius: '6px'
+                          }}>
+                            {k}
+                          </span>
+                        ))
+                      )}
+                      {!isAll && activeCount === 0 && (
                         <span style={{ color: '#94a3b8', fontSize: '0.8rem', fontStyle: 'italic' }}>Sin permisos específicos asignados</span>
                       )}
                     </div>
@@ -814,6 +894,22 @@ export default function SecurityModule() {
                       <Sliders size={15} color="#d4af37" />
                       <span>Configurar Permisos</span>
                     </button>
+                    {String(r.id) !== '1' && String(r.nombre || '').toLowerCase() !== 'administrador' && (
+                      <button
+                        onClick={() => handleDeleteRole(r)}
+                        style={{
+                          padding: '0.65rem 0.75rem',
+                          borderRadius: '8px',
+                          border: '1px solid #fee2e2',
+                          background: '#fff1f2',
+                          color: '#ef4444',
+                          cursor: 'pointer'
+                        }}
+                        title="Eliminar rol"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
                   </div>
                 </div>
               );

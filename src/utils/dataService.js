@@ -1,5 +1,36 @@
 const API_URL = '/api';
 
+// Inyección automática de headers de sesión en todas las llamadas a /api
+const nativeFetch = globalThis.fetch.bind(globalThis);
+const getAuthHeaders = () => {
+  try {
+    if (typeof window === 'undefined') return {};
+    const saved = window.localStorage.getItem('salon_pro_user');
+    if (!saved) return {};
+    const u = JSON.parse(saved);
+    const headers = {};
+    if (u?.sessionId) headers['x-session-id'] = String(u.sessionId);
+    if (u?.id) headers['x-user-id'] = String(u.id);
+    if (u?.role) headers['x-user-role'] = String(u.role);
+    if (u?.nombre || u?.name) headers['x-user-name'] = String(u.nombre || u.name);
+    return headers;
+  } catch {
+    return {};
+  }
+};
+const fetch = (url, options = {}) => {
+  if (typeof url === 'string' && url.startsWith('/api')) {
+    return nativeFetch(url, {
+      ...options,
+      headers: {
+        ...getAuthHeaders(),
+        ...(options.headers || {})
+      }
+    });
+  }
+  return nativeFetch(url, options);
+};
+
 // In-memory cache for plans catalog (CL-12)
 let _plansCache = null;
 let _plansCacheExpiry = 0;
@@ -1482,16 +1513,23 @@ export const dataService = {
   },
 
   saveRole: async (role) => {
-    try {
-      const method = role.id ? 'PUT' : 'POST';
-      const url = role.id ? `${API_URL}/roles/${role.id}` : `${API_URL}/roles`;
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(role)
-      });
-      return await res.json();
-    } catch (e) { console.error(e); }
+    const method = role.id ? 'PUT' : 'POST';
+    const url = role.id ? `${API_URL}/roles/${role.id}` : `${API_URL}/roles`;
+    const res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(role)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Error del servidor (${res.status})`);
+    return data;
+  },
+
+  deleteRole: async (id) => {
+    const res = await fetch(`${API_URL}/roles/${id}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Error del servidor (${res.status})`);
+    return data;
   },
 
   getUsers: async () => {
@@ -1502,23 +1540,34 @@ export const dataService = {
   },
 
   saveUser: async (user) => {
-    try {
-      const method = user.id ? 'PUT' : 'POST';
-      const url = user.id ? `${API_URL}/users/${user.id}` : `${API_URL}/users`;
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user)
-      });
-      return await res.json();
-    } catch (e) { console.error(e); }
+    const method = user.id ? 'PUT' : 'POST';
+    const url = user.id ? `${API_URL}/users/${user.id}` : `${API_URL}/users`;
+    const res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(user)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Error del servidor (${res.status})`);
+    return data;
+  },
+
+  toggleUserStatus: async (id, status) => {
+    const res = await fetch(`${API_URL}/users/${id}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Error del servidor (${res.status})`);
+    return data;
   },
 
   deleteUser: async (id) => {
-    try {
-      const res = await fetch(`${API_URL}/users/${id}`, { method: 'DELETE' });
-      return await res.json();
-    } catch (e) { console.error(e); }
+    const res = await fetch(`${API_URL}/users/${id}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Error del servidor (${res.status})`);
+    return data;
   },
 
   // CardNet Specific Methods
