@@ -2003,7 +2003,8 @@ export const BusinessIntelligence = ({ standalone = true }) => {
                 }
 
                 return breakdownItems.map((item, idx) => {
-                  const isLoan = item.concept.toLowerCase().includes('préstamo') || item.concept.toLowerCase().includes('prestamo');
+                  const conceptLower = String(item.concept || '').toLowerCase();
+                  const isLoan = conceptLower.includes('préstamo') || conceptLower.includes('prestamo') || conceptLower.includes('07 - gastos financieros');
                   const hasLoanBreakdown = isLoan && reportData?.loans_detail && (
                     Number(reportData.loans_detail.total_capital || 0) > 0 ||
                     Number(reportData.loans_detail.total_interest || 0) > 0
@@ -2021,10 +2022,11 @@ export const BusinessIntelligence = ({ standalone = true }) => {
                     >
                       {/* Nombre del Concepto */}
                       <div style={{
-                        width: '180px',
-                        fontSize: '0.92rem',
+                        width: '290px',
+                        fontSize: '0.88rem',
                         fontWeight: 600,
                         color: '#1e293b',
+                        lineHeight: 1.3,
                         flexShrink: 0
                       }}>
                         <div>{item.concept}</div>
@@ -2061,20 +2063,20 @@ export const BusinessIntelligence = ({ standalone = true }) => {
                       <div style={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: '2.5rem',
-                        fontSize: '0.92rem',
+                        gap: '1rem',
+                        fontSize: '0.9rem',
                         flexShrink: 0
                       }}>
                         <span style={{
-                          width: '120px',
+                          width: '125px',
                           textAlign: 'right',
                           fontWeight: 700,
                           color: '#0f172a'
                         }}>
-                          RD$ {(item.amount || 0).toLocaleString('es-DO')}
+                          RD$ {(item.amount || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
                         <span style={{
-                          width: '120px',
+                          width: '58px',
                           textAlign: 'right',
                           fontWeight: 500,
                           color: '#64748b'
