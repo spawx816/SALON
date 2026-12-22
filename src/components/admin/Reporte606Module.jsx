@@ -398,7 +398,7 @@ export default function Reporte606Module() {
       // =========================================================================
       // HOJA 2: RESUMEN EJECUTIVO DE COMPRAS Y PROVEEDORES
       // =========================================================================
-      const summaryHeaders = ['ID', 'Fecha', 'Proveedor', 'RNC/Cédula', 'NCF', 'Clasificación', 'Subtotal', 'ITBIS', 'Total', 'Estado'];
+      const summaryHeaders = ['ID', 'Fecha', 'Proveedor', 'RNC/Cédula', 'NCF', 'Clasificación', 'Subtotal', 'ITBIS Facturado', 'ITBIS al Costo', 'ITBIS por Adelantar', 'Total', 'Estado'];
       const summaryRows = reportData.records.map(r => [
         r.id,
         r.fecha_factura,
@@ -408,6 +408,8 @@ export default function Reporte606Module() {
         r.clasificacion_gasto,
         Number(r.total_facturado || 0),
         Number(r.itbis_facturado || 0),
+        Number(r.itbis_costo || 0),
+        Number(r.itbis_adelantar || 0),
         Number(r.total_facturado || 0) + Number(r.itbis_facturado || 0),
         r.estado
       ]);
@@ -454,16 +456,35 @@ export default function Reporte606Module() {
     <div style={{ padding: '1.5rem 2rem 3rem 2rem', maxWidth: '1200px', margin: '0 auto', background: '#f8fafc', minHeight: '100vh' }}>
       
       {/* 1. Header principal */}
-      <div style={{ marginBottom: '1.75rem' }}>
-        <h1 style={{ fontSize: '1.85rem', fontWeight: 900, color: '#09090b', margin: '0 0 0.25rem 0', letterSpacing: '-0.02em' }}>
-          Reporte 606
-        </h1>
-        <p style={{ fontSize: '0.95rem', fontWeight: 600, color: '#475569', margin: '0 0 0.2rem 0' }}>
-          Registro sencillo. Información organizada.
-        </p>
-        <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 500 }}>
-          Normas Generales 07-2018 y 05-2019 · DGII República Dominicana
-        </span>
+      <div style={{ marginBottom: '1.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
+        <div>
+          <h1 style={{ fontSize: '1.85rem', fontWeight: 900, color: '#09090b', margin: '0 0 0.25rem 0', letterSpacing: '-0.02em' }}>
+            Reporte 606
+          </h1>
+          <p style={{ fontSize: '0.95rem', fontWeight: 600, color: '#475569', margin: '0 0 0.2rem 0' }}>
+            Registro sencillo. Información organizada.
+          </p>
+          <span style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 500 }}>
+            Normas Generales 07-2018 y 05-2019 · DGII República Dominicana
+          </span>
+        </div>
+        <div
+          title="Este comportamiento se sincroniza automáticamente con el Régimen Fiscal configurado en el módulo de ITBIS / IT-1."
+          style={{
+            padding: '0.45rem 0.9rem',
+            borderRadius: '999px',
+            fontSize: '0.78rem',
+            fontWeight: 800,
+            background: (reportData.header?.regimen || 'exento') === 'gravado' ? '#dbeafe' : '#ccfbf1',
+            color: (reportData.header?.regimen || 'exento') === 'gravado' ? '#1e40af' : '#0f766e',
+            border: (reportData.header?.regimen || 'exento') === 'gravado' ? '1px solid #93c5fd' : '1px solid #5eead4',
+            cursor: 'help'
+          }}
+        >
+          {(reportData.header?.regimen || 'exento') === 'gravado'
+            ? 'Régimen Gravado · ITBIS por adelantar'
+            : 'Régimen Exento · ITBIS llevado al costo'}
+        </div>
       </div>
 
       {/* 2. CARD TOP: Nueva factura */}

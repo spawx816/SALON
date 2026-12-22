@@ -55,6 +55,47 @@ function createDgii606Router(pool) {
     } catch (_) {}
   };
 
+  // Obtener régimen fiscal activo configurado en el menú de ITBIS / IT-1 ('exento' | 'gravado')
+  const getActiveItbisRegimen = async () => {
+    try {
+      const [rows] = await pool.query(`SELECT regimen FROM dgii_it1_settings WHERE id = 1 LIMIT 1`);
+      return rows.length > 0 && String(rows[0].regimen || '').toLowerCase() === 'gravado'
+        ? 'gravado'
+        : 'exento';
+    } catch {
+      return 'exento';
+    }
+  };
+
+  // Derivar ITBIS llevado al costo vs ITBIS por adelantar según el régimen fiscal activo
+  const applyRegimenToItbis = (row, regimen) => {
+    const itbisFacturado = Number(row.itbis_facturado || 0);
+    const itbisRetenido = Number(row.itbis_retenido || 0);
+
+    if (regimen === 'exento') {
+      return {
+        ...row,
+        itbis_proporcionalidad: 0,
+        itbis_costo: itbisFacturado,
+        itbis_adelantar: 0
+      };
+    }
+
+    const itbisProporcionalidad = Number(row.itbis_proporcionalidad || 0);
+    const rawCosto = Number(row.itbis_costo || 0);
+    const rawAdelantar = Number(row.itbis_adelantar || 0);
+    const itbisAdelantar = (rawCosto === 0 && rawAdelantar === 0 && itbisFacturado > 0)
+      ? Math.max(0, Number((itbisFacturado - itbisRetenido - itbisProporcionalidad).toFixed(2)))
+      : rawAdelantar;
+
+    return {
+      ...row,
+      itbis_proporcionalidad: itbisProporcionalidad,
+      itbis_costo: rawCosto,
+      itbis_adelantar: itbisAdelantar
+    };
+  };
+
   // Helper para derivar el período fiscal YYYYMM de forma estricta a partir de fecha_factura
   const derivePeriodoFromDate = (fechaStr, fallbackPeriodo = '') => {
     const clean = String(fechaStr || '').trim().replace(/\//g, '-');
@@ -166,10 +207,13 @@ function createDgii606Router(pool) {
       query += ` ORDER BY fecha_factura DESC, id DESC`;
 
       const [records] = await pool.query(query, params);
+      const regimen = await getActiveItbisRegimen();
 
       let total_facturado = 0;
       let total_itbis = 0;
       let total_itbis_retenido = 0;
+      let total_itbis_costo = 0;
+      let total_itbis_adelantar = 0;
       let total_isr_retenido = 0;
       let total_monto_servicios = 0;
       let total_monto_bienes = 0;
@@ -179,21 +223,24 @@ function createDgii606Router(pool) {
       let facturas_por_revisar = 0;
 
       const formattedRecords = records.map(r => {
-        const compliance = evaluateInvoiceCompliance(r);
+        const eff = applyRegimenToItbis(r, regimen);
+        const compliance = evaluateInvoiceCompliance(eff);
         if (compliance.estado === 'Revisar') facturas_por_revisar++;
 
-        total_facturado += Number(r.total_facturado || 0);
-        total_itbis += Number(r.itbis_facturado || 0);
-        total_itbis_retenido += Number(r.itbis_retenido || 0);
-        total_isr_retenido += Number(r.isr_retenido || 0);
-        total_monto_servicios += Number(r.monto_servicios || 0);
-        total_monto_bienes += Number(r.monto_bienes || 0);
-        total_isc += Number(r.isc || 0);
-        total_otros_impuestos += Number(r.otros_impuestos || 0);
-        total_propina_legal += Number(r.propina_legal || 0);
+        total_facturado += Number(eff.total_facturado || 0);
+        total_itbis += Number(eff.itbis_facturado || 0);
+        total_itbis_retenido += Number(eff.itbis_retenido || 0);
+        total_itbis_costo += Number(eff.itbis_costo || 0);
+        total_itbis_adelantar += Number(eff.itbis_adelantar || 0);
+        total_isr_retenido += Number(eff.isr_retenido || 0);
+        total_monto_servicios += Number(eff.monto_servicios || 0);
+        total_monto_bienes += Number(eff.monto_bienes || 0);
+        total_isc += Number(eff.isc || 0);
+        total_otros_impuestos += Number(eff.otros_impuestos || 0);
+        total_propina_legal += Number(eff.propina_legal || 0);
 
         return {
-          ...r,
+          ...eff,
           estado: compliance.estado,
           errores_validacion: compliance.errores
         };
@@ -205,6 +252,7 @@ function createDgii606Router(pool) {
           empresa: 'ETEREAS SRL',
           rnc: '131917038',
           periodo,
+          regimen,
           cantidad_registros: records.length,
           facturas_por_revisar,
           fecha_impresion: new Date().toLocaleDateString('es-DO')
@@ -214,6 +262,8 @@ function createDgii606Router(pool) {
           total_facturado,
           total_itbis,
           total_itbis_retenido,
+          total_itbis_costo,
+          total_itbis_adelantar,
           total_isr_retenido,
           total_monto_servicios,
           total_monto_bienes,
@@ -309,9 +359,21 @@ function createDgii606Router(pool) {
       const isc = Number(data.isc || 0);
       const otrosImpuestos = Number(data.otros_impuestos || 0);
       const propinaLegal = Number(data.propina_legal || 0);
-      const itbisProporcionalidad = Number(data.itbis_proporcionalidad || 0);
-      const itbisCosto = Number(data.itbis_costo || 0);
-      const itbisAdelantar = Number(data.itbis_adelantar || Math.max(0, itbisFacturado - itbisRetenido - itbisCosto));
+      const regimen = await getActiveItbisRegimen();
+      let itbisProporcionalidad = 0;
+      let itbisCosto = 0;
+      let itbisAdelantar = 0;
+      if (regimen === 'exento') {
+        itbisProporcionalidad = 0;
+        itbisCosto = itbisFacturado;
+        itbisAdelantar = 0;
+      } else {
+        itbisProporcionalidad = Number(data.itbis_proporcionalidad || 0);
+        itbisCosto = Number(data.itbis_costo || 0);
+        itbisAdelantar = (data.itbis_adelantar !== undefined && data.itbis_adelantar !== '' && Number(data.itbis_adelantar) > 0)
+          ? Number(data.itbis_adelantar)
+          : Math.max(0, Number((itbisFacturado - itbisRetenido - itbisCosto - itbisProporcionalidad).toFixed(2)));
+      }
       const itbisPercibido = Number(data.itbis_percibido || 0);
       const isrPercibido = Number(data.isr_percibido || 0);
 
@@ -390,8 +452,21 @@ function createDgii606Router(pool) {
       const itbisFacturado = Number(data.itbis_facturado || 0);
       const itbisRetenido = Number(data.itbis_retenido || 0);
       const isrRetenido = Number(data.isr_retenido || 0);
-      const itbisCosto = Number(data.itbis_costo || 0);
-      const itbisAdelantar = Number(data.itbis_adelantar || Math.max(0, itbisFacturado - itbisRetenido - itbisCosto));
+      const regimen = await getActiveItbisRegimen();
+      let itbisProporcionalidad = 0;
+      let itbisCosto = 0;
+      let itbisAdelantar = 0;
+      if (regimen === 'exento') {
+        itbisProporcionalidad = 0;
+        itbisCosto = itbisFacturado;
+        itbisAdelantar = 0;
+      } else {
+        itbisProporcionalidad = Number(data.itbis_proporcionalidad || 0);
+        itbisCosto = Number(data.itbis_costo || 0);
+        itbisAdelantar = (data.itbis_adelantar !== undefined && data.itbis_adelantar !== '' && Number(data.itbis_adelantar) > 0)
+          ? Number(data.itbis_adelantar)
+          : Math.max(0, Number((itbisFacturado - itbisRetenido - itbisCosto - itbisProporcionalidad).toFixed(2)));
+      }
 
       const [existingRows] = await pool.query(`SELECT fecha_factura, periodo FROM dgii_606_purchases WHERE id = ? LIMIT 1`, [id]);
       if (existingRows.length === 0) {
@@ -432,7 +507,7 @@ function createDgii606Router(pool) {
           total_facturado = ?,
           itbis_facturado = ?,
           itbis_retenido = ?,
-          itbis_proporcionalidad = COALESCE(?, itbis_proporcionalidad),
+          itbis_proporcionalidad = ?,
           itbis_costo = ?,
           itbis_adelantar = ?,
           itbis_percibido = COALESCE(?, itbis_percibido),
@@ -451,7 +526,7 @@ function createDgii606Router(pool) {
         periodo, cleanRnc || null, tipoId, data.tipo_bienes_servicios, data.proveedor,
         cleanNcf || null, data.ncf_modificado, fechaFactura, fechaPago, tipoCompra,
         data.clasificacion_gasto, montoServicios, montoBienes, totalFacturado,
-        itbisFacturado, itbisRetenido, data.itbis_proporcionalidad, itbisCosto,
+        itbisFacturado, itbisRetenido, itbisProporcionalidad, itbisCosto,
         itbisAdelantar, data.itbis_percibido, data.tipo_retencion_isr, isrRetenido,
         data.isr_percibido, data.isc, data.otros_impuestos, data.propina_legal, data.forma_pago,
         compliance.estado, JSON.stringify(compliance.errores), data.notas, id
@@ -532,6 +607,7 @@ function createDgii606Router(pool) {
         WHERE periodo = ? 
         ORDER BY fecha_factura ASC, id ASC
       `, [periodo]);
+      const regimen = await getActiveItbisRegimen();
 
       const rncEmpresa = '131917038'; // RNC Oficial de ETEREAS SRL / Plan Beauty RD
       const cantidad = records.length;
@@ -540,15 +616,16 @@ function createDgii606Router(pool) {
       let txtContent = `606|${rncEmpresa}|${periodo}|${cantidad}\r\n`;
 
       records.forEach(r => {
-        const cleanRnc = String(r.rnc_cedula || '').replace(/\D/g, '');
-        const tipoId = r.tipo_id || computeTipoId(cleanRnc);
-        const tipoBienesServicios = String(r.tipo_bienes_servicios || '02').padStart(2, '0');
-        const ncf = String(r.ncf || '').trim().toUpperCase();
-        const ncfModificado = String(r.ncf_modificado || '').trim().toUpperCase();
+        const eff = applyRegimenToItbis(r, regimen);
+        const cleanRnc = String(eff.rnc_cedula || '').replace(/\D/g, '');
+        const tipoId = eff.tipo_id || computeTipoId(cleanRnc);
+        const tipoBienesServicios = String(eff.tipo_bienes_servicios || '02').padStart(2, '0');
+        const ncf = String(eff.ncf || '').trim().toUpperCase();
+        const ncfModificado = String(eff.ncf_modificado || '').trim().toUpperCase();
 
         // Formato fechas YYYYMMDD
-        const fComp = String(r.fecha_factura || '').replace(/-/g, '').slice(0, 8);
-        const fPago = r.fecha_pago ? String(r.fecha_pago).replace(/-/g, '').slice(0, 8) : '';
+        const fComp = String(eff.fecha_factura || '').replace(/-/g, '').slice(0, 8);
+        const fPago = eff.fecha_pago ? String(eff.fecha_pago).replace(/-/g, '').slice(0, 8) : '';
 
         // Formateo numérico a 2 decimales sin comas
         const fmt = (val) => Number(val || 0).toFixed(2);
@@ -561,22 +638,22 @@ function createDgii606Router(pool) {
           ncfModificado,
           fComp,
           fPago,
-          fmt(r.monto_servicios),
-          fmt(r.monto_bienes),
-          fmt(r.total_facturado),
-          fmt(r.itbis_facturado),
-          fmt(r.itbis_retenido),
-          fmt(r.itbis_proporcionalidad),
-          fmt(r.itbis_costo),
-          fmt(r.itbis_adelantar),
-          fmt(r.itbis_percibido),
-          r.tipo_retencion_isr ? String(r.tipo_retencion_isr).padStart(2, '0') : '',
-          fmt(r.isr_retenido),
-          fmt(r.isr_percibido),
-          fmt(r.isc),
-          fmt(r.otros_impuestos),
-          fmt(r.propina_legal),
-          String(r.forma_pago || '02').padStart(2, '0')
+          fmt(eff.monto_servicios),
+          fmt(eff.monto_bienes),
+          fmt(eff.total_facturado),
+          fmt(eff.itbis_facturado),
+          fmt(eff.itbis_retenido),
+          fmt(eff.itbis_proporcionalidad),
+          fmt(eff.itbis_costo),
+          fmt(eff.itbis_adelantar),
+          fmt(eff.itbis_percibido),
+          eff.tipo_retencion_isr ? String(eff.tipo_retencion_isr).padStart(2, '0') : '',
+          fmt(eff.isr_retenido),
+          fmt(eff.isr_percibido),
+          fmt(eff.isc),
+          fmt(eff.otros_impuestos),
+          fmt(eff.propina_legal),
+          String(eff.forma_pago || '02').padStart(2, '0')
         ];
 
         txtContent += rowFields.join('|') + '\r\n';

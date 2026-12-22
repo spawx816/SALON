@@ -1589,13 +1589,37 @@ router.post('/it1/settings', async (req, res) => {
       [validRegimen, validTasa]
     );
 
+    // Sincronizar automáticamente el tratamiento de ITBIS en el Reporte 606
+    let updated606Count = 0;
+    try {
+      if (validRegimen === 'exento') {
+        const [uRes] = await pool.query(`
+          UPDATE dgii_606_purchases
+          SET itbis_costo = itbis_facturado,
+              itbis_adelantar = 0,
+              itbis_proporcionalidad = 0
+        `);
+        updated606Count = uRes.affectedRows || 0;
+      } else {
+        const [uRes] = await pool.query(`
+          UPDATE dgii_606_purchases
+          SET itbis_costo = 0,
+              itbis_adelantar = GREATEST(0, ROUND(itbis_facturado - COALESCE(itbis_retenido, 0) - COALESCE(itbis_proporcionalidad, 0), 2))
+        `);
+        updated606Count = uRes.affectedRows || 0;
+      }
+    } catch (syncErr) {
+      console.warn('[DGII IT-1 -> 606 SYNC WARN]:', syncErr.message);
+    }
+
     res.json({
       success: true,
       regimen: validRegimen,
       tasa_itbis: validTasa,
+      updated606Count,
       message: validRegimen === 'exento'
-        ? 'Configuración actualizada: Empresa en Régimen Exento (Servicios exentos de ITBIS).'
-        : 'Configuración actualizada: Empresa en Régimen Gravado (Genera ITBIS en ventas).'
+        ? 'Configuración actualizada: Empresa en Régimen Exento. IT-1 y Reporte 606 ahora llevan el ITBIS al costo.'
+        : 'Configuración actualizada: Empresa en Régimen Gravado. IT-1 y Reporte 606 ahora tratan el ITBIS como adelantable.'
     });
   } catch (err) {
     console.error('[DGII IT-1 SETTINGS ERROR]:', err);
