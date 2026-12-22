@@ -21,6 +21,80 @@ const format12h = (timeStr) => {
   return `${hours}:${minutes} ${ampm}`;
 };
 
+const getStatusBadge = (status) => {
+  if (status === 'Activo') return { bg: '#dcfce7', color: '#16a34a', label: 'Activo' };
+  if (status === 'Licencia') return { bg: '#fef3c7', color: '#d97706', label: 'En Licencia' };
+  if (status === 'Vacaciones') return { bg: '#dbeafe', color: '#2563eb', label: 'En Vacaciones' };
+  return { bg: '#fee2e2', color: '#ef4444', label: 'Baja / Renuncia' };
+};
+
+const compressImageToBase64 = (file, maxSize = 480, quality = 0.82) =>
+  new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve(null);
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onerror = () => resolve(ev.target.result);
+      img.onload = () => {
+        try {
+          let { width, height } = img;
+          if (width > maxSize || height > maxSize) {
+            if (width >= height) {
+              height = Math.round((height * maxSize) / width);
+              width = maxSize;
+            } else {
+              width = Math.round((width * maxSize) / height);
+              height = maxSize;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch (err) {
+          resolve(ev.target.result);
+        }
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+
+const DEFAULT_DAILY_SCHEDULES = {
+  Lunes: { active: true, entrada: '08:00', salida: '18:00' },
+  Martes: { active: true, entrada: '08:00', salida: '18:00' },
+  Miércoles: { active: true, entrada: '08:00', salida: '18:00' },
+  Jueves: { active: true, entrada: '08:00', salida: '18:00' },
+  Viernes: { active: true, entrada: '08:00', salida: '18:00' },
+  Sábado: { active: true, entrada: '08:00', salida: '18:00' },
+  Domingo: { active: false, entrada: '08:00', salida: '18:00' }
+};
+
+const createEmptyStaffForm = () => ({
+  nombre: '',
+  cedula: '',
+  contacto: '',
+  posicion: '',
+  email: '',
+  direccion: '',
+  localidad: '',
+  salon_id: '',
+  commission_scheme_id: '',
+  fecha_entrada: new Date().toISOString().split('T')[0],
+  fecha_salida: '',
+  motivo_salida: '',
+  status: 'Activo',
+  profile_photo: null,
+  hora_entrada: '08:00',
+  hora_salida: '18:00',
+  dias_laborables: 'Lunes,Martes,Miércoles,Jueves,Viernes,Sábado',
+  tolerancia_minutos: 15,
+  tipo_salario: 'fijo_mas_comision',
+  salario_base: 20000
+});
+
 const RoleManagement = () => {
   const navigate = useNavigate();
   const [staff, setStaff] = useState([]);
@@ -35,26 +109,23 @@ const RoleManagement = () => {
   const [positionSaving, setPositionSaving] = useState(false);
   const [positionError, setPositionError] = useState('');
   
-  const [newStaff, setNewStaff] = useState({ 
-    nombre: '', cedula: '', contacto: '', posicion: '', email: '',
-    direccion: '', localidad: '', salon_id: '', commission_scheme_id: '', fecha_entrada: new Date().toISOString().split('T')[0],
-    profile_photo: null, hora_entrada: '', hora_salida: '', dias_laborables: '', tolerancia_minutos: 15,
-    tipo_salario: 'fijo_mas_comision', salario_base: 20000
-  });
+  const [newStaff, setNewStaff] = useState(() => createEmptyStaffForm());
   const [editingStaff, setEditingStaff] = useState(null);
   const [staffSaving, setStaffSaving] = useState(false);
   const [selectedStaffDetail, setSelectedStaffDetail] = useState(null);
 
   const [scheduleMode, setScheduleMode] = useState('general'); // 'general' o 'daily'
-  const [dailySchedules, setDailySchedules] = useState({
-    Lunes: { active: false, entrada: '08:00', salida: '18:00' },
-    Martes: { active: false, entrada: '08:00', salida: '18:00' },
-    Miércoles: { active: false, entrada: '08:00', salida: '18:00' },
-    Jueves: { active: false, entrada: '08:00', salida: '18:00' },
-    Viernes: { active: false, entrada: '08:00', salida: '18:00' },
-    Sábado: { active: false, entrada: '08:00', salida: '18:00' },
-    Domingo: { active: false, entrada: '08:00', salida: '18:00' }
-  });
+  const [dailySchedules, setDailySchedules] = useState(() => ({ ...DEFAULT_DAILY_SCHEDULES }));
+
+  const openNewStaffModal = () => {
+    setEditingStaff(null);
+    setNewStaff(createEmptyStaffForm());
+    setScheduleMode('general');
+    setDailySchedules(
+      Object.fromEntries(Object.entries(DEFAULT_DAILY_SCHEDULES).map(([k, v]) => [k, { ...v }]))
+    );
+    setShowStaffForm(true);
+  };
 
   // RRHH UI States
   const [showStaffForm, setShowStaffForm] = useState(false);
@@ -224,21 +295,10 @@ const RoleManagement = () => {
         await loadData();
         setShowStaffForm(false);
         setEditingStaff(null);
-        setNewStaff({ 
-          nombre: '', cedula: '', contacto: '', posicion: '', email: '',
-          direccion: '', localidad: '', salon_id: '', commission_scheme_id: '', fecha_entrada: new Date().toISOString().split('T')[0],
-          profile_photo: null, hora_entrada: '', hora_salida: '', dias_laborables: '', tolerancia_minutos: 15,
-          tipo_salario: 'fijo_mas_comision', salario_base: 20000
-        });
-        setDailySchedules({
-          Lunes: { active: false, entrada: '08:00', salida: '18:00' },
-          Martes: { active: false, entrada: '08:00', salida: '18:00' },
-          Miércoles: { active: false, entrada: '08:00', salida: '18:00' },
-          Jueves: { active: false, entrada: '08:00', salida: '18:00' },
-          Viernes: { active: false, entrada: '08:00', salida: '18:00' },
-          Sábado: { active: false, entrada: '08:00', salida: '18:00' },
-          Domingo: { active: false, entrada: '08:00', salida: '18:00' }
-        });
+        setNewStaff(createEmptyStaffForm());
+        setDailySchedules(
+          Object.fromEntries(Object.entries(DEFAULT_DAILY_SCHEDULES).map(([k, v]) => [k, { ...v }]))
+        );
         setScheduleMode('general');
         alert(editingStaff ? 'Personal actualizado correctamente' : 'Personal registrado correctamente');
       } else {
@@ -306,7 +366,8 @@ const RoleManagement = () => {
       commission_scheme_id: member.commission_scheme_id || '',
       fecha_entrada: member.fecha_entrada ? new Date(member.fecha_entrada).toISOString().split('T')[0] : '',
       fecha_salida: member.fecha_salida ? new Date(member.fecha_salida).toISOString().split('T')[0] : '',
-      status: member.status,
+      motivo_salida: member.motivo_salida || '',
+      status: member.status || 'Activo',
       profile_photo: member.profile_photo || null,
       hora_entrada: member.hora_entrada || '',
       hora_salida: member.hora_salida || '',
@@ -334,8 +395,8 @@ const RoleManagement = () => {
   });
 
   const handleExportStaff = () => {
-    if (!staff || staff.length === 0) {
-      alert("No hay personal para exportar.");
+    if (!filteredStaff || filteredStaff.length === 0) {
+      alert("No hay personal para exportar con los filtros actuales.");
       return;
     }
 
@@ -345,16 +406,21 @@ const RoleManagement = () => {
       "Cédula / Identificación",
       "Cargo / Posición",
       "Contacto / Teléfono",
+      "Email",
       "Dirección Residencial",
       "Localidad / Sucursal",
+      "Modalidad Salarial",
+      "Salario Base (RD$)",
+      "Esquema de Comisión",
       "Fecha de Ingreso",
       "Fecha de Salida",
+      "Motivo de Salida",
       "Estado Laboral"
     ];
 
-    const rows = staff.map(member => {
+    const rows = filteredStaff.map(member => {
       const entryDate = member.fecha_entrada ? new Date(member.fecha_entrada) : null;
-      const formattedEntry = entryDate 
+      const formattedEntry = entryDate
         ? `${entryDate.getFullYear()}-${String(entryDate.getMonth() + 1).padStart(2, '0')}-${String(entryDate.getDate()).padStart(2, '0')}`
         : 'N/A';
 
@@ -364,6 +430,10 @@ const RoleManagement = () => {
         : 'N/A';
 
       const sucursalName = salons.find(s => String(s.id) === String(member.salon_id))?.name || member.localidad || 'Global / Sin asignar';
+      const schemeName = schemes.find(sch => String(sch.id) === String(member.commission_scheme_id))?.nombre || 'Sin asignar';
+      const modalidad = member.tipo_salario === 'comision_pura'
+        ? 'Solo Comisiones'
+        : (member.tipo_salario === 'fijo_puro' ? 'Salario Fijo' : 'Fijo + Comisiones');
 
       return [
         member.id,
@@ -371,11 +441,16 @@ const RoleManagement = () => {
         member.cedula,
         member.posicion || 'Sin cargo',
         member.contacto || 'N/A',
+        member.email || 'Sin email',
         member.direccion || 'N/A',
         sucursalName,
+        modalidad,
+        member.tipo_salario === 'comision_pura' ? '0.00' : Number(member.salario_base || 0).toFixed(2),
+        schemeName,
         formattedEntry,
         formattedExit,
-        member.status || 'Activo'
+        member.motivo_salida || '',
+        getStatusBadge(member.status).label
       ];
     });
 
@@ -637,15 +712,7 @@ const RoleManagement = () => {
 
         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <button
-            onClick={() => {
-              setEditingStaff(null);
-              setNewStaff({
-                nombre: '', cedula: '', contacto: '', posicion: '', email: '',
-                direccion: '', localidad: '', salon_id: '', commission_scheme_id: '', fecha_entrada: new Date().toISOString().split('T')[0],
-                profile_photo: null, hora_entrada: '08:00', hora_salida: '18:00', dias_laborables: 'Lunes,Martes,Miércoles,Jueves,Viernes,Sábado', tolerancia_minutos: 15
-              });
-              setShowStaffForm(true);
-            }}
+            onClick={openNewStaffModal}
             className="btn-primary"
             style={{
               background: '#d4af37',
@@ -881,9 +948,20 @@ const RoleManagement = () => {
                           value={newStaff.status} onChange={e => setNewStaff({...newStaff, status: e.target.value})}
                         >
                           <option value="Activo">Activo</option>
-                          <option value="Inactivo">Baja / Renuncia</option>
+                          <option value="Vacaciones">En Vacaciones</option>
                           <option value="Licencia">En Licencia</option>
+                          <option value="Inactivo">Baja / Renuncia</option>
                         </select>
+                      </div>
+                      <div className="input-group" style={{ marginTop: '1rem' }}>
+                        <label>Motivo de Salida / Observación (Opcional)</label>
+                        <input
+                          type="text"
+                          className="input-field"
+                          placeholder="Ej: Renuncia voluntaria, término de contrato..."
+                          value={newStaff.motivo_salida || ''}
+                          onChange={e => setNewStaff({ ...newStaff, motivo_salida: e.target.value })}
+                        />
                       </div>
                     </div>
                   )}
@@ -905,20 +983,31 @@ const RoleManagement = () => {
                           accept="image/*" 
                           id="staff-photo-upload" 
                           style={{ display: 'none' }}
-                          onChange={(e) => {
+                          onChange={async (e) => {
                             const file = e.target.files[0];
                             if (!file) return;
-                            const reader = new FileReader();
-                            reader.onloadend = () => {
-                              setNewStaff(prev => ({ ...prev, profile_photo: reader.result }));
-                            };
-                            reader.readAsDataURL(file);
+                            const compressed = await compressImageToBase64(file, 480, 0.82);
+                            if (compressed) {
+                              setNewStaff(prev => ({ ...prev, profile_photo: compressed }));
+                            }
+                            e.target.value = '';
                           }}
                         />
-                        <label htmlFor="staff-photo-upload" className="btn-secondary" style={{ padding: '0.4rem 0.8rem', fontSize: '0.75rem', borderRadius: '8px', cursor: 'pointer', display: 'inline-block', fontWeight: 700, border: '1px solid #e2e8f0' }}>
-                          {newStaff.profile_photo ? 'Cambiar Foto' : 'Subir Foto'}
-                        </label>
-                        <p style={{ fontSize: '0.65rem', color: '#94a3b8', marginTop: '0.25rem', margin: 0 }}>PNG, JPG o JPEG de máx. 5MB</p>
+                        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                          <label htmlFor="staff-photo-upload" className="btn-secondary" style={{ padding: '0.4rem 0.8rem', fontSize: '0.75rem', borderRadius: '8px', cursor: 'pointer', display: 'inline-block', fontWeight: 700, border: '1px solid #e2e8f0' }}>
+                            {newStaff.profile_photo ? 'Cambiar Foto' : 'Subir Foto'}
+                          </label>
+                          {newStaff.profile_photo && (
+                            <button
+                              type="button"
+                              onClick={() => setNewStaff(prev => ({ ...prev, profile_photo: null }))}
+                              style={{ padding: '0.4rem 0.7rem', fontSize: '0.72rem', borderRadius: '8px', cursor: 'pointer', border: '1px solid #fecaca', background: '#fff5f5', color: '#dc2626', fontWeight: 700 }}
+                            >
+                              Quitar
+                            </button>
+                          )}
+                        </div>
+                        <p style={{ fontSize: '0.65rem', color: '#94a3b8', marginTop: '0.25rem', marginBottom: 0 }}>Se optimiza automáticamente (JPG máx. 480px)</p>
                       </div>
                     </div>
                   </div>
@@ -933,30 +1022,8 @@ const RoleManagement = () => {
             </div>
           )}
 
-          {/* Header Controls */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
-            <button 
-              onClick={() => {
-                setShowStaffForm(true);
-                setEditingStaff(null);
-                setScheduleMode('general');
-                setDailySchedules({
-                  Lunes: { active: false, entrada: '08:00', salida: '18:00' },
-                  Martes: { active: false, entrada: '08:00', salida: '18:00' },
-                  Miércoles: { active: false, entrada: '08:00', salida: '18:00' },
-                  Jueves: { active: false, entrada: '08:00', salida: '18:00' },
-                  Viernes: { active: false, entrada: '08:00', salida: '18:00' },
-                  Sábado: { active: false, entrada: '08:00', salida: '18:00' },
-                  Domingo: { active: false, entrada: '08:00', salida: '18:00' }
-                });
-                setNewStaff({ nombre: '', cedula: '', contacto: '', posicion: '', email: '', direccion: '', localidad: '', salon_id: '', fecha_entrada: new Date().toISOString().split('T')[0], profile_photo: null, hora_entrada: '', hora_salida: '', dias_laborables: '', tolerancia_minutos: 15 });
-              }}
-              className="btn-primary"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.875rem 1.5rem', borderRadius: '12px' }}
-            >
-              <UserPlus size={18} /> Nuevo Empleado
-            </button>
-
+          {/* Filter Controls */}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
             <div style={{ display: 'flex', gap: '1rem', flex: 1, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
               <div style={{ position: 'relative', width: '200px' }}>
                 <MapPin size={16} color="#64748b" style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)' }} />
@@ -985,8 +1052,9 @@ const RoleManagement = () => {
                 <select className="input-field" style={{ paddingLeft: '2.5rem', background: 'white', borderRadius: '8px' }} value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
                   <option value="">Todos los estados</option>
                   <option value="Activo">Activo</option>
-                  <option value="Baja/Renuncia">Baja / Renuncia</option>
+                  <option value="Vacaciones">En Vacaciones</option>
                   <option value="Licencia">En Licencia</option>
+                  <option value="Inactivo">Baja / Renuncia</option>
                 </select>
               </div>
               <div style={{ position: 'relative', width: '250px' }}>
@@ -1043,9 +1111,9 @@ const RoleManagement = () => {
                  <Scissors size={28} color="#8b5cf6" />
                </div>
                <div>
-                 <p style={{ fontSize: '1.75rem', fontWeight: 900, color: '#09090b', lineHeight: 1 }}>{staff.filter(s => s.posicion?.toLowerCase() === 'peluquera' || s.posicion?.toLowerCase() === 'peluquero').length}</p>
+                 <p style={{ fontSize: '1.75rem', fontWeight: 900, color: '#09090b', lineHeight: 1 }}>{staff.filter(s => s.status === 'Activo' && (s.posicion?.toLowerCase() === 'peluquera' || s.posicion?.toLowerCase() === 'peluquero')).length}</p>
                  <p style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600, marginTop: '0.25rem' }}>Peluqueros</p>
-                 <p style={{ fontSize: '0.7rem', color: '#94a3b8' }}>en el equipo</p>
+                 <p style={{ fontSize: '0.7rem', color: '#94a3b8' }}>activos en equipo</p>
                </div>
             </div>
 
@@ -1054,9 +1122,9 @@ const RoleManagement = () => {
                  <Shield size={28} color="#f59e0b" />
                </div>
                <div>
-                 <p style={{ fontSize: '1.75rem', fontWeight: 900, color: '#09090b', lineHeight: 1 }}>{staff.filter(s => s.posicion?.toLowerCase().includes('recep') || s.posicion?.toLowerCase().includes('encargad') || s.posicion?.toLowerCase().includes('admin')).length}</p>
+                 <p style={{ fontSize: '1.75rem', fontWeight: 900, color: '#09090b', lineHeight: 1 }}>{staff.filter(s => s.status === 'Activo' && (s.posicion?.toLowerCase().includes('recep') || s.posicion?.toLowerCase().includes('encargad') || s.posicion?.toLowerCase().includes('admin'))).length}</p>
                  <p style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 600, marginTop: '0.25rem' }}>Encargadas y</p>
-                 <p style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Recepción</p>
+                 <p style={{ fontSize: '0.7rem', color: '#94a3b8' }}>Recepción (activas)</p>
                </div>
             </div>
           </div>
@@ -1114,7 +1182,7 @@ const RoleManagement = () => {
                     <div style={{ position: 'relative' }}>
                       <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: '#09090b', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.5rem', fontWeight: 800, overflow: 'hidden' }}>
                         {member.profile_photo ? (
-                          <img src={member.profile_photo} alt={member.nombre} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          <img src={member.profile_photo} alt={member.nombre} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         ) : (
                           member.nombre.charAt(0).toUpperCase()
                         )}
@@ -1134,9 +1202,14 @@ const RoleManagement = () => {
                   
                   <div style={{ flex: '1.5 1 200px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                      <span style={{ padding: '0.25rem 0.75rem', background: member.status === 'Activo' ? '#dcfce7' : (member.status === 'Licencia' ? '#fef3c7' : '#fee2e2'), color: member.status === 'Activo' ? '#16a34a' : (member.status === 'Licencia' ? '#d97706' : '#ef4444'), borderRadius: '100px', fontSize: '0.75rem', fontWeight: 800 }}>
-                        {member.status === 'Inactivo' ? 'Baja / Renuncia' : member.status}
-                      </span>
+                      {(() => {
+                        const badge = getStatusBadge(member.status);
+                        return (
+                          <span style={{ padding: '0.25rem 0.75rem', background: badge.bg, color: badge.color, borderRadius: '100px', fontSize: '0.75rem', fontWeight: 800 }}>
+                            {badge.label}
+                          </span>
+                        );
+                      })()}
                       {member.commission_scheme_id && (
                         <span style={{ fontSize: '0.7rem', color: '#7c3aed', fontWeight: 800, background: '#f5f3ff', padding: '0.2rem 0.5rem', borderRadius: '8px', border: '1px solid #ddd6fe' }}>
                           💼 {schemes.find(sch => String(sch.id) === String(member.commission_scheme_id))?.nombre || 'Esquema'}
@@ -1154,8 +1227,8 @@ const RoleManagement = () => {
                     <p style={{ fontSize: '0.875rem', color: '#64748b', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                        <Phone size={14} /> {member.contacto || 'N/A'}
                     </p>
-                    <p style={{ fontSize: '0.875rem', color: '#64748b', marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                       <Mail size={14} /> {member.email || `${member.nombre.split(' ')[0].toLowerCase()}@abatte.com`}
+                    <p style={{ fontSize: '0.875rem', color: member.email ? '#64748b' : '#94a3b8', marginTop: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                       <Mail size={14} /> {member.email || 'Sin email registrado'}
                     </p>
                   </div>
 
@@ -1206,7 +1279,7 @@ const RoleManagement = () => {
                             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flex: '2 1 250px' }}>
                               <div style={{ width: '48px', height: '48px', borderRadius: '50%', background: '#09090b', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.2rem', fontWeight: 800, overflow: 'hidden' }}>
                                 {member.profile_photo ? (
-                                  <img src={member.profile_photo} alt={member.nombre} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                  <img src={member.profile_photo} alt={member.nombre} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                                 ) : (
                                   member.nombre.charAt(0).toUpperCase()
                                 )}
@@ -1218,11 +1291,18 @@ const RoleManagement = () => {
                             </div>
 
                             <div style={{ flex: '1.5 1 200px', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                              <span style={{ padding: '0.2rem 0.6rem', background: member.status === 'Activo' ? '#dcfce7' : '#fee2e2', color: member.status === 'Activo' ? '#16a34a' : '#ef4444', borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800 }}>
-                                {member.status}
-                              </span>
+                              {(() => {
+                                const badge = getStatusBadge(member.status);
+                                return (
+                                  <span style={{ padding: '0.2rem 0.6rem', background: badge.bg, color: badge.color, borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800 }}>
+                                    {badge.label}
+                                  </span>
+                                );
+                              })()}
                               <span style={{ fontSize: '0.75rem', color: '#047857', fontWeight: 800, background: '#ecfdf5', padding: '0.2rem 0.5rem', borderRadius: '8px', border: '1px solid #a7f3d0' }}>
-                                RD$ {Number(member.salario_base || 0).toLocaleString()}
+                                {member.tipo_salario === 'comision_pura'
+                                  ? 'Solo Comisiones'
+                                  : `RD$ ${Number(member.salario_base || 0).toLocaleString()}`}
                               </span>
                             </div>
 
@@ -1271,7 +1351,7 @@ const RoleManagement = () => {
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                           <div style={{ width: '36px', height: '36px', borderRadius: '50%', background: '#09090b', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.9rem', fontWeight: 800, flexShrink: 0, overflow: 'hidden' }}>
                             {member.profile_photo ? (
-                              <img src={member.profile_photo} alt={member.nombre} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                              <img src={member.profile_photo} alt={member.nombre} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                             ) : (
                               member.nombre.charAt(0).toUpperCase()
                             )}
@@ -1288,20 +1368,27 @@ const RoleManagement = () => {
                         {salons.find(s => String(s.id) === String(member.salon_id))?.name || member.localidad || 'Global'}
                       </td>
                       <td style={{ padding: '1rem 1.25rem', fontWeight: 800, color: '#059669' }}>
-                        RD$ {Number(member.salario_base || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}
+                        {member.tipo_salario === 'comision_pura'
+                          ? 'Solo Comisiones'
+                          : `RD$ ${Number(member.salario_base || 0).toLocaleString('es-DO', { minimumFractionDigits: 2 })}`}
                       </td>
                       <td style={{ padding: '1rem 1.25rem', color: '#64748b' }}>{member.contacto || 'N/A'}</td>
                       <td style={{ padding: '1rem 1.25rem', textAlign: 'center' }}>
-                        <span style={{
-                          padding: '0.25rem 0.75rem',
-                          borderRadius: '50px',
-                          fontSize: '0.72rem',
-                          fontWeight: 800,
-                          background: member.status === 'Activo' ? '#dcfce7' : '#fee2e2',
-                          color: member.status === 'Activo' ? '#16a34a' : '#ef4444'
-                        }}>
-                          {member.status}
-                        </span>
+                        {(() => {
+                          const badge = getStatusBadge(member.status);
+                          return (
+                            <span style={{
+                              padding: '0.25rem 0.75rem',
+                              borderRadius: '50px',
+                              fontSize: '0.72rem',
+                              fontWeight: 800,
+                              background: badge.bg,
+                              color: badge.color
+                            }}>
+                              {badge.label}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td style={{ padding: '1rem 1.25rem', textAlign: 'right' }}>
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.4rem' }}>
@@ -1410,9 +1497,14 @@ const RoleManagement = () => {
                   <h4 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 900, color: '#09090b' }}>{selectedStaffDetail.nombre}</h4>
                   <p style={{ margin: '0.2rem 0 0', fontSize: '0.9rem', color: '#64748b', fontWeight: 700 }}>{selectedStaffDetail.posicion}</p>
                   <div style={{ marginTop: '0.5rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                    <span style={{ padding: '0.25rem 0.75rem', background: selectedStaffDetail.status === 'Activo' ? '#dcfce7' : (selectedStaffDetail.status === 'Licencia' ? '#fef3c7' : '#fee2e2'), color: selectedStaffDetail.status === 'Activo' ? '#16a34a' : (selectedStaffDetail.status === 'Licencia' ? '#d97706' : '#ef4444'), borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800 }}>
-                      {selectedStaffDetail.status === 'Inactivo' ? 'Baja / Renuncia' : selectedStaffDetail.status}
-                    </span>
+                    {(() => {
+                      const badge = getStatusBadge(selectedStaffDetail.status);
+                      return (
+                        <span style={{ padding: '0.25rem 0.75rem', background: badge.bg, color: badge.color, borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800 }}>
+                          {badge.label}
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
@@ -1450,6 +1542,19 @@ const RoleManagement = () => {
                       <span style={{ display: 'block', fontSize: '0.7rem', color: '#64748b', fontWeight: 700 }}>DIRECCIÓN</span>
                       <strong style={{ fontSize: '0.85rem', color: '#09090b', wordBreak: 'break-word' }}>{selectedStaffDetail.direccion || 'N/A'}</strong>
                     </div>
+                    {(selectedStaffDetail.fecha_salida || selectedStaffDetail.motivo_salida) && (
+                      <div style={{ gridColumn: 'span 2', background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: '8px', padding: '0.6rem 0.75rem' }}>
+                        <span style={{ display: 'block', fontSize: '0.68rem', color: '#9a3412', fontWeight: 800 }}>REGISTRO DE SALIDA</span>
+                        <div style={{ fontSize: '0.8rem', color: '#7c2d12', marginTop: '0.2rem' }}>
+                          {selectedStaffDetail.fecha_salida && (
+                            <div><strong>Fecha:</strong> {new Date(selectedStaffDetail.fecha_salida).toLocaleDateString()}</div>
+                          )}
+                          {selectedStaffDetail.motivo_salida && (
+                            <div><strong>Motivo:</strong> {selectedStaffDetail.motivo_salida}</div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1468,7 +1573,7 @@ const RoleManagement = () => {
                       <span style={{ background: 'white', padding: '0.4rem', borderRadius: '8px', border: '1px solid #e2e8f0', display: 'flex' }}><Mail size={14} color="#64748b" /></span>
                       <div>
                         <span style={{ display: 'block', fontSize: '0.65rem', color: '#64748b', fontWeight: 700 }}>CORREO ELECTRÓNICO</span>
-                        <strong style={{ fontSize: '0.85rem', color: '#09090b' }}>{selectedStaffDetail.email || `${selectedStaffDetail.nombre.split(' ')[0].toLowerCase()}@abatte.com`}</strong>
+                        <strong style={{ fontSize: '0.85rem', color: selectedStaffDetail.email ? '#09090b' : '#94a3b8' }}>{selectedStaffDetail.email || 'Sin email registrado'}</strong>
                       </div>
                     </div>
                   </div>
@@ -1686,7 +1791,7 @@ const RoleManagement = () => {
                         style={{ width: '18px', height: '18px', cursor: 'pointer', accentColor: '#16a34a' }}
                       />
                       <label htmlFor="sync_salaries_chk" style={{ fontSize: '0.85rem', color: '#166534', fontWeight: 600, cursor: 'pointer' }}>
-                        ⚡ <strong>Actualizar a todos:</strong> Modificar automáticamente el salario base en la ficha de los colaboradores con este cargo.
+                        ⚡ <strong>Actualizar a todos:</strong> Modificar automáticamente el salario base en colaboradores activos con salario fijo (no afecta a empleados de solo comisiones).
                       </label>
                     </div>
                   )}

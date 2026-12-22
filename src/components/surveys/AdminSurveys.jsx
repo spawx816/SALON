@@ -188,7 +188,7 @@ const AdminSurveys = () => {
     try {
       const [s, e] = await Promise.all([
         dataService.getSalons(),
-        dataService.getEmployees()
+        dataService.getEmployees(true)
       ]);
       setSalons(s || []);
       setEmployees(e || []);

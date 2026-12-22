@@ -78,7 +78,7 @@ const CommissionManagement = () => {
       const [cats, schs, emps, sals, servs] = await Promise.all([
         dataService.getCommissionCategories(),
         dataService.getCommissionSchemes(),
-        dataService.getEmployees(),
+        dataService.getEmployees(true),
         dataService.getSalons(),
         dataService.getServices().catch(() => [])
       ]);

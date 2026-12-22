@@ -129,7 +129,7 @@ const resolveAuthUserFromSession = async (req) => {
   }
 };
 
-const isAdminOnlyPath = (reqPath, method) => {
+const isAdminOnlyPath = (reqPath, method, query) => {
   if (reqPath.startsWith('/api/users')) {
     return reqPath !== '/api/users/verify';
   }
@@ -147,6 +147,21 @@ const isAdminOnlyPath = (reqPath, method) => {
       '/api/security/verify-pin'
     ];
     return !publicOrStaffSecurity.some(p => reqPath.startsWith(p));
+  }
+  // RRHH / Personal: proteger escrituras y expedientes sensibles; permitir fotos cacheables (<img>) y lectura liviana
+  if (reqPath.startsWith('/api/rrhh/staff')) {
+    if (/^\/api\/rrhh\/staff\/\d+\/photo$/.test(reqPath) && method === 'GET') {
+      return false;
+    }
+    if (method !== 'GET') return true;
+    if (reqPath === '/api/rrhh/staff' && query?.light !== 'true') return true;
+    if (/^\/api\/rrhh\/staff\/\d+$/.test(reqPath)) return true;
+  }
+  if (reqPath.startsWith('/api/staff-positions') || reqPath.startsWith('/api/rrhh/positions')) {
+    return true;
+  }
+  if (reqPath.startsWith('/api/employees') && method !== 'GET') {
+    return true;
   }
   return false;
 };
@@ -167,7 +182,7 @@ app.use(async (req, res, next) => {
   const effectiveRole = authUser ? authUser.role : (req.headers['x-user-role'] || '').toLowerCase().trim();
 
   // 1. Rutas estrictamente solo-Admin (requieren sesión activa verificada en BD + rol admin)
-  if (isAdminOnlyPath(reqPath, req.method)) {
+  if (isAdminOnlyPath(reqPath, req.method, req.query)) {
     if (!authUser) {
       return res.status(401).json({
         error: 'Sesión requerida o expirada. Inicie sesión nuevamente.',

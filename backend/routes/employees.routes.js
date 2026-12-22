@@ -8,13 +8,44 @@ const express = require('express');
 function createEmployeesRouter(pool) {
   const router = express.Router();
 
+  const STAFF_BASE_COLUMNS = [
+    'id', 'nombre', 'cedula', 'contacto', 'posicion', 'direccion', 'localidad',
+    'fecha_entrada', 'fecha_salida', 'motivo_salida', 'status', 'created_at',
+    'hora_entrada', 'hora_salida', 'dias_laborables', 'tolerancia_minutos',
+    'salon_id', 'email', 'commission_scheme_id', 'scheme_effective_date',
+    'salario_base', 'tipo_salario'
+  ].join(', ');
+
+  const attachPhotoUrl = (row) => {
+    const photoSize = Number(row.photo_size || 0);
+    const hasPhoto = photoSize > 0;
+    const { photo_size, ...rest } = row;
+    return {
+      ...rest,
+      has_photo: hasPhoto,
+      profile_photo: hasPhoto ? `/api/rrhh/staff/${row.id}/photo?v=${photoSize}` : null
+    };
+  };
+
   // GET employees
   const handleGetEmployees = async (req, res) => {
     try {
-      const { light } = req.query;
+      const { light, include_photos } = req.query;
       if (light === 'true') {
         const [rows] = await pool.query(`
           SELECT id, nombre, posicion as rol, status, salon_id, email
+          FROM staff_records 
+          WHERE status = 'Activo' OR status = 'Active'
+          ORDER BY nombre ASC
+        `);
+        return res.json(rows);
+      }
+      if (include_photos === 'true') {
+        const [rows] = await pool.query(`
+          SELECT 
+            id, nombre, posicion as rol, status, profile_photo,
+            hora_entrada, hora_salida, dias_laborables, tolerancia_minutos,
+            salon_id, email
           FROM staff_records 
           WHERE status = 'Activo' OR status = 'Active'
           ORDER BY nombre ASC
@@ -27,7 +58,7 @@ function createEmployeesRouter(pool) {
           nombre, 
           posicion as rol, 
           status,
-          profile_photo,
+          OCTET_LENGTH(COALESCE(profile_photo, '')) as photo_size,
           hora_entrada,
           hora_salida,
           dias_laborables,
@@ -38,7 +69,7 @@ function createEmployeesRouter(pool) {
         WHERE status = 'Activo' OR status = 'Active'
         ORDER BY nombre ASC
       `);
-      res.json(rows);
+      res.json(rows.map(attachPhotoUrl));
     } catch (err) {
       console.error('[EMPLOYEES FETCH ERROR]', err.message);
       res.status(500).json({ error: err.message });
@@ -71,15 +102,73 @@ function createEmployeesRouter(pool) {
   // Staff Records (RRHH)
   const handleGetStaff = async (req, res) => {
     try {
-      const { light } = req.query;
+      const { light, include_photos } = req.query;
       if (light === 'true') {
         const [rows] = await pool.query('SELECT id, nombre, cedula, contacto, posicion, email, localidad, salon_id, status FROM staff_records ORDER BY nombre ASC');
         return res.json(rows);
       }
-      const [rows] = await pool.query('SELECT * FROM staff_records ORDER BY nombre ASC');
-      res.json(rows);
+      if (include_photos === 'true') {
+        const [rows] = await pool.query('SELECT * FROM staff_records ORDER BY nombre ASC');
+        return res.json(rows);
+      }
+      const [rows] = await pool.query(`
+        SELECT ${STAFF_BASE_COLUMNS}, OCTET_LENGTH(COALESCE(profile_photo, '')) as photo_size
+        FROM staff_records
+        ORDER BY nombre ASC
+      `);
+      res.json(rows.map(attachPhotoUrl));
     } catch (err) {
       res.status(500).json({ error: err.message });
+    }
+  };
+
+  const handleGetStaffById = async (req, res) => {
+    try {
+      const { id } = req.params;
+      const [rows] = await pool.query(
+        `SELECT ${STAFF_BASE_COLUMNS}, OCTET_LENGTH(COALESCE(profile_photo, '')) as photo_size FROM staff_records WHERE id = ? LIMIT 1`,
+        [id]
+      );
+      if (rows.length === 0) return res.status(404).json({ error: 'Colaborador no encontrado' });
+      res.json(attachPhotoUrl(rows[0]));
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  };
+
+  const handleGetStaffPhoto = async (req, res) => {
+    try {
+      const { id } = req.params;
+      const [rows] = await pool.query('SELECT profile_photo FROM staff_records WHERE id = ? LIMIT 1', [id]);
+      if (rows.length === 0 || !rows[0].profile_photo) {
+        return res.status(404).end();
+      }
+      const raw = String(rows[0].profile_photo).trim();
+      if (raw.startsWith('http://') || raw.startsWith('https://')) {
+        return res.redirect(302, raw);
+      }
+      let mime = 'image/jpeg';
+      let b64 = raw;
+      const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/s);
+      if (match) {
+        mime = match[1];
+        b64 = match[2];
+      }
+      const buf = Buffer.from(b64, 'base64');
+      if (!buf || buf.length === 0) {
+        return res.status(404).end();
+      }
+      const etag = `"staff-${id}-${buf.length}"`;
+      res.set('ETag', etag);
+      res.set('Cache-Control', 'public, max-age=86400');
+      if (req.headers['if-none-match'] === etag) {
+        return res.status(304).end();
+      }
+      res.set('Content-Type', mime);
+      res.send(buf);
+    } catch (err) {
+      console.error('[STAFF PHOTO ERROR]', err.message);
+      res.status(500).end();
     }
   };
 
@@ -115,26 +204,43 @@ function createEmployeesRouter(pool) {
         fecha_entrada, profile_photo, hora_entrada, hora_salida, dias_laborables, 
         tolerancia_minutos, salon_id, commission_scheme_id, tipo_salario, salario_base 
       } = req.body;
-      const schemeIdVal = commission_scheme_id ? parseInt(commission_scheme_id, 10) : null;
+
+      const cleanNombre = (nombre || '').trim();
+      const cleanCedula = (cedula || '').trim();
+      const cleanContacto = (contacto || '').trim();
+      const cleanPosicion = (posicion || '').trim();
+      const cleanEmail = (email && String(email).trim()) ? String(email).trim() : null;
+      const cleanDireccion = (direccion && String(direccion).trim()) ? String(direccion).trim() : null;
+      const cleanLocalidad = (localidad && String(localidad).trim()) ? String(localidad).trim() : null;
+      const schemeIdVal = (commission_scheme_id && !isNaN(parseInt(commission_scheme_id, 10))) ? parseInt(commission_scheme_id, 10) : null;
       const cleanTipoSalario = tipo_salario || 'fijo_mas_comision';
-      const cleanSalarioBase = !isNaN(parseFloat(salario_base)) ? parseFloat(salario_base) : 0.00;
+      const parsedSalario = !isNaN(parseFloat(salario_base)) ? parseFloat(salario_base) : 0.00;
+      const cleanSalarioBase = cleanTipoSalario === 'comision_pura' ? 0.00 : parsedSalario;
+      const cleanPhoto = (profile_photo && typeof profile_photo === 'string' && !profile_photo.startsWith('/api/rrhh/staff/')) ? profile_photo : null;
+
+      if (cleanCedula) {
+        const [dup] = await pool.query('SELECT id FROM staff_records WHERE TRIM(cedula) = ? LIMIT 1', [cleanCedula]);
+        if (dup.length > 0) {
+          return res.status(400).json({ error: 'Ya existe un colaborador registrado con esa cédula.' });
+        }
+      }
 
       const [result] = await pool.query(
         'INSERT INTO staff_records (nombre, cedula, contacto, posicion, email, direccion, localidad, fecha_entrada, profile_photo, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos, salon_id, commission_scheme_id, scheme_effective_date, tipo_salario, salario_base) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?)',
         [
-          nombre, 
-          cedula, 
-          contacto, 
-          posicion, 
-          email || null,
-          direccion, 
-          localidad, 
-          fecha_entrada,
-          profile_photo || null,
+          cleanNombre, 
+          cleanCedula, 
+          cleanContacto, 
+          cleanPosicion, 
+          cleanEmail,
+          cleanDireccion, 
+          cleanLocalidad, 
+          fecha_entrada || new Date().toISOString().split('T')[0],
+          cleanPhoto,
           hora_entrada || null,
           hora_salida || null,
           dias_laborables || null,
-          tolerancia_minutos !== undefined ? tolerancia_minutos : 15,
+          tolerancia_minutos !== undefined && tolerancia_minutos !== null ? tolerancia_minutos : 15,
           salon_id || null,
           schemeIdVal,
           cleanTipoSalario,
@@ -154,10 +260,16 @@ function createEmployeesRouter(pool) {
       const { id } = req.params;
       const { 
         nombre, cedula, contacto, posicion, email, direccion, localidad, 
-        fecha_entrada, fecha_salida, status, profile_photo, hora_entrada, 
+        fecha_entrada, fecha_salida, motivo_salida, status, profile_photo, hora_entrada, 
         hora_salida, dias_laborables, tolerancia_minutos, salon_id, commission_scheme_id,
         tipo_salario, salario_base
       } = req.body;
+
+      const [current] = await pool.query('SELECT * FROM staff_records WHERE id = ?', [id]);
+      const oldRecord = current && current[0] ? current[0] : null;
+      if (!oldRecord) {
+        return res.status(404).json({ error: 'Colaborador no encontrado' });
+      }
 
       const cleanNombre = (nombre || '').trim();
       const cleanCedula = (cedula || '').trim();
@@ -166,13 +278,23 @@ function createEmployeesRouter(pool) {
       const cleanEmail = (email && String(email).trim()) ? String(email).trim() : null;
       const cleanDireccion = (direccion && String(direccion).trim()) ? String(direccion).trim() : null;
       const cleanLocalidad = (localidad && String(localidad).trim()) ? String(localidad).trim() : null;
-      const cleanStatus = status || 'Activo';
+
+      const validStatuses = ['Activo', 'Inactivo', 'Vacaciones', 'Licencia'];
+      let cleanStatus = status || oldRecord.status || 'Activo';
+      if (cleanStatus === 'Baja/Renuncia' || cleanStatus === 'Baja / Renuncia') cleanStatus = 'Inactivo';
+      if (!validStatuses.includes(cleanStatus)) cleanStatus = 'Activo';
+
       const cleanTipoSalario = tipo_salario || 'fijo_mas_comision';
-      const cleanSalarioBase = !isNaN(parseFloat(salario_base)) ? parseFloat(salario_base) : 0.00;
+      const parsedSalario = !isNaN(parseFloat(salario_base)) ? parseFloat(salario_base) : 0.00;
+      const cleanSalarioBase = cleanTipoSalario === 'comision_pura' ? 0.00 : parsedSalario;
 
       let cleanFechaEntrada = null;
       if (fecha_entrada && String(fecha_entrada).trim()) {
         cleanFechaEntrada = String(fecha_entrada).split('T')[0];
+      } else if (oldRecord.fecha_entrada) {
+        cleanFechaEntrada = oldRecord.fecha_entrada instanceof Date
+          ? oldRecord.fecha_entrada.toISOString().split('T')[0]
+          : String(oldRecord.fecha_entrada).split('T')[0];
       } else {
         cleanFechaEntrada = new Date().toISOString().split('T')[0];
       }
@@ -181,39 +303,46 @@ function createEmployeesRouter(pool) {
       if (fecha_salida && String(fecha_salida).trim()) {
         cleanFechaSalida = String(fecha_salida).split('T')[0];
       }
+      const cleanMotivoSalida = (motivo_salida && String(motivo_salida).trim()) ? String(motivo_salida).trim() : null;
+
+      // Preservar la foto existente si no se envió una nueva ni se eliminó explícitamente
+      let finalPhoto = oldRecord.profile_photo;
+      if (profile_photo === null || profile_photo === '') {
+        finalPhoto = null;
+      } else if (typeof profile_photo === 'string' && !profile_photo.startsWith('/api/rrhh/staff/')) {
+        finalPhoto = profile_photo;
+      }
 
       const cleanTolerancia = !isNaN(parseInt(tolerancia_minutos, 10)) ? parseInt(tolerancia_minutos, 10) : 15;
       const cleanSalonId = (salon_id && !isNaN(parseInt(salon_id, 10))) ? parseInt(salon_id, 10) : null;
       const schemeIdVal = (commission_scheme_id && !isNaN(parseInt(commission_scheme_id, 10))) ? parseInt(commission_scheme_id, 10) : null;
 
-      const [current] = await pool.query('SELECT * FROM staff_records WHERE id = ?', [id]);
-      const oldRecord = current && current[0] ? current[0] : null;
-      const schemeChanged = oldRecord && oldRecord.commission_scheme_id !== schemeIdVal;
+      const schemeChanged = oldRecord.commission_scheme_id !== schemeIdVal;
 
       if (schemeChanged) {
         await pool.query(
-          'UPDATE staff_records SET nombre=?, cedula=?, contacto=?, posicion=?, email=?, direccion=?, localidad=?, fecha_entrada=?, fecha_salida=?, status=?, profile_photo=?, hora_entrada=?, hora_salida=?, dias_laborables=?, tolerancia_minutos=?, salon_id=?, commission_scheme_id=?, scheme_effective_date=NOW(), tipo_salario=?, salario_base=? WHERE id=?',
+          'UPDATE staff_records SET nombre=?, cedula=?, contacto=?, posicion=?, email=?, direccion=?, localidad=?, fecha_entrada=?, fecha_salida=?, motivo_salida=?, status=?, profile_photo=?, hora_entrada=?, hora_salida=?, dias_laborables=?, tolerancia_minutos=?, salon_id=?, commission_scheme_id=?, scheme_effective_date=NOW(), tipo_salario=?, salario_base=? WHERE id=?',
           [
             cleanNombre, cleanCedula, cleanContacto, cleanPosicion, cleanEmail, cleanDireccion, cleanLocalidad, 
-            cleanFechaEntrada, cleanFechaSalida, cleanStatus, profile_photo || null, hora_entrada || null, 
+            cleanFechaEntrada, cleanFechaSalida, cleanMotivoSalida, cleanStatus, finalPhoto, hora_entrada || null, 
             hora_salida || null, dias_laborables || null, cleanTolerancia, cleanSalonId, schemeIdVal, cleanTipoSalario, cleanSalarioBase, id
           ]
         );
       } else {
         await pool.query(
-          'UPDATE staff_records SET nombre=?, cedula=?, contacto=?, posicion=?, email=?, direccion=?, localidad=?, fecha_entrada=?, fecha_salida=?, status=?, profile_photo=?, hora_entrada=?, hora_salida=?, dias_laborables=?, tolerancia_minutos=?, salon_id=?, commission_scheme_id=?, tipo_salario=?, salario_base=? WHERE id=?',
+          'UPDATE staff_records SET nombre=?, cedula=?, contacto=?, posicion=?, email=?, direccion=?, localidad=?, fecha_entrada=?, fecha_salida=?, motivo_salida=?, status=?, profile_photo=?, hora_entrada=?, hora_salida=?, dias_laborables=?, tolerancia_minutos=?, salon_id=?, commission_scheme_id=?, tipo_salario=?, salario_base=? WHERE id=?',
           [
             cleanNombre, cleanCedula, cleanContacto, cleanPosicion, cleanEmail, cleanDireccion, cleanLocalidad, 
-            cleanFechaEntrada, cleanFechaSalida, cleanStatus, profile_photo || null, hora_entrada || null, 
+            cleanFechaEntrada, cleanFechaSalida, cleanMotivoSalida, cleanStatus, finalPhoto, hora_entrada || null, 
             hora_salida || null, dias_laborables || null, cleanTolerancia, cleanSalonId, schemeIdVal, cleanTipoSalario, cleanSalarioBase, id
           ]
         );
       }
 
-      // Sincronizar automáticamente hacia el registro de usuario en users y user_sessions
-      await syncStaffToUser(req.body, oldRecord);
+      // Sincronizar automáticamente hacia sesiones vinculadas por staff_id
+      await syncStaffToUser({ ...req.body, id, status: cleanStatus }, oldRecord);
 
-      res.json({ success: true, message: 'Ficha actualizada y sincronizada correctamente con usuarios' });
+      res.json({ success: true, message: 'Ficha actualizada correctamente' });
     } catch (err) {
       console.error('Error updating staff record:', err);
       res.status(500).json({ error: err.message });
@@ -223,21 +352,42 @@ function createEmployeesRouter(pool) {
   const handleDeleteStaff = async (req, res) => {
     try {
       const { id } = req.params;
-      const [staffRows] = await pool.query('SELECT nombre, email FROM staff_records WHERE id = ?', [id]);
-      const staff = staffRows[0];
+      const force = req.query.force === 'true';
 
-      if (staff) {
-        // Cerrar forzosamente cualquier sesión activa del usuario eliminado
-        if (staff.email) {
-          await pool.query('UPDATE user_sessions s JOIN users u ON s.user_id = u.id SET s.is_active = 0 WHERE u.email = ?', [staff.email]);
+      const [staffRows] = await pool.query('SELECT id, nombre FROM staff_records WHERE id = ?', [id]);
+      if (staffRows.length === 0) {
+        return res.status(404).json({ error: 'Colaborador no encontrado' });
+      }
+
+      if (!force) {
+        const checks = [
+          { table: 'employee_commissions_log', col: 'employee_id', label: 'comisiones' },
+          { table: 'attendance_logs', col: 'employee_id', label: 'asistencia' },
+          { table: 'payroll_items', col: 'employee_id', label: 'nómina' }
+        ];
+        const refs = [];
+        for (const ch of checks) {
+          try {
+            const [cntRows] = await pool.query(`SELECT COUNT(*) as cnt FROM ${ch.table} WHERE ${ch.col} = ?`, [id]);
+            if (cntRows[0]?.cnt > 0) refs.push(`${cntRows[0].cnt} registro(s) de ${ch.label}`);
+          } catch (e) {}
         }
-        if (staff.nombre) {
-          await pool.query('UPDATE user_sessions s JOIN users u ON s.user_id = u.id SET s.is_active = 0 WHERE LOWER(TRIM(u.nombre)) = LOWER(TRIM(?))', [staff.nombre]);
+        if (refs.length > 0) {
+          return res.status(400).json({
+            error: `No se recomienda eliminar porque tiene historial (${refs.join(', ')}). Cambie su estado a "Baja / Renuncia" (Inactivo).`,
+            has_history: true
+          });
         }
       }
 
+      // Cerrar sesiones únicamente para usuarios enlazados explícitamente mediante staff_id
+      await pool.query(
+        'UPDATE user_sessions s JOIN users u ON s.user_id = u.id SET s.is_active = 0 WHERE u.staff_id = ?',
+        [id]
+      );
+
       await pool.query('DELETE FROM staff_records WHERE id = ?', [id]);
-      res.json({ success: true, message: 'Colaborador eliminado y sesiones revocadas' });
+      res.json({ success: true, message: 'Colaborador eliminado y sesiones vinculadas revocadas' });
     } catch (err) {
       console.error('Error deleting staff record:', err);
       res.status(500).json({ error: err.message });
@@ -299,7 +449,7 @@ function createEmployeesRouter(pool) {
         LEFT JOIN (
           SELECT TRIM(LOWER(posicion)) as pos_clean, COUNT(*) as staff_count
           FROM staff_records
-          WHERE status IS NULL OR status = '' OR status = 'Activo' OR status = 'Active' OR status = 'En Licencia'
+          WHERE status IS NULL OR status = '' OR status = 'Activo' OR status = 'Active' OR status = 'En Licencia' OR status = 'Licencia' OR status = 'Vacaciones'
           GROUP BY TRIM(LOWER(posicion))
         ) st ON TRIM(LOWER(sp.name)) = st.pos_clean
         ORDER BY 
@@ -377,10 +527,14 @@ function createEmployeesRouter(pool) {
         );
       }
 
-      // If sync_salaries is true (or undefined), update staff_records with the new base salary
+      // Propagar salario base SOLO a colaboradores activos que NO sean de comisión pura
       if (sync_salaries === true || sync_salaries === 'true' || sync_salaries === undefined) {
         await pool.query(
-          'UPDATE staff_records SET salario_base = ? WHERE posicion = ? OR posicion = ?',
+          `UPDATE staff_records
+           SET salario_base = ?
+           WHERE (posicion = ? OR posicion = ?)
+             AND COALESCE(tipo_salario, 'fijo_mas_comision') != 'comision_pura'
+             AND COALESCE(status, 'Activo') != 'Inactivo'`,
           [cleanSalary, cleanName, previousName]
         );
       }
@@ -455,6 +609,8 @@ function createEmployeesRouter(pool) {
   router.delete('/employees/:id', handleDeleteEmployees);
 
   router.get('/rrhh/staff', handleGetStaff);
+  router.get('/rrhh/staff/:id/photo', handleGetStaffPhoto);
+  router.get('/rrhh/staff/:id', handleGetStaffById);
   router.post('/rrhh/staff', handlePostStaff);
   router.put('/rrhh/staff/:id', handlePutStaff);
   router.delete('/rrhh/staff/:id', handleDeleteStaff);

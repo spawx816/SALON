@@ -140,7 +140,7 @@ const ClientProfile = () => {
     };
     const fetchEmployees = async () => {
       try {
-        const data = await dataService.getEmployees();
+        const data = await dataService.getEmployees(true);
         setEmployees(data || []);
       } catch (err) {
         console.error("Error fetching employees:", err);
