@@ -608,7 +608,7 @@ export default function Reporte606Module() {
                 setFormData(prev => ({
                   ...prev,
                   fecha_factura: newFecha,
-                  fecha_pago: (!editingId && !['04', '05', '06'].includes(String(prev.forma_pago || '')))
+                  fecha_pago: (!editingId && !['05', '06'].includes(String(prev.forma_pago || '')))
                     ? newFecha
                     : prev.fecha_pago
                 }));

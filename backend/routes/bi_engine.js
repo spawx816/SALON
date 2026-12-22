@@ -4938,13 +4938,11 @@ async function handleBIReport(pool, params) {
               continue;
             }
 
-            // Exclusión de compras a crédito pendientes de pago o permutas
+            // Exclusión solo de operaciones no monetarias (permutas o notas de crédito).
+            // Las facturas forma 04 (Crédito) que SÍ tienen fecha_pago registrada en el período
+            // se incluyen como desembolso real en su fecha_pago (ej. locales 03 - Arrendamientos, EDEESTE, Claro).
             const formaPago = String(p.forma_pago || '').trim();
-            if (formaPago === '04' || formaPago === '05' || formaPago === '06') {
-              if (formaPago === '04') {
-                credit606Count++;
-                credit606Amount += amt606;
-              }
+            if (formaPago === '05' || formaPago === '06') {
               continue;
             }
 
@@ -4989,6 +4987,20 @@ async function handleBIReport(pool, params) {
               });
             }
           }
+
+          // Reportar en la alerta solo las facturas 606 a crédito (forma 04) realmente SIN fecha de pago
+          const [unpaidCreditRows] = await pool.query(`
+            SELECT
+              COUNT(*) AS cnt,
+              COALESCE(SUM(GREATEST(0, GREATEST(COALESCE(total_facturado, 0), COALESCE(monto_servicios, 0) + COALESCE(monto_bienes, 0) + COALESCE(itbis_facturado, 0) + COALESCE(otros_impuestos, 0) + COALESCE(propina_legal, 0)) - (COALESCE(itbis_retenido, 0) + COALESCE(isr_retenido, 0)))), 0) AS total_unpaid
+            FROM dgii_606_purchases
+            WHERE forma_pago = '04'
+              AND (fecha_pago IS NULL OR fecha_pago = '' OR fecha_pago = '0000-00-00')
+              AND fecha_factura >= ? AND fecha_factura <= ?
+              AND estado NOT IN ('anulado', 'cancelado')
+          `, [start, end]);
+          credit606Count = Number(unpaidCreditRows[0]?.cnt || 0);
+          credit606Amount = Number(unpaidCreditRows[0]?.total_unpaid || 0);
         } catch (err606) {
           console.warn('Error consultando dgii_606_purchases:', err606.message);
         }
