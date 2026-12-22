@@ -1290,13 +1290,485 @@ function createVisitsRouter(pool, deps = {}) {
     }
   };
 
+  // --- HELPERS PARA HISTORIAL DE FACTURAS (LIGHTWEIGHT & CONSISTENTE) ---
+  const VISIT_LIGHT_COLUMNS = [
+    'v.id', 'v.client_id', 'v.client_name', 'v.servicios',
+    'v.empleado_peluquera', 'v.empleado_lava_pelo', 'v.empleado_manicurista',
+    'v.proxima_fecha', 'v.recordatorio_auto', 'v.salon_id', 'v.visited_at',
+    'v.status', 'v.ticket_number', 'v.total', 'v.monto_recibido', 'v.devuelta',
+    'v.items_detail', 'v.metodo_pago', 'v.descuento_admin_autorizado',
+    'v.void_reason', 'v.voided_by', 'v.voided_at', 'v.cash_register_id',
+    'v.ncf', 'v.ncf_type', 'v.ncf_name', 'v.rnc_cliente', 'v.rzn_soc_cliente',
+    'v.codigo_seguridad_ecf', 'v.qr_code_url',
+    'v.ncf_nota_credito', 'v.nota_credito_motivo', 'v.nota_credito_fecha', 'v.nota_credito_track_id'
+  ].join(', ');
+
+  const computeVisitPaymentBreakdown = (visit) => {
+    const isVoided = visit.status === 'Anulado';
+    const isPending = visit.status === 'Pendiente';
+    const total = Number(visit.total || 0);
+    const rawMethod = String(visit.metodo_pago || '').toLowerCase();
+    const hasPlanText = Boolean(
+      visit.has_plan_text ||
+      (visit.servicios && String(visit.servicios).toLowerCase().includes('plan beauty')) ||
+      (visit.items_detail && String(visit.items_detail).toLowerCase().includes('plan beauty'))
+    );
+    const isPlan = rawMethod.includes('plan') || (total === 0 && hasPlanText);
+
+    if (isVoided) {
+      return {
+        displayMethod: visit.metodo_pago || 'Efectivo',
+        isVoided: true,
+        isPending: false,
+        isPlanBeauty: isPlan,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
+        total: 0
+      };
+    }
+
+    if (isPending) {
+      return {
+        displayMethod: visit.metodo_pago || 'Pendiente',
+        isVoided: false,
+        isPending: true,
+        isPlanBeauty: false,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
+        total: 0
+      };
+    }
+
+    if (isPlan && total === 0) {
+      return {
+        displayMethod: 'Plan Beauty',
+        isVoided: false,
+        isPending: false,
+        isPlanBeauty: true,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
+        total: 0
+      };
+    }
+
+    if (rawMethod.includes('nomina') || rawMethod.includes('nómina')) {
+      return {
+        displayMethod: 'Nomina',
+        isVoided: false,
+        isPending: false,
+        isPlanBeauty: false,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: total,
+        giftCard: 0,
+        total
+      };
+    }
+
+    if (rawMethod.includes('gift')) {
+      return {
+        displayMethod: 'Gift Card',
+        isVoided: false,
+        isPending: false,
+        isPlanBeauty: false,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: total,
+        total
+      };
+    }
+
+    if (rawMethod.includes('mixto')) {
+      let ef = 0;
+      let tj = 0;
+      let tr = 0;
+      const mp = String(visit.metodo_pago || '');
+      const efMatch = mp.match(/Efectivo:\s*RD\$\s*([\d,.]+)/i);
+      const tjMatch = mp.match(/Tarjeta:\s*RD\$\s*([\d,.]+)/i);
+      const trMatch = mp.match(/Transferencia:\s*RD\$\s*([\d,.]+)/i);
+
+      if (efMatch) ef = parseFloat(efMatch[1].replace(/,/g, '')) || 0;
+      if (tjMatch) tj = parseFloat(tjMatch[1].replace(/,/g, '')) || 0;
+      if (trMatch) tr = parseFloat(trMatch[1].replace(/,/g, '')) || 0;
+
+      if (ef === 0 && tj === 0 && tr === 0) {
+        if (Number(visit.monto_recibido) > 0 && Number(visit.monto_recibido) < total) {
+          ef = Number(visit.monto_recibido);
+          if (rawMethod.includes('tarjeta')) tj = Math.max(0, total - ef);
+          else if (rawMethod.includes('transferencia')) tr = Math.max(0, total - ef);
+          else tj = Math.max(0, total - ef);
+        } else {
+          ef = total / 2;
+          tj = total / 2;
+        }
+      }
+
+      return {
+        displayMethod: 'Mixto',
+        isVoided: false,
+        isPending: false,
+        isPlanBeauty: false,
+        efectivo: ef,
+        tarjeta: tj,
+        transferencia: tr,
+        nomina: 0,
+        giftCard: 0,
+        total
+      };
+    }
+
+    if (rawMethod.includes('tarjeta') || rawMethod.includes('card')) {
+      return {
+        displayMethod: 'Tarjeta',
+        isVoided: false,
+        isPending: false,
+        isPlanBeauty: false,
+        efectivo: 0,
+        tarjeta: total,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
+        total
+      };
+    }
+
+    if (rawMethod.includes('transferencia') || rawMethod.includes('transfer')) {
+      return {
+        displayMethod: 'Transferencia',
+        isVoided: false,
+        isPending: false,
+        isPlanBeauty: isPlan,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: total,
+        nomina: 0,
+        giftCard: 0,
+        total
+      };
+    }
+
+    if (rawMethod.includes('plan')) {
+      return {
+        displayMethod: 'Plan Beauty',
+        isVoided: false,
+        isPending: false,
+        isPlanBeauty: true,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
+        total
+      };
+    }
+
+    return {
+      displayMethod: 'Efectivo',
+      isVoided: false,
+      isPending: false,
+      isPlanBeauty: isPlan,
+      efectivo: total,
+      tarjeta: 0,
+      transferencia: 0,
+      nomina: 0,
+      giftCard: 0,
+      total
+    };
+  };
+
   // --- ROUTES ---
 
   router.get('/', async (req, res) => {
     try {
-      const [rows] = await pool.query('SELECT v.*, s.name as salon_name FROM visits v LEFT JOIN salons s ON v.salon_id = s.id ORDER BY v.visited_at DESC');
+      const full = req.query.full === 'true';
+      const selectCols = full
+        ? 'v.*, s.name as salon_name, s.address as salon_address'
+        : `${VISIT_LIGHT_COLUMNS}, s.name as salon_name, s.address as salon_address`;
+      const [rows] = await pool.query(`SELECT ${selectCols} FROM visits v LEFT JOIN salons s ON v.salon_id = s.id ORDER BY v.visited_at DESC`);
       res.json(rows);
     } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Paginated, indexed Invoice History endpoint with server-side KPIs and Plan Beauty payments
+  router.get('/history', async (req, res) => {
+    try {
+      const {
+        page: rawPage = '1',
+        limit: rawLimit = '25',
+        dateFilter = 'month',
+        startDate = '',
+        endDate = '',
+        salon_id = 'all',
+        status = 'all',
+        payment = 'all',
+        search = '',
+        export: isExport = 'false'
+      } = req.query;
+
+      const exportMode = isExport === 'true';
+      const pageNum = Math.max(1, parseInt(rawPage, 10) || 1);
+      const isAllLimit = rawLimit === 'all' || exportMode;
+      const allowedLimits = [25, 50, 100, 250];
+      const parsedLimit = parseInt(rawLimit, 10);
+      const effectiveLimit = isAllLimit ? 10000 : (allowedLimits.includes(parsedLimit) ? parsedLimit : 25);
+      const offset = isAllLimit ? 0 : (pageNum - 1) * effectiveLimit;
+
+      const whereClauses = ['1=1'];
+      const params = [];
+
+      // Payments table matching filters
+      const payWhereClauses = ["p.status = 'Aprobado'"];
+      const payParams = [];
+
+      // Date filter (index-friendly ranges, never wrapping visited_at / created_at in DATE()/DATE_FORMAT())
+      const isValidDateStr = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+      if (dateFilter === 'today') {
+        whereClauses.push("v.visited_at >= DATE_FORMAT(NOW(), '%Y-%m-%d 00:00:00')");
+        payWhereClauses.push("p.created_at >= DATE_FORMAT(NOW(), '%Y-%m-%d 00:00:00')");
+      } else if (dateFilter === 'yesterday') {
+        whereClauses.push("v.visited_at >= DATE_FORMAT(NOW() - INTERVAL 1 DAY, '%Y-%m-%d 00:00:00') AND v.visited_at < DATE_FORMAT(NOW(), '%Y-%m-%d 00:00:00')");
+        payWhereClauses.push("p.created_at >= DATE_FORMAT(NOW() - INTERVAL 1 DAY, '%Y-%m-%d 00:00:00') AND p.created_at < DATE_FORMAT(NOW(), '%Y-%m-%d 00:00:00')");
+      } else if (dateFilter === 'week') {
+        whereClauses.push('v.visited_at >= NOW() - INTERVAL 7 DAY');
+        payWhereClauses.push('p.created_at >= NOW() - INTERVAL 7 DAY');
+      } else if (dateFilter === 'month') {
+        whereClauses.push("v.visited_at >= DATE_FORMAT(NOW(), '%Y-%m-01 00:00:00')");
+        payWhereClauses.push("p.created_at >= DATE_FORMAT(NOW(), '%Y-%m-01 00:00:00')");
+      } else if (dateFilter === 'last_month') {
+        whereClauses.push("v.visited_at >= DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01 00:00:00') AND v.visited_at < DATE_FORMAT(NOW(), '%Y-%m-01 00:00:00')");
+        payWhereClauses.push("p.created_at >= DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01 00:00:00') AND p.created_at < DATE_FORMAT(NOW(), '%Y-%m-01 00:00:00')");
+      } else if (dateFilter === 'custom') {
+        if (isValidDateStr(startDate)) {
+          whereClauses.push('v.visited_at >= ?');
+          params.push(`${startDate} 00:00:00`);
+          payWhereClauses.push('p.created_at >= ?');
+          payParams.push(`${startDate} 00:00:00`);
+        }
+        if (isValidDateStr(endDate)) {
+          whereClauses.push('v.visited_at <= ?');
+          params.push(`${endDate} 23:59:59`);
+          payWhereClauses.push('p.created_at <= ?');
+          payParams.push(`${endDate} 23:59:59`);
+        }
+      }
+
+      // Salon filter
+      if (salon_id && salon_id !== 'all') {
+        const sIdNum = parseInt(salon_id, 10);
+        if (!isNaN(sIdNum)) {
+          whereClauses.push('v.salon_id = ?');
+          params.push(sIdNum);
+          payWhereClauses.push('COALESCE(p.salon_id, cl.salon_id, 1) = ?');
+          payParams.push(sIdNum);
+        }
+      }
+
+      // Status filter
+      if (status && status !== 'all') {
+        if (status === 'Facturado') {
+          whereClauses.push("v.status IN ('Facturado', 'Completado')");
+        } else if (status === 'Anulado') {
+          whereClauses.push("v.status = 'Anulado'");
+        } else if (status === 'Pendiente') {
+          whereClauses.push("v.status = 'Pendiente'");
+        }
+      }
+
+      // Payment method filter
+      if (payment && payment !== 'all') {
+        if (payment === 'Efectivo') {
+          whereClauses.push(`(
+            v.status != 'Pendiente'
+            AND v.total > 0
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%mixto%'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%tarjeta%'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%card%'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%transfer%'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%plan%'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%nomina%'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%nómina%'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%gift%'
+          )`);
+        } else if (payment === 'Tarjeta') {
+          whereClauses.push(`(
+            v.status != 'Pendiente'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%mixto%'
+            AND (LOWER(COALESCE(v.metodo_pago, '')) LIKE '%tarjeta%' OR LOWER(COALESCE(v.metodo_pago, '')) LIKE '%card%')
+          )`);
+        } else if (payment === 'Transferencia') {
+          whereClauses.push(`(
+            v.status != 'Pendiente'
+            AND LOWER(COALESCE(v.metodo_pago, '')) NOT LIKE '%mixto%'
+            AND (LOWER(COALESCE(v.metodo_pago, '')) LIKE '%transferencia%' OR LOWER(COALESCE(v.metodo_pago, '')) LIKE '%transfer%')
+          )`);
+        } else if (payment === 'Plan Beauty') {
+          whereClauses.push(`(
+            v.status != 'Pendiente'
+            AND (
+              LOWER(COALESCE(v.metodo_pago, '')) LIKE '%plan%'
+              OR (v.total = 0 AND (LOWER(COALESCE(v.servicios, '')) LIKE '%plan beauty%' OR LOWER(COALESCE(v.items_detail, '')) LIKE '%plan beauty%'))
+            )
+          )`);
+        } else if (payment === 'Nomina') {
+          whereClauses.push(`(
+            v.status != 'Pendiente'
+            AND (LOWER(COALESCE(v.metodo_pago, '')) LIKE '%nomina%' OR LOWER(COALESCE(v.metodo_pago, '')) LIKE '%nómina%')
+          )`);
+        } else if (payment === 'Gift Card') {
+          whereClauses.push("v.status != 'Pendiente' AND LOWER(COALESCE(v.metodo_pago, '')) LIKE '%gift%'");
+        } else if (payment === 'Mixto') {
+          whereClauses.push("v.status != 'Pendiente' AND LOWER(COALESCE(v.metodo_pago, '')) LIKE '%mixto%'");
+        }
+      }
+
+      // Search filter (ticket, client, method, e-NCF, credit note NCF, RNC, razon social, staff, items)
+      const trimmedSearch = String(search || '').trim();
+      if (trimmedSearch) {
+        const likeTerm = `%${trimmedSearch}%`;
+        whereClauses.push(`(
+          COALESCE(v.ticket_number, '') LIKE ?
+          OR COALESCE(v.client_name, '') LIKE ?
+          OR COALESCE(v.metodo_pago, '') LIKE ?
+          OR COALESCE(v.ncf, '') LIKE ?
+          OR COALESCE(v.ncf_nota_credito, '') LIKE ?
+          OR COALESCE(v.rnc_cliente, '') LIKE ?
+          OR COALESCE(v.rzn_soc_cliente, '') LIKE ?
+          OR COALESCE(v.empleado_peluquera, '') LIKE ?
+          OR COALESCE(v.empleado_manicurista, '') LIKE ?
+          OR COALESCE(v.items_detail, '') LIKE ?
+        )`);
+        for (let i = 0; i < 10; i++) params.push(likeTerm);
+      }
+
+      const whereSql = whereClauses.join(' AND ');
+      const payWhereSql = payWhereClauses.join(' AND ');
+
+      // Build inner column list without 'v.' prefix for derived table LIMIT subquery
+      const innerCols = VISIT_LIGHT_COLUMNS.replace(/\bv\./g, '');
+
+      const rowsSql = `
+        SELECT ${VISIT_LIGHT_COLUMNS},
+               s.name as salon_name,
+               s.address as salon_address,
+               cl.email as client_email
+        FROM (
+          SELECT ${innerCols}
+          FROM visits v
+          WHERE ${whereSql}
+          ORDER BY v.visited_at DESC
+          LIMIT ? OFFSET ?
+        ) v
+        LEFT JOIN salons s ON v.salon_id = s.id
+        LEFT JOIN clients cl ON v.client_id = cl.id
+        ORDER BY v.visited_at DESC
+      `;
+
+      const kpiSql = `
+        SELECT v.status, v.total, v.metodo_pago, v.monto_recibido,
+               (LOWER(COALESCE(v.servicios, '')) LIKE '%plan beauty%' OR LOWER(COALESCE(v.items_detail, '')) LIKE '%plan beauty%') AS has_plan_text
+        FROM visits v
+        WHERE ${whereSql}
+      `;
+
+      const payAggSql = `
+        SELECT COUNT(*) as plan_payment_count,
+               COALESCE(SUM(p.amount), 0) as total_plan_beauty
+        FROM payments p
+        LEFT JOIN clients cl ON p.client_id = cl.id
+        WHERE ${payWhereSql}
+      `;
+
+      const [[rows], [kpiRows], [payAggRows]] = await Promise.all([
+        pool.query(rowsSql, [...params, effectiveLimit, offset]),
+        pool.query(kpiSql, params),
+        pool.query(payAggSql, payParams)
+      ]);
+
+      let totalCash = 0;
+      let totalCard = 0;
+      let totalTransfer = 0;
+      let totalNomina = 0;
+      let totalGiftCard = 0;
+      let voidedCount = 0;
+      let voidedAmount = 0;
+      let pendingCount = 0;
+      let activeCount = 0;
+      let planRedemptionCount = 0;
+
+      for (const row of kpiRows) {
+        const amt = Number(row.total || 0);
+        const breakdown = computeVisitPaymentBreakdown(row);
+        if (breakdown.isVoided) {
+          voidedCount += 1;
+          voidedAmount += amt;
+        } else if (breakdown.isPending) {
+          pendingCount += 1;
+        } else {
+          activeCount += 1;
+          totalCash += breakdown.efectivo;
+          totalCard += breakdown.tarjeta;
+          totalTransfer += breakdown.transferencia;
+          totalNomina += breakdown.nomina;
+          totalGiftCard += breakdown.giftCard;
+          if (breakdown.isPlanBeauty) planRedemptionCount += 1;
+        }
+      }
+
+      const totalPosBilled = totalCash + totalCard + totalTransfer + totalNomina + totalGiftCard;
+      const totalPlanBeauty = Number(payAggRows[0]?.total_plan_beauty || 0);
+      const planPaymentCount = Number(payAggRows[0]?.plan_payment_count || 0);
+      const includesPlanSubscriptions = (
+        !trimmedSearch &&
+        status !== 'Anulado' &&
+        status !== 'Pendiente' &&
+        (payment === 'all' || payment === 'Plan Beauty')
+      );
+      const totalBilled = includesPlanSubscriptions ? (totalPosBilled + totalPlanBeauty) : totalPosBilled;
+
+      const total = kpiRows.length;
+      const totalPages = isAllLimit ? 1 : Math.max(1, Math.ceil(total / effectiveLimit));
+
+      res.json({
+        rows,
+        total,
+        page: isAllLimit ? 1 : pageNum,
+        limit: isAllLimit ? 'all' : effectiveLimit,
+        totalPages,
+        kpis: {
+          totalBilled,
+          totalPosBilled,
+          totalCash,
+          totalCard,
+          totalTransfer,
+          totalNomina,
+          totalGiftCard,
+          totalPlanBeauty: includesPlanSubscriptions ? totalPlanBeauty : 0,
+          planPaymentCount: includesPlanSubscriptions ? planPaymentCount : 0,
+          includesPlanSubscriptions,
+          planRedemptionCount,
+          voidedCount,
+          voidedAmount,
+          pendingCount,
+          activeCount,
+          totalVisits: total
+        }
+      });
+    } catch (err) {
+      console.error('[GET /api/visits/history ERROR]:', err);
       res.status(500).json({ error: err.message });
     }
   });
@@ -1593,7 +2065,7 @@ function createVisitsRouter(pool, deps = {}) {
   router.post('/:id/void', async (req, res) => {
     try {
       const { id } = req.params;
-      const { reason, voided_by } = req.body;
+      const { reason, voided_by, user_name } = req.body;
 
       if (!reason || !reason.trim()) {
         return res.status(400).json({ error: 'Debes proporcionar un motivo claro para la anulación de la factura.' });
@@ -1611,7 +2083,7 @@ function createVisitsRouter(pool, deps = {}) {
       }
 
       const wasActuallyBilled = (visit.status === 'Facturado');
-      const userWhoVoided = voided_by || 'Cajero/Admin';
+      const userWhoVoided = voided_by || user_name || 'Cajero/Admin';
       const voidReasonText = reason.trim();
 
       await pool.query(

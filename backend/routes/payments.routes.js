@@ -24,12 +24,13 @@ function createPaymentsRouter(pool, options = {}) {
     }
   });
 
-  // 2. Listar pagos aprobados con información de sucursal, cliente y plan
+  // 2. Listar pagos aprobados con información de sucursal, cliente y plan (excluyendo cardnet_raw_response pesado)
   router.get('/', async (req, res) => {
     try {
       const [rows] = await pool.query(`
-        SELECT p.*, 
-               COALESCE(p.salon_id, cl.salon_id, 1) as salon_id, 
+        SELECT p.id, p.client_id, p.plan_id, p.amount, p.method, p.status,
+               p.gateway_ref, p.description, p.created_at, p.applied_by,
+               COALESCE(p.salon_id, cl.salon_id, 1) as salon_id,
                cl.nombre as client_name,
                pl.title as plan_title
         FROM payments p

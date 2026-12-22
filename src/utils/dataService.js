@@ -201,6 +201,34 @@ export const dataService = {
     }
   },
 
+  getVisitsHistory: async (params = {}, signal = undefined) => {
+    try {
+      const qs = new URLSearchParams();
+      Object.entries(params).forEach(([key, val]) => {
+        if (val !== undefined && val !== null && String(val) !== '') {
+          qs.append(key, String(val));
+        }
+      });
+      const res = await fetch(`${API_URL}/visits/history?${qs.toString()}`, signal ? { signal } : undefined);
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.error || `Error del servidor (${res.status})`);
+      }
+      const data = await res.json();
+      return {
+        ...data,
+        rows: Array.isArray(data.rows)
+          ? data.rows.map(v => ({ ...v, servicios: ensureArray(v.servicios) }))
+          : []
+      };
+    } catch (e) {
+      if (e.name !== 'AbortError') {
+        console.error("Error en getVisitsHistory:", e);
+      }
+      throw e;
+    }
+  },
+
   getPendingVisits: async (salonId = 1) => {
     try {
       const res = await fetch(`${API_URL}/visits/pending?salon_id=${salonId}`);

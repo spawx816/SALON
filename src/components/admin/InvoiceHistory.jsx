@@ -16,10 +16,32 @@ export default function InvoiceHistory() {
   const canVoid = isAdmin || Boolean(user?.permissions?.void_invoices) || Boolean(user?.permissions?.manage_staff);
   const canEditCommission = isAdmin || Boolean(user?.permissions?.manage_staff) || Boolean(user?.permissions?.void_invoices) || Boolean(user?.permissions?.edit_invoices) || Boolean(user?.permissions?.manage_commissions);
 
-  const [visits, setVisits] = useState([]);
   const [salons, setSalons] = useState([]);
-  const [payments, setPayments] = useState([]);
+  const [historyRows, setHistoryRows] = useState([]);
+  const [totalRecords, setTotalRecords] = useState(0);
+  const [serverTotalPages, setServerTotalPages] = useState(1);
+  const [serverKpis, setServerKpis] = useState({
+    totalBilled: 0,
+    totalPosBilled: 0,
+    totalCash: 0,
+    totalCard: 0,
+    totalTransfer: 0,
+    totalNomina: 0,
+    totalGiftCard: 0,
+    totalPlanBeauty: 0,
+    planPaymentCount: 0,
+    includesPlanSubscriptions: true,
+    planRedemptionCount: 0,
+    voidedCount: 0,
+    voidedAmount: 0,
+    pendingCount: 0,
+    activeCount: 0,
+    totalVisits: 0
+  });
   const [loading, setLoading] = useState(true);
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [loadingPrintData, setLoadingPrintData] = useState(false);
+  const [printRows, setPrintRows] = useState([]);
   const [emailSendingId, setEmailSendingId] = useState(null);
   const [showInvoicePrintModal, setShowInvoicePrintModal] = useState(false);
   const [selectedInvoiceForPrint, setSelectedInvoiceForPrint] = useState(null);
@@ -46,12 +68,15 @@ export default function InvoiceHistory() {
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [salonFilter, setSalonFilter] = useState('all'); // 'all' | salonId
   const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'Facturado' | 'Anulado' | 'Pendiente'
-  const [paymentFilter, setPaymentFilter] = useState('all'); // 'all' | 'Efectivo' | 'Tarjeta' | 'Transferencia' | 'Plan Beauty' | 'Mixto'
+  const [paymentFilter, setPaymentFilter] = useState('all'); // 'all' | 'Efectivo' | 'Tarjeta' | 'Transferencia' | 'Plan Beauty' | 'Nomina' | 'Gift Card' | 'Mixto'
   const [dateFilter, setDateFilter] = useState('month'); // 'today' | 'yesterday' | 'week' | 'month' | 'last_month' | 'all' | 'custom'
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [rowsPerPage, setRowsPerPage] = useState(25); // 25, 50, 100, 250, 'all'
 
   const getLoggedUserName = () => {
     return (
@@ -240,29 +265,72 @@ export default function InvoiceHistory() {
     }
   }, [user]);
 
-  const fetchAllData = async () => {
+  // Debounce search term to avoid excessive API calls while typing
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Reset page when any filter changes
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [debouncedSearch, salonFilter, statusFilter, paymentFilter, dateFilter, startDate, endDate]);
+
+  // Load lightweight static catalogs once on mount
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      dataService.getSalons().catch(() => []),
+      dataService.getStaffRecords(true).catch(() => [])
+    ]).then(([sData, stData]) => {
+      if (!active) return;
+      setSalons(Array.isArray(sData) ? sData : []);
+      setStaffList(Array.isArray(stData) ? stData : []);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const buildHistoryParams = (overrides = {}) => ({
+    page: currentPage,
+    limit: rowsPerPage,
+    dateFilter,
+    startDate: dateFilter === 'custom' ? startDate : '',
+    endDate: dateFilter === 'custom' ? endDate : '',
+    salon_id: salonFilter,
+    status: statusFilter,
+    payment: paymentFilter,
+    search: debouncedSearch,
+    ...overrides
+  });
+
+  const fetchHistory = async (signal = undefined) => {
     setLoading(true);
     try {
-      const [vData, sData, pData, stData] = await Promise.all([
-        dataService.getVisits(),
-        dataService.getSalons(),
-        dataService.getPayments(),
-        dataService.getStaffRecords(true).catch(() => [])
-      ]);
-      setVisits(Array.isArray(vData) ? vData : []);
-      setSalons(Array.isArray(sData) ? sData : []);
-      setPayments(Array.isArray(pData) ? pData : []);
-      setStaffList(Array.isArray(stData) ? stData : []);
+      const data = await dataService.getVisitsHistory(buildHistoryParams(), signal);
+      setHistoryRows(Array.isArray(data.rows) ? data.rows : []);
+      setTotalRecords(Number(data.total || 0));
+      setServerTotalPages(Math.max(1, Number(data.totalPages || 1)));
+      if (data.kpis) setServerKpis(data.kpis);
     } catch (err) {
-      console.error('Error cargando historial general de facturas:', err);
+      if (err.name !== 'AbortError') {
+        console.error('Error cargando historial de facturas:', err);
+      }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchAllData();
-  }, []);
+    const controller = new AbortController();
+    fetchHistory(controller.signal);
+    return () => controller.abort();
+  }, [currentPage, rowsPerPage, dateFilter, startDate, endDate, salonFilter, statusFilter, paymentFilter, debouncedSearch]);
+
+  const fetchAllData = async () => {
+    await fetchHistory();
+  };
 
   // Helper to extract visit timing (Start, End, Duration)
   const getVisitTiming = (visit) => {
@@ -307,28 +375,18 @@ export default function InvoiceHistory() {
     };
   };
 
-  // Helper to extract payment breakdown (Efectivo, Tarjeta, Transferencia, Plan Beauty)
+  // Helper to extract payment breakdown (Efectivo, Tarjeta, Transferencia, Nómina, Gift Card, Plan Beauty)
   const getPaymentBreakdown = (visit) => {
     const isVoided = visit.status === 'Anulado';
+    const isPending = visit.status === 'Pendiente';
     const total = Number(visit.total || 0);
     const rawMethod = (visit.metodo_pago || '').toLowerCase();
 
     // Check if it's a Plan Beauty redemption
-    const isPlan = rawMethod.includes('plan') || total === 0 || 
-      (visit.servicios && String(visit.servicios).toLowerCase().includes('plan beauty')) || 
-      (visit.items_detail && String(visit.items_detail).toLowerCase().includes('plan beauty'));
-
-    if (isPlan && total === 0) {
-      return {
-        displayMethod: 'Plan Beauty',
-        isPlanBeauty: true,
-        efectivo: 0,
-        tarjeta: 0,
-        transferencia: 0,
-        total: 0,
-        isVoided
-      };
-    }
+    const isPlan = rawMethod.includes('plan') || (total === 0 && (
+      (visit.servicios && String(visit.servicios).toLowerCase().includes('plan beauty')) ||
+      (visit.items_detail && String(visit.items_detail).toLowerCase().includes('plan beauty'))
+    ));
 
     if (isVoided) {
       return {
@@ -337,8 +395,73 @@ export default function InvoiceHistory() {
         efectivo: 0,
         tarjeta: 0,
         transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
         total: 0,
-        isVoided: true
+        isVoided: true,
+        isPending: false
+      };
+    }
+
+    if (isPending) {
+      return {
+        displayMethod: visit.metodo_pago || 'Pendiente',
+        isPlanBeauty: false,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
+        total: 0,
+        isVoided: false,
+        isPending: true
+      };
+    }
+
+    if (isPlan && total === 0) {
+      return {
+        displayMethod: 'Plan Beauty',
+        isPlanBeauty: true,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
+        total: 0,
+        isVoided: false,
+        isPending: false
+      };
+    }
+
+    // Nomina / Descuento a empleado (NO es efectivo en caja)
+    if (rawMethod.includes('nomina') || rawMethod.includes('nómina')) {
+      return {
+        displayMethod: 'Nomina',
+        isPlanBeauty: false,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: total,
+        giftCard: 0,
+        total,
+        isVoided: false,
+        isPending: false
+      };
+    }
+
+    // Gift Card
+    if (rawMethod.includes('gift')) {
+      return {
+        displayMethod: 'Gift Card',
+        isPlanBeauty: false,
+        efectivo: 0,
+        tarjeta: 0,
+        transferencia: 0,
+        nomina: 0,
+        giftCard: total,
+        total,
+        isVoided: false,
+        isPending: false
       };
     }
 
@@ -374,8 +497,11 @@ export default function InvoiceHistory() {
         efectivo: ef,
         tarjeta: tj,
         transferencia: tr,
+        nomina: 0,
+        giftCard: 0,
         total,
-        isVoided: false
+        isVoided: false,
+        isPending: false
       };
     }
 
@@ -387,8 +513,11 @@ export default function InvoiceHistory() {
         efectivo: 0,
         tarjeta: total,
         transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
         total,
-        isVoided: false
+        isVoided: false,
+        isPending: false
       };
     }
 
@@ -400,9 +529,11 @@ export default function InvoiceHistory() {
         efectivo: 0,
         tarjeta: 0,
         transferencia: total,
-        planBeauty: 0,
+        nomina: 0,
+        giftCard: 0,
         total,
-        isVoided: false
+        isVoided: false,
+        isPending: false
       };
     }
 
@@ -414,23 +545,12 @@ export default function InvoiceHistory() {
         efectivo: 0,
         tarjeta: 0,
         transferencia: 0,
+        nomina: 0,
+        giftCard: 0,
         planBeauty: total,
         total,
-        isVoided: false
-      };
-    }
-
-    // Gift Card
-    if (rawMethod.includes('gift')) {
-      return {
-        displayMethod: 'Gift Card',
-        isPlanBeauty: isPlan,
-        efectivo: 0,
-        tarjeta: 0,
-        transferencia: 0,
-        planBeauty: 0,
-        total,
-        isVoided: false
+        isVoided: false,
+        isPending: false
       };
     }
 
@@ -441,144 +561,19 @@ export default function InvoiceHistory() {
       efectivo: total,
       tarjeta: 0,
       transferencia: 0,
-      planBeauty: 0,
+      nomina: 0,
+      giftCard: 0,
       total,
-      isVoided: false
+      isVoided: false,
+      isPending: false
     };
   };
 
-  // Filter Logic for Visits
-  const filteredVisits = useMemo(() => {
-    return visits.filter(v => {
-      // Search term (ticket, client name, services, employee)
-      if (searchTerm.trim()) {
-        const term = searchTerm.toLowerCase();
-        const ticketMatch = (v.ticket_number || `TKT-${v.id}`).toLowerCase().includes(term);
-        const clientMatch = (v.client_name || '').toLowerCase().includes(term);
-        const methodMatch = (v.metodo_pago || '').toLowerCase().includes(term);
-        
-        let servicesMatch = false;
-        try {
-          if (v.items_detail) {
-            const parsed = typeof v.items_detail === 'string' ? JSON.parse(v.items_detail) : v.items_detail;
-            if (Array.isArray(parsed)) {
-              servicesMatch = parsed.some(i => 
-                (i.nombre || i.service_name || '').toLowerCase().includes(term) ||
-                (i.empleado_nombre || i.employee_name || i.empleado || '').toLowerCase().includes(term)
-              );
-            }
-          }
-        } catch (e) {}
-
-        if (!ticketMatch && !clientMatch && !methodMatch && !servicesMatch) return false;
-      }
-
-      // Salon / Localidad filter
-      if (salonFilter !== 'all') {
-        const sMatch = String(v.salon_id) === String(salonFilter) || 
-                       (v.salon_nombre && v.salon_nombre.toLowerCase().includes(String(salonFilter).toLowerCase())) ||
-                       (v.salon_name && v.salon_name.toLowerCase().includes(String(salonFilter).toLowerCase()));
-        if (!sMatch) return false;
-      }
-
-      // Status filter
-      if (statusFilter !== 'all') {
-        if (statusFilter === 'Facturado' && v.status !== 'Facturado' && v.status !== 'Completado') return false;
-        if (statusFilter === 'Anulado' && v.status !== 'Anulado') return false;
-        if (statusFilter === 'Pendiente' && v.status !== 'Pendiente') return false;
-      }
-
-      // Payment method filter
-      if (paymentFilter !== 'all') {
-        const breakdown = getPaymentBreakdown(v);
-        if (paymentFilter === 'Efectivo' && (breakdown.efectivo <= 0 || breakdown.displayMethod === 'Mixto')) return false;
-        if (paymentFilter === 'Tarjeta' && (breakdown.tarjeta <= 0 || breakdown.displayMethod === 'Mixto')) return false;
-        if (paymentFilter === 'Transferencia' && (breakdown.transferencia <= 0 || breakdown.displayMethod === 'Mixto')) return false;
-        if (paymentFilter === 'Plan Beauty' && !breakdown.isPlanBeauty) return false;
-        if (paymentFilter === 'Mixto' && breakdown.displayMethod !== 'Mixto') return false;
-        if (paymentFilter === 'Gift Card' && breakdown.displayMethod !== 'Gift Card') return false;
-      }
-
-      // Date filter
-      const vTime = new Date(v.visited_at || Date.now()).getTime();
-      const now = new Date();
-      if (dateFilter === 'today') {
-        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-        if (vTime < startOfDay) return false;
-      } else if (dateFilter === 'yesterday') {
-        const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
-        const endOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 1;
-        if (vTime < startOfYesterday || vTime > endOfYesterday) return false;
-      } else if (dateFilter === 'week') {
-        const sevenDaysAgo = now.getTime() - (7 * 24 * 60 * 60 * 1000);
-        if (vTime < sevenDaysAgo) return false;
-      } else if (dateFilter === 'month') {
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-        if (vTime < startOfMonth) return false;
-      } else if (dateFilter === 'last_month') {
-        const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
-        const endOfLastMonth = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59).getTime();
-        if (vTime < startOfLastMonth || vTime > endOfLastMonth) return false;
-      } else if (dateFilter === 'custom') {
-        if (startDate && vTime < new Date(startDate + 'T00:00:00').getTime()) return false;
-        if (endDate && vTime > new Date(endDate + 'T23:59:59').getTime()) return false;
-      }
-
-      return true;
-    });
-  }, [visits, searchTerm, salonFilter, statusFilter, paymentFilter, dateFilter, startDate, endDate]);
-
-  // Filter Logic for Plan Beauty Subscription Payments
-  const filteredPayments = useMemo(() => {
-    return payments.filter(p => {
-      // Salon / Localidad filter
-      if (salonFilter !== 'all') {
-        const sMatch = String(p.salon_id) === String(salonFilter);
-        if (!sMatch) return false;
-      }
-
-      // Date filter
-      const pTime = new Date(p.created_at || Date.now()).getTime();
-      const now = new Date();
-      if (dateFilter === 'today') {
-        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-        if (pTime < startOfDay) return false;
-      } else if (dateFilter === 'yesterday') {
-        const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
-        const endOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - 1;
-        if (pTime < startOfYesterday || pTime > endOfYesterday) return false;
-      } else if (dateFilter === 'week') {
-        const sevenDaysAgo = now.getTime() - (7 * 24 * 60 * 60 * 1000);
-        if (pTime < sevenDaysAgo) return false;
-      } else if (dateFilter === 'month') {
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
-        if (pTime < startOfMonth) return false;
-      } else if (dateFilter === 'last_month') {
-        const startOfLastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
-        const endOfLastMonth = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59).getTime();
-        if (pTime < startOfLastMonth || pTime > endOfLastMonth) return false;
-      } else if (dateFilter === 'custom') {
-        if (startDate && pTime < new Date(startDate + 'T00:00:00').getTime()) return false;
-        if (endDate && pTime > new Date(endDate + 'T23:59:59').getTime()) return false;
-      }
-
-      return true;
-    });
-  }, [payments, salonFilter, dateFilter, startDate, endDate]);
-
-  // Pagination State
-  const [currentPage, setCurrentPage] = useState(1);
-  const [rowsPerPage, setRowsPerPage] = useState(25); // 25, 50, 100, 250, 'all'
-
-  // Reset page when any filter changes
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchTerm, salonFilter, statusFilter, paymentFilter, dateFilter, startDate, endDate]);
-
-  // Pre-process items for ultra-fast rendering & calculations
+  // Pre-process ONLY the current page rows returned by the server for ultra-fast rendering
   const processedVisits = useMemo(() => {
-    return filteredVisits.map(visit => {
+    return historyRows.map(visit => {
       const isVoided = visit.status === 'Anulado';
+      const isPending = visit.status === 'Pendiente';
       const timing = getVisitTiming(visit);
       const breakdown = getPaymentBreakdown(visit);
 
@@ -621,69 +616,15 @@ export default function InvoiceHistory() {
         _itemsList: itemsList,
         _staffDisplay: staffDisplay,
         _displayService: displayService,
-        _isVoided: isVoided
+        _isVoided: isVoided,
+        _isPending: isPending
       };
     });
-  }, [filteredVisits]);
+  }, [historyRows]);
 
-  // Paginated Sliced List
-  const totalPages = rowsPerPage === 'all' ? 1 : Math.max(1, Math.ceil(processedVisits.length / (Number(rowsPerPage) || 25)));
-  const paginatedVisits = useMemo(() => {
-    if (rowsPerPage === 'all') return processedVisits;
-    const rpp = Number(rowsPerPage) || 25;
-    const start = (currentPage - 1) * rpp;
-    return processedVisits.slice(start, start + rpp);
-  }, [processedVisits, currentPage, rowsPerPage]);
-
-  // Financial Totals & KPIs
-  const kpis = useMemo(() => {
-    let totalBilled = 0;
-    let totalCash = 0;
-    let totalCard = 0;
-    let totalTransfer = 0;
-    let voidedCount = 0;
-    let voidedAmount = 0;
-    let activeCount = 0;
-    let planRedemptionCount = 0;
-
-    processedVisits.forEach(v => {
-      const amt = Number(v.total || 0);
-      const isVoid = v._isVoided;
-      const breakdown = v._breakdown;
-
-      if (isVoid) {
-        voidedCount += 1;
-        voidedAmount += amt;
-      } else {
-        activeCount += 1;
-        totalCash += breakdown.efectivo;
-        totalCard += breakdown.tarjeta;
-        totalTransfer += breakdown.transferencia;
-        if (breakdown.isPlanBeauty) planRedemptionCount += 1;
-      }
-    });
-
-    // Total Ingresos por Suscripciones / Cuotas Plan Beauty
-    const totalPlanBeauty = filteredPayments.reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
-    const planPaymentCount = filteredPayments.length;
-
-    // Gran Total Facturado = POS (Efectivo + Tarjeta + Transferencia) + Ingresos Plan Beauty
-    totalBilled = totalCash + totalCard + totalTransfer + totalPlanBeauty;
-
-    return {
-      totalBilled,
-      totalCash,
-      totalCard,
-      totalTransfer,
-      totalPlanBeauty,
-      planPaymentCount,
-      planRedemptionCount,
-      voidedCount,
-      voidedAmount,
-      activeCount,
-      totalVisits: processedVisits.length
-    };
-  }, [processedVisits, filteredPayments]);
+  const totalPages = serverTotalPages;
+  const paginatedVisits = processedVisits;
+  const kpis = serverKpis;
 
   // Branch / Location label
   const getSalonLabel = () => {
@@ -713,9 +654,11 @@ export default function InvoiceHistory() {
     const finalReason = voidCustomReason.trim() ? `${voidReasonCategory}: ${voidCustomReason.trim()}` : voidReasonCategory;
     setIsSubmittingVoid(true);
     try {
+      const actorName = voidUser || getLoggedUserName() || 'Administrador';
       await dataService.voidVisit(targetVisitToVoid.id, {
         reason: finalReason,
-        user_name: voidUser || 'Administrador',
+        voided_by: actorName,
+        user_name: actorName,
         ticket_number: targetVisitToVoid.ticket_number,
         total: targetVisitToVoid.total,
         metodo_pago: targetVisitToVoid.metodo_pago,
@@ -733,147 +676,178 @@ export default function InvoiceHistory() {
     }
   };
 
-  // NATIVE EXCEL (.xlsx) EXPORT USING SHEETJS
-  const handleExportExcel = () => {
-    const periodStr = getPeriodLabel();
-    const generationDate = new Date().toLocaleString('es-DO');
+  // On-demand Print Preview loader
+  const handleOpenPrintModal = async () => {
+    setShowPrintModal(true);
+    setLoadingPrintData(true);
+    try {
+      const data = await dataService.getVisitsHistory(buildHistoryParams({ export: 'true', limit: 'all', page: 1 }));
+      setPrintRows(Array.isArray(data.rows) ? data.rows : []);
+    } catch (err) {
+      console.error('Error cargando filas para impresión:', err);
+      setPrintRows(historyRows);
+    } finally {
+      setLoadingPrintData(false);
+    }
+  };
 
-    // Build worksheet data (Array of Arrays)
-    const excelRows = [];
+  // NATIVE EXCEL (.xlsx) EXPORT USING SHEETJS (ON-DEMAND)
+  const handleExportExcel = async () => {
+    setExportingExcel(true);
+    try {
+      const exportData = await dataService.getVisitsHistory(buildHistoryParams({ export: 'true', limit: 'all', page: 1 }));
+      const rowsToExport = Array.isArray(exportData.rows) ? exportData.rows : [];
+      const expKpis = exportData.kpis || kpis;
+      const periodStr = getPeriodLabel();
+      const generationDate = new Date().toLocaleString('es-DO');
 
-    // Header metadata
-    excelRows.push(['PLAN BEAUTY RD - SALON & SPA']);
-    excelRows.push(['REPORTE GENERAL DE FACTURACIÓN Y VENTAS POR MÉTODOS DE PAGO']);
-    excelRows.push([`Sucursal: ${getSalonLabel()}`, `Período: ${periodStr}`, `Fecha de Emisión: ${generationDate}`]);
-    excelRows.push([
-      `Facturas Activas: ${kpis.activeCount} (${kpis.voidedCount} anuladas)`,
-      `Total Facturado: RD$ ${kpis.totalBilled.toFixed(2)}`,
-      `Efectivo: RD$ ${kpis.totalCash.toFixed(2)}`,
-      `Tarjeta: RD$ ${kpis.totalCard.toFixed(2)}`,
-      `Transferencia: RD$ ${kpis.totalTransfer.toFixed(2)}`
-    ]);
-    excelRows.push([]); // Blank row
+      const excelRows = [];
 
-    // Table Column Headers
-    excelRows.push([
-      'Ticket #',
-      'Fecha',
-      'Hora Entrada',
-      'Hora Facturación',
-      'Duración Salón',
-      'Cliente',
-      'ID Cliente',
-      'Servicios Realizados',
-      'Personal Asignado',
-      'Método de Pago',
-      'Efectivo (RD$)',
-      'Tarjeta (RD$)',
-      'Transferencia (RD$)',
-      'Total Facturado (RD$)',
-      'Estado',
-      'Auditoría / Motivo Anulación'
-    ]);
-
-    // Data Rows
-    filteredVisits.forEach(v => {
-      let sNames = [];
-      let staffNames = [];
-      try {
-        if (v.items_detail) {
-          const parsed = typeof v.items_detail === 'string' ? JSON.parse(v.items_detail) : v.items_detail;
-          if (Array.isArray(parsed)) {
-            sNames = parsed.map(i => i.nombre || i.service_name || '');
-            staffNames = parsed.map(i => i.empleado_nombre || i.employee_name || i.empleado || '');
-          }
-        }
-      } catch (e) {}
-
-      const timing = getVisitTiming(v);
-      const breakdown = getPaymentBreakdown(v);
-
-      let displayService = sNames.join(' + ');
-      if (!displayService && v.servicios) {
-        try {
-          if (Array.isArray(v.servicios)) displayService = v.servicios.join(' + ');
-          else if (typeof v.servicios === 'string' && v.servicios.startsWith('[')) displayService = JSON.parse(v.servicios).join(' + ');
-          else if (v.servicios !== 'Ticket en Construcción' && v.servicios !== 'Servicio en preparación') displayService = String(v.servicios);
-        } catch (e) {}
-      }
-      if (!displayService || displayService === 'Ticket en Construcción') {
-        displayService = breakdown.isPlanBeauty ? 'Lavado y Secado (Plan Beauty)' : 'Servicio General';
-      }
-
+      // Header metadata
+      excelRows.push(['PLAN BEAUTY RD - SALON & SPA']);
+      excelRows.push(['REPORTE GENERAL DE FACTURACIÓN Y VENTAS POR MÉTODOS DE PAGO']);
+      excelRows.push([`Sucursal: ${getSalonLabel()}`, `Período: ${periodStr}`, `Fecha de Emisión: ${generationDate}`]);
       excelRows.push([
-        v.ticket_number || `SD-${String(v.id).slice(-4)}`,
-        timing.formattedDate,
-        timing.formattedStartTime,
-        timing.formattedEndTime,
-        timing.durationText,
-        v.client_name || 'Cliente General',
-        v.client_id || 'INVITADO',
-        displayService,
-        [...new Set(staffNames.filter(Boolean))].join(', ') || 'Personal de turno',
-        breakdown.displayMethod,
-        breakdown.efectivo,
-        breakdown.tarjeta,
-        breakdown.transferencia,
-        breakdown.total,
-        v.status || 'Facturado',
-        v.void_reason ? `Anulado por ${v.voided_by || 'Admin'}: ${v.void_reason}` : ''
+        `Facturas Activas: ${expKpis.activeCount} (${expKpis.voidedCount} anuladas, ${expKpis.pendingCount || 0} pendientes)`,
+        `Total POS: RD$ ${(expKpis.totalPosBilled ?? expKpis.totalBilled).toFixed(2)}`,
+        `Efectivo: RD$ ${expKpis.totalCash.toFixed(2)}`,
+        `Tarjeta: RD$ ${expKpis.totalCard.toFixed(2)}`,
+        `Transferencia: RD$ ${expKpis.totalTransfer.toFixed(2)}`,
+        `Nómina: RD$ ${(expKpis.totalNomina || 0).toFixed(2)}`
       ]);
-    });
+      excelRows.push([]); // Blank row
 
-    excelRows.push([]); // Blank row before totals
+      // Table Column Headers
+      excelRows.push([
+        'Ticket #',
+        'e-NCF',
+        'Sucursal',
+        'Fecha',
+        'Hora Entrada',
+        'Hora Facturación',
+        'Duración Salón',
+        'Cliente',
+        'ID Cliente',
+        'Servicios Realizados',
+        'Personal Asignado',
+        'Método de Pago',
+        'Efectivo (RD$)',
+        'Tarjeta (RD$)',
+        'Transferencia (RD$)',
+        'Nómina (RD$)',
+        'Total Facturado (RD$)',
+        'Estado',
+        'Auditoría / Motivo Anulación'
+      ]);
 
-    // Totals Row
-    excelRows.push([
-      'TOTALES GENERALES',
-      '',
-      '',
-      '',
-      '',
-      `${kpis.activeCount} facturas activas`,
-      '',
-      '',
-      '',
-      '',
-      kpis.totalCash,
-      kpis.totalCard,
-      kpis.totalTransfer,
-      kpis.totalBilled,
-      `${kpis.voidedCount} anuladas`,
-      ''
-    ]);
+      // Data Rows
+      rowsToExport.forEach(v => {
+        let sNames = [];
+        let staffNames = [];
+        try {
+          if (v.items_detail) {
+            const parsed = typeof v.items_detail === 'string' ? JSON.parse(v.items_detail) : v.items_detail;
+            if (Array.isArray(parsed)) {
+              sNames = parsed.map(i => i.nombre || i.service_name || '');
+              staffNames = parsed.map(i => i.empleado_nombre || i.employee_name || i.empleado || '');
+            }
+          }
+        } catch (e) {}
 
-    // Create Worksheet
-    const ws = XLSX.utils.aoa_to_sheet(excelRows);
+        const timing = getVisitTiming(v);
+        const breakdown = getPaymentBreakdown(v);
 
-    // Set Column Widths in Excel
-    ws['!cols'] = [
-      { wch: 13 }, // Ticket #
-      { wch: 13 }, // Fecha
-      { wch: 15 }, // Hora Entrada
-      { wch: 17 }, // Hora Facturación
-      { wch: 16 }, // Duración
-      { wch: 26 }, // Cliente
-      { wch: 16 }, // ID
-      { wch: 34 }, // Servicios
-      { wch: 28 }, // Personal
-      { wch: 16 }, // Método
-      { wch: 16 }, // Efectivo
-      { wch: 16 }, // Tarjeta
-      { wch: 19 }, // Transferencia
-      { wch: 22 }, // Total Facturado
-      { wch: 14 }, // Estado
-      { wch: 38 }  // Auditoría
-    ];
+        let displayService = sNames.join(' + ');
+        if (!displayService && v.servicios) {
+          try {
+            if (Array.isArray(v.servicios)) displayService = v.servicios.join(' + ');
+            else if (typeof v.servicios === 'string' && v.servicios.startsWith('[')) displayService = JSON.parse(v.servicios).join(' + ');
+            else if (v.servicios !== 'Ticket en Construcción' && v.servicios !== 'Servicio en preparación') displayService = String(v.servicios);
+          } catch (e) {}
+        }
+        if (!displayService || displayService === 'Ticket en Construcción') {
+          displayService = breakdown.isPlanBeauty ? 'Lavado y Secado (Plan Beauty)' : 'Servicio General';
+        }
 
-    // Create Workbook
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Facturación y Ventas');
+        excelRows.push([
+          v.ticket_number || `SD-${String(v.id).slice(-4)}`,
+          v.ncf || '',
+          v.salon_name || v.salon_nombre || 'Sin Sucursal',
+          timing.formattedDate,
+          timing.formattedStartTime,
+          timing.formattedEndTime,
+          timing.durationText,
+          v.client_name || 'Cliente General',
+          v.client_id || 'INVITADO',
+          displayService,
+          [...new Set(staffNames.filter(Boolean))].join(', ') || 'Personal de turno',
+          breakdown.displayMethod,
+          breakdown.efectivo,
+          breakdown.tarjeta,
+          breakdown.transferencia,
+          breakdown.nomina || 0,
+          breakdown.total,
+          v.status || 'Facturado',
+          v.void_reason ? `Anulado por ${v.voided_by || 'Admin'}: ${v.void_reason}` : ''
+        ]);
+      });
 
-    // Download native .xlsx file
-    XLSX.writeFile(wb, `PlanBeauty_Reporte_Facturacion_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      excelRows.push([]); // Blank row before totals
+
+      // Totals Row
+      excelRows.push([
+        'TOTALES POS',
+        '',
+        '',
+        '',
+        '',
+        '',
+        '',
+        `${expKpis.activeCount} facturas activas`,
+        '',
+        '',
+        '',
+        '',
+        expKpis.totalCash,
+        expKpis.totalCard,
+        expKpis.totalTransfer,
+        expKpis.totalNomina || 0,
+        expKpis.totalPosBilled ?? expKpis.totalBilled,
+        `${expKpis.voidedCount} anuladas`,
+        ''
+      ]);
+
+      const ws = XLSX.utils.aoa_to_sheet(excelRows);
+      ws['!cols'] = [
+        { wch: 13 }, // Ticket #
+        { wch: 16 }, // e-NCF
+        { wch: 24 }, // Sucursal
+        { wch: 13 }, // Fecha
+        { wch: 15 }, // Hora Entrada
+        { wch: 17 }, // Hora Facturación
+        { wch: 16 }, // Duración
+        { wch: 26 }, // Cliente
+        { wch: 16 }, // ID
+        { wch: 34 }, // Servicios
+        { wch: 28 }, // Personal
+        { wch: 16 }, // Método
+        { wch: 16 }, // Efectivo
+        { wch: 16 }, // Tarjeta
+        { wch: 19 }, // Transferencia
+        { wch: 15 }, // Nómina
+        { wch: 22 }, // Total Facturado
+        { wch: 14 }, // Estado
+        { wch: 38 }  // Auditoría
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Facturación y Ventas');
+      XLSX.writeFile(wb, `PlanBeauty_Reporte_Facturacion_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    } catch (err) {
+      alert('Error exportando reporte a Excel: ' + err.message);
+    } finally {
+      setExportingExcel(false);
+    }
   };
 
   // Trigger Print View
@@ -960,7 +934,7 @@ export default function InvoiceHistory() {
           {/* PRINT & PDF PREVIEW BUTTON */}
           <button
             type="button"
-            onClick={() => setShowPrintModal(true)}
+            onClick={handleOpenPrintModal}
             style={{ background: '#f8fafc', border: '1px solid #94a3b8', color: '#0f172a', padding: '0.5rem 0.95rem', borderRadius: '9px', fontSize: '0.75rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}
             title="Abrir vista de impresión y exportación en PDF formal"
           >
@@ -971,12 +945,13 @@ export default function InvoiceHistory() {
           {/* NATIVE EXCEL .XLSX BUTTON */}
           <button
             type="button"
+            disabled={exportingExcel}
             onClick={handleExportExcel}
-            style={{ background: '#047857', border: 'none', color: '#ffffff', padding: '0.5rem 1.05rem', borderRadius: '9px', fontSize: '0.75rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', boxShadow: '0 2px 6px rgba(4,120,87,0.3)' }}
+            style={{ background: '#047857', border: 'none', color: '#ffffff', padding: '0.5rem 1.05rem', borderRadius: '9px', fontSize: '0.75rem', fontWeight: 800, cursor: exportingExcel ? 'wait' : 'pointer', opacity: exportingExcel ? 0.75 : 1, display: 'flex', alignItems: 'center', gap: '0.4rem', boxShadow: '0 2px 6px rgba(4,120,87,0.3)' }}
             title="Descargar archivo oficial de Excel (.xlsx) con columnas separadas y números formateados"
           >
             <FileSpreadsheet size={15} />
-            <span>Descargar Excel (.xlsx)</span>
+            <span>{exportingExcel ? 'Exportando...' : 'Descargar Excel (.xlsx)'}</span>
           </button>
 
         </div>
@@ -991,9 +966,16 @@ export default function InvoiceHistory() {
           <h3 style={{ margin: '0.2rem 0 0.1rem', fontSize: '1.25rem', fontWeight: 900, color: '#0f172a', whiteSpace: 'nowrap' }}>
             RD$ {kpis.totalBilled.toLocaleString('es-DO', { minimumFractionDigits: 2 })}
           </h3>
-          <span style={{ fontSize: '0.65rem', color: '#16a34a', fontWeight: 700 }}>
-            {kpis.activeCount} facturas activas
+          <span style={{ fontSize: '0.65rem', color: '#16a34a', fontWeight: 700, display: 'block' }}>
+            {kpis.activeCount} facturas activas{kpis.pendingCount > 0 ? ` • ${kpis.pendingCount} pend.` : ''}
           </span>
+          {(kpis.totalNomina > 0 || kpis.totalGiftCard > 0) && (
+            <span style={{ fontSize: '0.6rem', color: '#64748b', display: 'block', marginTop: '2px' }}>
+              {kpis.totalNomina > 0 ? `Nómina: RD$ ${kpis.totalNomina.toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : ''}
+              {kpis.totalNomina > 0 && kpis.totalGiftCard > 0 ? ' • ' : ''}
+              {kpis.totalGiftCard > 0 ? `Gift: RD$ ${kpis.totalGiftCard.toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : ''}
+            </span>
+          )}
         </div>
 
         {/* EFECTIVO */}
@@ -1056,7 +1038,7 @@ export default function InvoiceHistory() {
             <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
             <input
               type="text"
-              placeholder="Buscar # ticket, cliente, colaborador..."
+              placeholder="Buscar # ticket, e-NCF, RNC, cliente, colaborador..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               style={{ width: '100%', padding: '0.45rem 0.5rem 0.45rem 1.9rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.75rem', outline: 'none', boxSizing: 'border-box' }}
@@ -1144,6 +1126,7 @@ export default function InvoiceHistory() {
               <option value="Tarjeta">Tarjeta</option>
               <option value="Transferencia">Transferencia</option>
               <option value="Plan Beauty">Plan Beauty</option>
+              <option value="Nomina">Nómina (Empleado)</option>
               <option value="Gift Card">Gift Card</option>
               <option value="Mixto">Pago Mixto</option>
             </select>
@@ -1176,10 +1159,10 @@ export default function InvoiceHistory() {
         {/* TABLE HEADER BAR */}
         <div style={{ padding: '0.75rem 1.25rem', borderBottom: '1px solid #f1f5f9', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: '0.775rem', fontWeight: 800, color: '#334155' }}>
-            📋 Mostrando {filteredVisits.length} facturas registradas ({getPeriodLabel()})
+            📋 Mostrando {totalRecords} registros ({getPeriodLabel()})
           </span>
           <span style={{ fontSize: '0.725rem', color: '#64748b' }}>
-            {kpis.activeCount} activas • {kpis.voidedCount} anuladas • {kpis.planRedemptionCount} canjes Plan Beauty
+            {kpis.activeCount} facturadas • {kpis.voidedCount} anuladas{kpis.pendingCount > 0 ? ` • ${kpis.pendingCount} pendientes` : ''} • {kpis.planRedemptionCount} canjes Plan Beauty
           </span>
         </div>
 
@@ -1187,7 +1170,7 @@ export default function InvoiceHistory() {
           <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b', fontSize: '0.85rem' }}>
             Cargando historial de facturas y operaciones...
           </div>
-        ) : filteredVisits.length === 0 ? (
+        ) : totalRecords === 0 ? (
           <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b', fontSize: '0.85rem' }}>
             No se encontraron facturas con los filtros seleccionados.
           </div>
@@ -1243,7 +1226,7 @@ export default function InvoiceHistory() {
                           </span>
                         )}
                         <span style={{ display: 'block', fontSize: '0.625rem', color: '#64748b', whiteSpace: 'nowrap' }}>
-                          {visit.salon_nombre || 'San Vicente'}
+                          {visit.salon_name || visit.salon_nombre || 'Sin Sucursal'}
                         </span>
                       </td>
 
@@ -1292,9 +1275,17 @@ export default function InvoiceHistory() {
 
                       {/* METODO BADGE */}
                       <td style={{ padding: '0.55rem 0.65rem', whiteSpace: 'nowrap' }}>
-                        {breakdown.isPlanBeauty ? (
+                        {visit._isPending ? (
+                          <span style={{ background: '#fef9c3', color: '#854d0e', border: '1px solid #fde047', padding: '2px 6px', borderRadius: '5px', fontSize: '0.65rem', fontWeight: 800 }}>
+                            ⏳ Pendiente
+                          </span>
+                        ) : breakdown.isPlanBeauty ? (
                           <span style={{ background: '#fdf2f8', color: '#be185d', border: '1px solid #fbcfe8', padding: '2px 6px', borderRadius: '5px', fontSize: '0.65rem', fontWeight: 800 }}>
                             💎 Plan Beauty
+                          </span>
+                        ) : breakdown.displayMethod === 'Nomina' ? (
+                          <span style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #fcd34d', padding: '2px 6px', borderRadius: '5px', fontSize: '0.65rem', fontWeight: 800 }}>
+                            💼 Nómina
                           </span>
                         ) : breakdown.displayMethod === 'Mixto' ? (
                           <span style={{ background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', padding: '2px 6px', borderRadius: '5px', fontSize: '0.65rem', fontWeight: 800 }}>
@@ -1352,6 +1343,10 @@ export default function InvoiceHistory() {
                         {isVoided ? (
                           <span style={{ background: '#fee2e2', color: '#991b1b', border: '1px solid #fca5a5', padding: '2px 5px', borderRadius: '4px', fontSize: '0.625rem', fontWeight: 800 }}>
                             🚫 ANULADA
+                          </span>
+                        ) : visit._isPending ? (
+                          <span style={{ background: '#fef9c3', color: '#854d0e', border: '1px solid #fde047', padding: '2px 5px', borderRadius: '4px', fontSize: '0.625rem', fontWeight: 800 }}>
+                            ⏳ Pendiente
                           </span>
                         ) : (
                           <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #bbf7d0', padding: '2px 5px', borderRadius: '4px', fontSize: '0.625rem', fontWeight: 800 }}>
@@ -1527,9 +1522,16 @@ export default function InvoiceHistory() {
                   RD$ {kpis.totalTransfer.toLocaleString('es-DO', { minimumFractionDigits: 2 })}
                 </td>
 
-                {/* GRAN TOTAL FACTURADO */}
+                {/* GRAN TOTAL POS (RECONCILIADO CON LA TABLA) */}
                 <td style={{ padding: '0.75rem 0.65rem', textAlign: 'right', background: '#831843', color: '#fbcfe8', fontSize: '0.85rem', whiteSpace: 'nowrap' }}>
-                  RD$ {kpis.totalBilled.toLocaleString('es-DO', { minimumFractionDigits: 2 })}
+                  <div>RD$ {(kpis.totalPosBilled ?? kpis.totalBilled).toLocaleString('es-DO', { minimumFractionDigits: 2 })}</div>
+                  {(kpis.totalNomina > 0 || kpis.totalGiftCard > 0) && (
+                    <div style={{ fontSize: '0.6rem', color: '#fde68a', fontWeight: 700 }}>
+                      {kpis.totalNomina > 0 ? `Inc. Nómina RD$ ${kpis.totalNomina.toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : ''}
+                      {kpis.totalNomina > 0 && kpis.totalGiftCard > 0 ? ' · ' : ''}
+                      {kpis.totalGiftCard > 0 ? `Gift RD$ ${kpis.totalGiftCard.toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : ''}
+                    </div>
+                  )}
                 </td>
 
                 <td colSpan={2} className="no-print" style={{ padding: '0.75rem 0.65rem', textAlign: 'center', fontSize: '0.7rem', color: '#94a3b8' }}>
@@ -1541,11 +1543,11 @@ export default function InvoiceHistory() {
         )}
 
         {/* PAGINATION CONTROLS BAR */}
-        {!loading && filteredVisits.length > 0 && (
+        {!loading && totalRecords > 0 && (
           <div className="no-print" style={{ padding: '0.75rem 1.25rem', borderTop: '1px solid #f1f5f9', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
               <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                Mostrando {rowsPerPage === 'all' ? `1 - ${filteredVisits.length}` : `${Math.min(filteredVisits.length, (currentPage - 1) * (Number(rowsPerPage) || 25) + 1)} - ${Math.min(filteredVisits.length, currentPage * (Number(rowsPerPage) || 25))}`} de {filteredVisits.length} facturas
+                Mostrando {rowsPerPage === 'all' ? `1 - ${totalRecords}` : `${Math.min(totalRecords, (currentPage - 1) * (Number(rowsPerPage) || 25) + 1)} - ${Math.min(totalRecords, currentPage * (Number(rowsPerPage) || 25))}`} de {totalRecords} facturas
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                 <span style={{ fontSize: '0.725rem', color: '#64748b' }}>Por página:</span>
@@ -1696,7 +1698,7 @@ export default function InvoiceHistory() {
                   <div style={{ border: '1px solid #fbcfe8', background: '#fdf2f8', padding: '0.55rem', borderRadius: '8px' }}>
                     <span style={{ fontSize: '0.6rem', color: '#9d174d', fontWeight: 700, textTransform: 'uppercase' }}>Plan Beauty</span>
                     <div style={{ fontSize: '0.95rem', fontWeight: 900, color: '#be185d' }}>
-                      {kpis.totalPlanBeauty > 0 ? `RD$ ${kpis.totalPlanBeauty.toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : `${kpis.planCount} canjes`}
+                      {kpis.totalPlanBeauty > 0 ? `RD$ ${kpis.totalPlanBeauty.toLocaleString('es-DO', { minimumFractionDigits: 2 })}` : `${kpis.planRedemptionCount} canjes`}
                     </div>
                   </div>
                   <div style={{ border: '1px solid #fecaca', background: '#fef2f2', padding: '0.55rem', borderRadius: '8px' }}>
@@ -1725,10 +1727,17 @@ export default function InvoiceHistory() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredVisits.map((v, i) => {
+                    {loadingPrintData ? (
+                      <tr>
+                        <td colSpan={11} style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>
+                          Cargando todas las facturas del período para impresión...
+                        </td>
+                      </tr>
+                    ) : printRows.map((v, i) => {
                       const timing = getVisitTiming(v);
                       const b = getPaymentBreakdown(v);
                       const isV = v.status === 'Anulado';
+                      const isP = v.status === 'Pendiente';
 
                       let sNames = [];
                       try {
@@ -1740,11 +1749,12 @@ export default function InvoiceHistory() {
 
                       let displayService = sNames.join(' + ');
                       if (!displayService || displayService === 'Ticket en Construcción') {
-                        displayService = b.isPlanBeauty ? 'Lavado y Secado (Plan Beauty)' : (v.servicios || 'Servicio General');
+                        const fallbackServ = Array.isArray(v.servicios) ? v.servicios.join(' + ') : v.servicios;
+                        displayService = b.isPlanBeauty ? 'Lavado y Secado (Plan Beauty)' : (fallbackServ || 'Servicio General');
                       }
 
                       return (
-                        <tr key={i} style={{ borderBottom: '1px solid #e2e8f0', background: isV ? '#fef2f2' : 'transparent' }}>
+                        <tr key={i} style={{ borderBottom: '1px solid #e2e8f0', background: isV ? '#fef2f2' : (isP ? '#fefce8' : 'transparent') }}>
                           <td style={{ padding: '4px 5px', fontWeight: 700 }}>{v.ticket_number || `SD-${String(v.id).slice(-4)}`}</td>
                           <td style={{ padding: '4px 5px' }}>{timing.formattedDate} {timing.formattedEndTime}</td>
                           <td style={{ padding: '4px 5px' }}>{timing.durationText}</td>
@@ -1757,18 +1767,23 @@ export default function InvoiceHistory() {
                           <td style={{ padding: '4px 5px', textAlign: 'right' }}>{b.tarjeta > 0 ? b.tarjeta.toFixed(2) : '-'}</td>
                           <td style={{ padding: '4px 5px', textAlign: 'right' }}>{b.transferencia > 0 ? b.transferencia.toFixed(2) : '-'}</td>
                           <td style={{ padding: '4px 5px', textAlign: 'right', fontWeight: 800 }}>{b.isPlanBeauty ? 'Plan Beauty' : `RD$ ${b.total.toFixed(2)}`}</td>
-                          <td style={{ padding: '4px 5px', textAlign: 'center' }}>{isV ? 'ANULADA' : 'OK'}</td>
+                          <td style={{ padding: '4px 5px', textAlign: 'center' }}>{isV ? 'ANULADA' : (isP ? 'PEND.' : 'OK')}</td>
                         </tr>
                       );
                     })}
                   </tbody>
                   <tfoot>
                     <tr style={{ background: '#0f172a', color: '#ffffff', fontWeight: 900 }}>
-                      <td colSpan={6} style={{ padding: '6px' }}>TOTALES ({kpis.activeCount} facturas activas):</td>
+                      <td colSpan={6} style={{ padding: '6px' }}>TOTALES POS ({kpis.activeCount} facturas activas):</td>
                       <td style={{ padding: '6px', textAlign: 'right' }}>RD$ {kpis.totalCash.toFixed(2)}</td>
                       <td style={{ padding: '6px', textAlign: 'right' }}>RD$ {kpis.totalCard.toFixed(2)}</td>
                       <td style={{ padding: '6px', textAlign: 'right' }}>RD$ {kpis.totalTransfer.toFixed(2)}</td>
-                      <td style={{ padding: '6px', textAlign: 'right', background: '#be185d' }}>RD$ {kpis.totalBilled.toFixed(2)}</td>
+                      <td style={{ padding: '6px', textAlign: 'right', background: '#be185d' }}>
+                        RD$ {(kpis.totalPosBilled ?? kpis.totalBilled).toFixed(2)}
+                        {kpis.totalNomina > 0 && (
+                          <div style={{ fontSize: '0.55rem', fontWeight: 600 }}>Inc. Nómina RD$ {kpis.totalNomina.toFixed(2)}</div>
+                        )}
+                      </td>
                       <td></td>
                     </tr>
                   </tfoot>

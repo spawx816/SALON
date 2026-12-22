@@ -47,6 +47,12 @@ export default function ElectronicInvoicePrintModal({ invoice, isOpen, onClose }
   const securityCode = isFiscalOfficial ? (invoice.codigo_seguridad_ecf || 'S/DqDu') : null;
 
   const emisorRnc = '131917038';
+  const branchName = invoice.salon_name || invoice.salon_nombre || (String(invoice.salon_id) === '4' ? 'Abatte Peluquería Sirena Villa Mella' : 'Sucursal San Vicente de Paúl');
+  const branchAddress = invoice.salon_address || (
+    String(invoice.salon_id) === '4' || String(branchName).toLowerCase().includes('villa mella')
+      ? 'Av. Hermanas Mirabal, Villa Mella, Multicentro La Sirena'
+      : 'Av. San Vicente de Paúl #48, SDE'
+  );
   const compradorRnc = invoice.rnc_cliente || '';
   // Normalized date for DGII ConsultaTimbre (DD-MM-YYYY)
   const pad2 = n => String(n).padStart(2, '0');
@@ -144,8 +150,8 @@ export default function ElectronicInvoicePrintModal({ invoice, isOpen, onClose }
             <div style={{ textAlign: 'left', marginBottom: '8px' }}>
               <div style={{ fontWeight: 900, fontSize: '11px', textTransform: 'uppercase' }}>PLAN BEAUTY RD</div>
               <div style={{ fontWeight: 800 }}>ABATTE PELUQUERIA, SRL</div>
-              <div>Sucursal San Vicente de Paúl</div>
-              <div>Dirección: Av. San Vicente de Paúl #48, SDE</div>
+              <div>{branchName}</div>
+              <div>Dirección: {branchAddress}</div>
               <div>RNC: 131917038</div>
             </div>
 
