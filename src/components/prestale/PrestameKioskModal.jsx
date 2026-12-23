@@ -86,6 +86,78 @@ const PAYMENT_TYPE_LABELS = {
   REVERSAL: 'Reverso'
 };
 
+function LoanStepTracker({ status, requiresResign = false }) {
+  const stepMap = {
+    DRAFT: { num: 1, badge: 'Tu turno ahora', badgeBg: '#fef3c7', badgeFg: '#92400e', next: 'Completa los 4 requisitos de tu expediente y envía tu solicitud.' },
+    CORRECTION_REQUESTED: { num: 1, badge: 'Tu turno ahora', badgeBg: '#ffedd5', badgeFg: '#9a3412', next: 'Atiende la observación de administración en tu expediente y vuelve a enviarlo.' },
+    PENDING_REVIEW: { num: 2, badge: 'En revisión', badgeBg: '#dbeafe', badgeFg: '#1e40af', next: 'No tienes que hacer nada ahora. Te avisaremos por correo apenas sea evaluada.' },
+    APPROVED_RESERVED: {
+      num: 3,
+      badge: 'Tu turno ahora',
+      badgeBg: '#dcfce7',
+      badgeFg: '#166534',
+      next: requiresResign
+        ? 'Las condiciones cambiaron: primero vuelve a firmar con OTP y luego autoriza tu desembolso.'
+        : 'Pulsa "Autorizar desembolso con código OTP" para que Finanzas realice tu transferencia.'
+    },
+    DISBURSEMENT_AUTHORIZED: { num: 3, badge: 'Esperando transferencia', badgeBg: '#e0e7ff', badgeFg: '#3730a3', next: 'Ya autorizaste el desembolso. Finanzas depositará en tu cuenta y te llegará confirmación por correo.' },
+    ACTIVE: { num: 4, badge: 'En curso', badgeBg: '#dcfce7', badgeFg: '#166534', next: 'Consulta aquí cada cuota y cómo se va saldando en cada nómina.' }
+  };
+  const cfg = stepMap[status];
+  if (!cfg) return null;
+
+  const steps = [
+    { num: 1, label: 'Solicitud' },
+    { num: 2, label: 'Evaluación' },
+    { num: 3, label: 'Desembolso' },
+    { num: 4, label: 'Activo' }
+  ];
+
+  return (
+    <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '16px', padding: '0.9rem 1rem' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: '0.72rem', fontWeight: 900, color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.35px' }}>
+          Progreso de tu solicitud
+        </span>
+        <span style={{ background: cfg.badgeBg, color: cfg.badgeFg, padding: '0.2rem 0.65rem', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800 }}>
+          {cfg.badge}
+        </span>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.35rem', marginBottom: '0.7rem' }}>
+        {steps.map((s) => {
+          const isDone = cfg.num > s.num || (status === 'ACTIVE' && s.num === 4);
+          const isCur = cfg.num === s.num && status !== 'ACTIVE';
+          return (
+            <div key={s.num} style={{ textAlign: 'center' }}>
+              <div style={{
+                width: '26px',
+                height: '26px',
+                lineHeight: '26px',
+                borderRadius: '50%',
+                margin: '0 auto 0.25rem',
+                background: isDone ? '#16a34a' : isCur ? '#1d4ed8' : '#e2e8f0',
+                color: (isDone || isCur) ? '#ffffff' : '#64748b',
+                fontSize: '0.75rem',
+                fontWeight: 900
+              }}>
+                {isDone ? '✓' : s.num}
+              </div>
+              <div style={{ fontSize: '0.68rem', fontWeight: (isDone || isCur) ? 800 : 600, color: isDone ? '#166534' : isCur ? '#1e3a8a' : '#94a3b8' }}>
+                {s.label}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div style={{ background: '#f8fafc', borderRadius: '10px', padding: '0.55rem 0.75rem', fontSize: '0.76rem', color: '#334155', lineHeight: 1.4 }}>
+        <strong style={{ color: '#0f172a' }}>Siguiente paso:</strong> {cfg.next}
+      </div>
+    </div>
+  );
+}
+
 export default function PrestameKioskModal({ employee, isOpen, onClose }) {
   // Core session & privacy states
   const [view, setView] = useState('otp_access'); // otp_access | hub | simulator | expediente | submitted | disbursement_otp | disbursement_done
@@ -609,6 +681,15 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
           {view === 'hub' && evaluation && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
 
+              {/* Visual 4-Step Progress Tracker */}
+              {(() => {
+                const trackedLoan = activeLoan || approvedLoan || waitingLoan || draftLoan;
+                if (!trackedLoan) return null;
+                const reqResign = trackedLoan.status === 'APPROVED_RESERVED' &&
+                  (!trackedLoan.checklist?.hasContractSigned || !trackedLoan.checklist?.hasDeductionAuthSigned);
+                return <LoanStepTracker status={trackedLoan.status} requiresResign={reqResign} />;
+              })()}
+
               {/* APPROVED RESERVED -> DESEMBOLSAR */}
               {approvedLoan && (
                 <div style={{ background: 'linear-gradient(135deg, #1d4ed8, #1e40af)', color: '#ffffff', borderRadius: '18px', padding: '1.25rem' }}>
@@ -922,7 +1003,19 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
           )}
 
           {/* VIEW 4: EXPEDIENTE (PDF Pág. 4 + audio: 4 requisitos + OTP independiente) */}
-          {view === 'expediente' && currentLoan && checklist && (
+          {view === 'expediente' && currentLoan && checklist && (() => {
+            const doneCount = [
+              Boolean(checklist.hasLetter),
+              Boolean(checklist.hasIdFront && checklist.hasIdBack),
+              Boolean(checklist.hasContractSigned),
+              Boolean(checklist.hasDeductionAuthSigned)
+            ].filter(Boolean).length;
+            const totalReqs = isReSigningApproved ? 2 : 4;
+            const doneShown = isReSigningApproved
+              ? [Boolean(checklist.hasContractSigned), Boolean(checklist.hasDeductionAuthSigned)].filter(Boolean).length
+              : doneCount;
+            const pctReqs = Math.round((doneShown / totalReqs) * 100);
+            return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
@@ -932,13 +1025,24 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                 <button type="button" onClick={() => setView('hub')} style={{ background: '#e2e8f0', border: 'none', borderRadius: '8px', padding: '0.4rem 0.7rem', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}>Volver</button>
               </div>
 
+              <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '0.65rem 0.85rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', fontWeight: 800, color: '#1e3a8a', marginBottom: '0.35rem' }}>
+                  <span>Progreso del expediente</span>
+                  <span>{doneShown} de {totalReqs} requisitos completados</span>
+                </div>
+                <div style={{ height: '7px', background: '#dbeafe', borderRadius: '999px', overflow: 'hidden' }}>
+                  <div style={{ width: `${pctReqs}%`, height: '100%', background: pctReqs === 100 ? '#16a34a' : '#1d4ed8', transition: 'width 0.3s ease' }} />
+                </div>
+              </div>
+
               {/* 01 Carta manuscrita */}
               {!isReSigningApproved && (
                 <div style={{ background: '#ffffff', border: `1px solid ${checklist.hasLetter ? '#86efac' : '#e2e8f0'}`, borderRadius: '14px', padding: '0.9rem 1rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.2rem' }}>
                     <strong style={{ fontSize: '0.88rem' }}>01 · Carta manuscrita</strong>
                     <span style={{ fontSize: '0.72rem', fontWeight: 800, color: checklist.hasLetter ? '#16a34a' : '#d97706' }}>{checklist.hasLetter ? '✓ Completa' : 'Pendiente'}</span>
                   </div>
+                  <p style={{ margin: '0 0 0.5rem', fontSize: '0.73rem', color: '#64748b' }}>Toma una foto clara de tu carta escrita a mano solicitando el préstamo.</p>
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <button type="button" onClick={() => setCameraDocType('HANDWRITTEN_LETTER')} style={{ padding: '0.5rem 0.8rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}><Camera size={14} /> Cámara</button>
                     <label style={{ padding: '0.5rem 0.8rem', background: '#f1f5f9', color: '#334155', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
@@ -953,10 +1057,11 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
               {/* 02 Cédula ambos lados */}
               {!isReSigningApproved && (
                 <div style={{ background: '#ffffff', border: `1px solid ${(checklist.hasIdFront && checklist.hasIdBack) ? '#86efac' : '#e2e8f0'}`, borderRadius: '14px', padding: '0.9rem 1rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.2rem' }}>
                     <strong style={{ fontSize: '0.88rem' }}>02 · Cédula (ambos lados)</strong>
                     <span style={{ fontSize: '0.72rem', fontWeight: 800, color: (checklist.hasIdFront && checklist.hasIdBack) ? '#16a34a' : '#d97706' }}>{(checklist.hasIdFront && checklist.hasIdBack) ? '✓ Completa' : 'Pendiente'}</span>
                   </div>
+                  <p style={{ margin: '0 0 0.5rem', fontSize: '0.73rem', color: '#64748b' }}>Sube una foto legible de la parte frontal y otra del reverso de tu cédula.</p>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
                     {[['ID_FRONT', 'Frente', checklist.hasIdFront], ['ID_BACK', 'Reverso', checklist.hasIdBack]].map(([dt, lbl, done]) => (
                       <div key={dt} style={{ background: '#f8fafc', borderRadius: '10px', padding: '0.6rem', border: `1px solid ${done ? '#86efac' : '#e2e8f0'}` }}>
@@ -976,10 +1081,11 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
 
               {/* 03 Contrato firmado con OTP independiente */}
               <div style={{ background: '#ffffff', border: `1px solid ${checklist.hasContractSigned ? '#86efac' : '#e2e8f0'}`, borderRadius: '14px', padding: '0.9rem 1rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.2rem' }}>
                   <strong style={{ fontSize: '0.88rem' }}>03 · Contrato de Préstamo</strong>
                   <span style={{ fontSize: '0.72rem', fontWeight: 800, color: checklist.hasContractSigned ? '#16a34a' : '#d97706' }}>{checklist.hasContractSigned ? '✓ Firmado con OTP' : 'Pendiente'}</span>
                 </div>
+                <p style={{ margin: '0 0 0.45rem', fontSize: '0.73rem', color: '#64748b' }}>Lee tu contrato y fírmalo con un código de seguridad que te llegará al correo.</p>
                 <button type="button" onClick={() => handleOpenSignModal('CONTRACT')} style={{ padding: '0.5rem 0.85rem', background: checklist.hasContractSigned ? '#f0fdf4' : '#0f172a', color: checklist.hasContractSigned ? '#166534' : '#ffffff', border: checklist.hasContractSigned ? '1px solid #86efac' : 'none', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                   <ShieldCheck size={14} /> {checklist.hasContractSigned ? 'Ver contrato firmado' : 'Leer y firmar con código OTP'}
                 </button>
@@ -987,10 +1093,11 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
 
               {/* 04 Autorización de descuento por nómina con OTP independiente */}
               <div style={{ background: '#ffffff', border: `1px solid ${checklist.hasDeductionAuthSigned ? '#86efac' : '#e2e8f0'}`, borderRadius: '14px', padding: '0.9rem 1rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.2rem' }}>
                   <strong style={{ fontSize: '0.88rem' }}>04 · Autorización de descuento por nómina</strong>
                   <span style={{ fontSize: '0.72rem', fontWeight: 800, color: checklist.hasDeductionAuthSigned ? '#16a34a' : '#d97706' }}>{checklist.hasDeductionAuthSigned ? '✓ Firmado con OTP' : 'Pendiente'}</span>
                 </div>
+                <p style={{ margin: '0 0 0.45rem', fontSize: '0.73rem', color: '#64748b' }}>Autoriza el descuento de tus cuotas por nómina con un segundo código OTP independiente.</p>
                 <button type="button" onClick={() => handleOpenSignModal('DEDUCTION_AUTH')} style={{ padding: '0.5rem 0.85rem', background: checklist.hasDeductionAuthSigned ? '#f0fdf4' : '#0f172a', color: checklist.hasDeductionAuthSigned ? '#166534' : '#ffffff', border: checklist.hasDeductionAuthSigned ? '1px solid #86efac' : 'none', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                   <Lock size={14} /> {checklist.hasDeductionAuthSigned ? 'Ver autorización firmada' : 'Leer y firmar con código OTP'}
                 </button>
@@ -1016,18 +1123,25 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                 </button>
               )}
             </div>
-          )}
+            );
+          })()}
 
           {/* VIEW 5: SUBMITTED */}
           {view === 'submitted' && currentLoan && (
             <div style={{ background: '#ffffff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '1.75rem', textAlign: 'center' }}>
               <CheckCircle2 size={54} color="#16a34a" style={{ marginBottom: '0.75rem' }} />
               <h3 style={{ margin: '0 0 0.35rem', fontSize: '1.3rem', fontWeight: 900 }}>Solicitud recibida</h3>
-              <p style={{ margin: '0 0 1.25rem', color: '#64748b', fontSize: '0.86rem' }}>Recibirás el resultado de la evaluación en tu correo electrónico.</p>
-              <div style={{ background: '#f8fafc', borderRadius: '12px', padding: '1rem', textAlign: 'left', fontSize: '0.85rem', marginBottom: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+              <p style={{ margin: '0 0 1.1rem', color: '#64748b', fontSize: '0.86rem' }}>Te enviamos un correo con el resumen y el estado actual de tu solicitud.</p>
+              <div style={{ background: '#f8fafc', borderRadius: '12px', padding: '1rem', textAlign: 'left', fontSize: '0.85rem', marginBottom: '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                 <div><strong>Referencia:</strong> {currentLoan.reference}</div>
                 <div><strong>Monto / plazo:</strong> RD$ {fmtMoney(currentLoan.requested_amount)} / {currentLoan.term_months} meses</div>
                 <div><strong>Estado:</strong> Pendiente de evaluación</div>
+              </div>
+              <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '0.9rem 1rem', textAlign: 'left', fontSize: '0.8rem', color: '#1e3a8a', marginBottom: '1.2rem', lineHeight: 1.45 }}>
+                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>¿Qué sigue ahora?</strong>
+                <div>1. Administración revisará tu solicitud y tus documentos.</div>
+                <div>2. Recibirás un correo indicando si fue aprobada, requiere ajuste o fue rechazada.</div>
+                <div>3. Si es aprobada, volverás a esta tablet para autorizar el desembolso con tu código OTP.</div>
               </div>
               <button type="button" onClick={resetAndClose} style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer' }}>
                 Finalizar
@@ -1073,9 +1187,15 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
             <div style={{ background: '#ffffff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '1.75rem', textAlign: 'center' }}>
               <CheckCircle2 size={54} color="#1d4ed8" style={{ marginBottom: '0.75rem' }} />
               <h3 style={{ margin: '0 0 0.35rem', fontSize: '1.25rem', fontWeight: 900 }}>Autorización registrada</h3>
-              <p style={{ margin: '0 0 1.25rem', color: '#475569', fontSize: '0.86rem' }}>
-                Finanzas recibió tu autorización. El préstamo se activará únicamente cuando se confirme la transferencia bancaria a tu cuenta.
+              <p style={{ margin: '0 0 1rem', color: '#475569', fontSize: '0.86rem' }}>
+                Te enviamos un correo confirmando tu autorización de desembolso.
               </p>
+              <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '0.9rem 1rem', textAlign: 'left', fontSize: '0.8rem', color: '#1e3a8a', marginBottom: '1.2rem', lineHeight: 1.45 }}>
+                <strong style={{ display: 'block', marginBottom: '0.35rem' }}>¿Qué sigue ahora?</strong>
+                <div>1. Finanzas realizará la transferencia bancaria a tu cuenta registrada.</div>
+                <div>2. Recibirás un correo con la confirmación y tu tabla de cuotas apenas se deposite.</div>
+                <div>3. Tu préstamo aún no tiene deuda activa hasta que se confirme la transferencia.</div>
+              </div>
               <button type="button" onClick={resetAndClose} style={{ width: '100%', padding: '0.9rem', background: '#0f172a', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer' }}>
                 Finalizar
               </button>

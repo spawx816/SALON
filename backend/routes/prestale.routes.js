@@ -27,7 +27,8 @@ const {
 const {
   createAndSendOtp,
   verifyOtpChallenge,
-  sendPrestaleEmail
+  sendPrestaleEmail,
+  sendLoanStatusEmail
 } = require('../services/prestale/otpService');
 const { cancelPendingDiscountsForLoan } = require('../services/prestale/payrollIntegration');
 
@@ -119,6 +120,29 @@ function createPrestaleRouter(pool, options = {}) {
 
   const getTargetEmail = (employee, profile) => {
     return (profile?.verified_email || employee?.email || '').trim().toLowerCase();
+  };
+
+  // Notificación no bloqueante al correo del empleado con estado y paso a paso
+  const notifyEmployeeLoanStatus = async (loanId, statusEvent, extra = {}) => {
+    try {
+      const [loanRows] = await pool.query('SELECT * FROM loans WHERE id = ? LIMIT 1', [loanId]);
+      const loan = loanRows[0];
+      if (!loan || !loan.employee_id) return;
+      const { employee, profile } = await getEmployeeContext(pool, loan.company_id || 1, loan.employee_id);
+      const targetEmail = getTargetEmail(employee, profile);
+      if (!targetEmail) return;
+      await sendLoanStatusEmail(pool, {
+        to: targetEmail,
+        recipientName: employee?.nombre || 'Colaborador',
+        reference: loan.reference,
+        statusEvent,
+        loan,
+        extra,
+        dryRun: dryRunEmail
+      });
+    } catch (mailErr) {
+      console.warn(`[PRESTALE STATUS EMAIL WARN ${statusEvent} loan#${loanId}]:`, mailErr.message);
+    }
   };
 
   const getSignatureState = async (connOrPool, loanId) => {
@@ -767,6 +791,8 @@ function createPrestaleRouter(pool, options = {}) {
         ipAddress: getClientIp(req)
       });
 
+      notifyEmployeeLoanStatus(loanId, 'SUBMITTED').catch(() => {});
+
       res.json({ success: true, reference: loan.reference, status: 'PENDING_REVIEW', checklist });
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -857,6 +883,8 @@ function createPrestaleRouter(pool, options = {}) {
         metadata: { otpChallengeId: check.challengeId },
         ipAddress: getClientIp(req)
       });
+
+      notifyEmployeeLoanStatus(loanId, 'DISBURSEMENT_AUTHORIZED').catch(() => {});
 
       res.json({ success: true, status: 'DISBURSEMENT_AUTHORIZED', message: 'Autorización registrada. El préstamo se activará al confirmarse la transferencia bancaria.' });
     } catch (err) {
@@ -1192,6 +1220,11 @@ function createPrestaleRouter(pool, options = {}) {
       });
 
       await conn.commit();
+      notifyEmployeeLoanStatus(loanId, 'APPROVED', {
+        conditionsChanged,
+        isPartial: finalAmount < round2(loan.requested_amount),
+        extraNote: cleanApprovalNotes
+      }).catch(() => {});
       res.json({
         success: true,
         status: 'APPROVED_RESERVED',
@@ -1233,6 +1266,9 @@ function createPrestaleRouter(pool, options = {}) {
       await conn.query("UPDATE loans SET status = 'CORRECTION_REQUESTED', correction_notes = ? WHERE id = ?", [notes || 'Favor revisar expediente.', loanId]);
       await logAudit(conn, { companyId, loanId, eventType: 'CORRECTION_REQUESTED', description: notes || 'Corrección solicitada', actorType: 'admin', actorId: req.authUser?.id, actorName: getActorName(req), ipAddress: getClientIp(req) });
       await conn.commit();
+      notifyEmployeeLoanStatus(loanId, 'CORRECTION_REQUESTED', {
+        extraNote: notes || 'Favor revisar expediente.'
+      }).catch(() => {});
       res.json({ success: true, status: 'CORRECTION_REQUESTED' });
     } catch (err) {
       await conn.rollback();
@@ -1276,6 +1312,9 @@ function createPrestaleRouter(pool, options = {}) {
       await conn.query("UPDATE loans SET status = 'REJECTED', rejection_reason = ? WHERE id = ?", [String(reason).trim(), loanId]);
       await logAudit(conn, { companyId, loanId, eventType: 'LOAN_REJECTED', description: String(reason).trim(), actorType: 'admin', actorId: req.authUser?.id, actorName: getActorName(req), ipAddress: getClientIp(req) });
       await conn.commit();
+      notifyEmployeeLoanStatus(loanId, 'REJECTED', {
+        extraNote: String(reason).trim()
+      }).catch(() => {});
       res.json({ success: true, status: 'REJECTED' });
     } catch (err) {
       await conn.rollback();
@@ -1419,6 +1458,12 @@ function createPrestaleRouter(pool, options = {}) {
       });
 
       await conn.commit();
+      notifyEmployeeLoanStatus(loanId, 'ACTIVE', {
+        transferBank: transfer_bank,
+        transferReference: cleanRef,
+        transferDate: transfer_date,
+        firstDueDate: sim.schedule[0]?.due_date
+      }).catch(() => {});
       res.json({ success: true, status: 'ACTIVE', schedule: sim.schedule, totals: { principal, totalInterest: sim.totalInterest, totalPayable: sim.totalPayable } });
     } catch (err) {
       await conn.rollback();
@@ -1644,6 +1689,9 @@ function createPrestaleRouter(pool, options = {}) {
       });
 
       await conn.commit();
+      if (preview.settlesLoan) {
+        notifyEmployeeLoanStatus(loanId, 'LIQUIDATED').catch(() => {});
+      }
       res.json({ success: true, payment_id: payIns.insertId, status: newStatus, zero_balance_doc_id: zeroBalanceDocId, preview });
     } catch (err) {
       await conn.rollback();

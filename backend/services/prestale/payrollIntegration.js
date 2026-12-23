@@ -12,6 +12,7 @@ const {
   generateDocumentPdfBuffer
 } = require('./templates');
 const { savePrivateFile } = require('./cryptoStorage');
+const { sendLoanStatusEmail } = require('./otpService');
 
 const toIsoDate = (val) => {
   if (!val) return '';
@@ -451,6 +452,16 @@ async function applyPayrollApprovalToLoans(conn, { payrollId, startDate, endDate
              VALUES (?, ?, 'ZERO_BALANCE_CERT', 1, ?, ?, ?, ?, ?)`,
             [companyId, li.loan_id, savedCert.filePath, savedCert.mimeType, savedCert.fileSize, savedCert.sha256Hash, approvedBy]
           );
+          const targetEmail = (prof?.verified_email || emp?.email || '').trim().toLowerCase();
+          if (targetEmail) {
+            sendLoanStatusEmail(conn, {
+              to: targetEmail,
+              recipientName: emp?.nombre || 'Colaborador',
+              reference: loan.reference,
+              statusEvent: 'LIQUIDATED',
+              loan: { ...loan, paid_capital: newLoanPaidCap, paid_interest: newLoanPaidInt }
+            }).catch(() => {});
+          }
         } catch (certErr) {
           console.warn(`[PRESTALE ZERO_BALANCE_CERT WARN for loan ${li.loan_id}]:`, certErr.message);
         }
