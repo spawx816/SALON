@@ -29,6 +29,7 @@ const {
   verifyOtpChallenge,
   sendPrestaleEmail
 } = require('../services/prestale/otpService');
+const { cancelPendingDiscountsForLoan } = require('../services/prestale/payrollIntegration');
 
 const ALL_PRESTALE_PERMS = [
   'loans_view',
@@ -1504,6 +1505,7 @@ function createPrestaleRouter(pool, options = {}) {
       // Actualizar cuotas
       if (preview.settlesLoan) {
         await conn.query("UPDATE loan_installments SET status = 'PAID', paid_at = NOW() WHERE loan_id = ? AND status IN ('PENDING','SCHEDULED','PARTIAL','OVERDUE','SUSPENDED')", [loanId]);
+        await cancelPendingDiscountsForLoan(conn, loanId, 'Liquidado anticipadamente');
       } else if (preview.remainingInstallments.length > 0 && payment_type === 'EXTRA_CAPITAL') {
         for (const rInst of preview.remainingInstallments) {
           await conn.query(
