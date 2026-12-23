@@ -493,6 +493,38 @@ function createPrestaleRouter(pool, options = {}) {
     }
   });
 
+  // Obtener plantillas rellenadas de una solicitud existente (para continuar borrador o re-firmar tras cambio de condiciones)
+  router.get('/kiosk/applications/:id/templates', requireKioskToken, async (req, res) => {
+    try {
+      const { companyId, employeeId } = req.kioskAuth;
+      const loanId = parseInt(req.params.id, 10);
+      const [loanRows] = await pool.query(
+        'SELECT * FROM loans WHERE id = ? AND company_id = ? AND employee_id = ? LIMIT 1',
+        [loanId, companyId, employeeId]
+      );
+      if (loanRows.length === 0) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+      const loan = loanRows[0];
+      const [polRows] = await pool.query('SELECT * FROM loan_policies WHERE id = ? LIMIT 1', [loan.policy_id]);
+      const policy = polRows[0] || (await getActivePolicy(pool, companyId));
+      const { employee, profile, salonName } = await getEmployeeContext(pool, companyId, employeeId);
+      const vars = buildLoanTemplateVars({ loan, employee, profile, salonName });
+      const renderedContract = renderTemplate(policy?.contract_template || DEFAULT_CONTRACT_TEMPLATE, vars);
+      const renderedAuth = renderTemplate(policy?.deduction_auth_template || DEFAULT_DEDUCTION_AUTH_TEMPLATE, vars);
+
+      res.json({
+        success: true,
+        loan,
+        rendered_documents: {
+          contract: { text: renderedContract, sha256: sha256Text(renderedContract) },
+          deduction_auth: { text: renderedAuth, sha256: sha256Text(renderedAuth) }
+        },
+        checklist: await getSignatureState(pool, loanId)
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // Subida de carta manuscrita y cédula frente/reverso a almacenamiento privado
   router.post('/kiosk/applications/:id/documents', requireKioskToken, async (req, res) => {
     try {

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Camera, ShieldCheck, ShieldAlert, Clock, User, ArrowLeft, ArrowRight, CheckCircle, RefreshCw, MapPin, TrendingUp, Mail, X, DollarSign, Key, Calendar, FileText, Printer } from 'lucide-react';
+import { Camera, ShieldCheck, ShieldAlert, Clock, User, ArrowLeft, ArrowRight, CheckCircle, RefreshCw, MapPin, TrendingUp, Mail, X, DollarSign, Key, Calendar, FileText, Printer, Banknote } from 'lucide-react';
 import { dataService } from '../utils/dataService';
 import { useTranslation } from '../context/LanguageContext';
+import PrestameKioskModal from '../components/prestale/PrestameKioskModal';
 
 // Umbral de distancia euclidiana para coincidencia de rostros.
 // Un valor menor es más estricto (reduce falsos positivos de personas del mismo género).
@@ -23,6 +24,7 @@ const AttendanceKiosk = () => {
   const [deactivatePassword, setDeactivatePassword] = useState('');
   const [deactivateError, setDeactivateError] = useState('');
   const [selectedEmployee, setSelectedEmployee] = useState(null);
+  const [prestameEmployee, setPrestameEmployee] = useState(null);
   const [password, setPassword] = useState('');
   const [step, setStep] = useState(1); // 1: Selector, 2: Contraseña, 3: Cámara/Ponche, 4: Éxito, 5: Comisiones
 
@@ -889,8 +891,8 @@ const AttendanceKiosk = () => {
                     {emp.rol || 'Empleado'}
                   </span>
 
-                  {/* Three action buttons: Asistencia + Comisiones + Volante */}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.4rem', width: '100%' }}>
+                  {/* Four action buttons: Asistencia + Comisiones + Volante + Préstame */}
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.4rem', width: '100%' }}>
                     {/* Asistencia Button */}
                     <button
                       onClick={async () => {
@@ -977,6 +979,29 @@ const AttendanceKiosk = () => {
                     >
                       <FileText size={15} />
                       Volante
+                    </button>
+
+                    {/* Préstame Button */}
+                    <button
+                      onClick={() => setPrestameEmployee(emp)}
+                      style={{
+                        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.25rem',
+                        padding: '0.55rem 0.35rem',
+                        background: 'rgba(29,78,216,0.18)',
+                        border: '1px solid rgba(59,130,246,0.55)',
+                        borderRadius: '10px',
+                        cursor: 'pointer',
+                        color: '#93c5fd',
+                        fontSize: '0.62rem',
+                        fontWeight: 800,
+                        transition: 'all 0.15s ease',
+                        textTransform: 'uppercase'
+                      }}
+                      onMouseEnter={e => { e.currentTarget.style.background = 'rgba(29,78,216,0.35)'; }}
+                      onMouseLeave={e => { e.currentTarget.style.background = 'rgba(29,78,216,0.18)'; }}
+                    >
+                      <Banknote size={15} />
+                      Préstame
                     </button>
                   </div>
                 </div>
@@ -2194,6 +2219,13 @@ const AttendanceKiosk = () => {
           </div>
         </div>
       )}
+
+      {/* Préstame Kiosk Private Modal */}
+      <PrestameKioskModal
+        employee={prestameEmployee}
+        isOpen={Boolean(prestameEmployee)}
+        onClose={() => setPrestameEmployee(null)}
+      />
 
       {/* CSS Animation Keyframes for Vladmandic spinner */}
       <style>{`

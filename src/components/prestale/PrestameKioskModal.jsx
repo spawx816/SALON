@@ -1,0 +1,1086 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  X, ShieldCheck, Mail, Camera, Upload, FileText, CheckCircle2,
+  AlertTriangle, Clock, Banknote, ArrowLeft, ArrowRight, Lock,
+  RefreshCw, Eye, Download
+} from 'lucide-react';
+import { prestaleService } from '../../utils/prestaleService';
+
+const fmtMoney = (v) =>
+  Number(v || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+const fmtTimer = (sec) => {
+  const s = Math.max(0, sec);
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+};
+
+const maskEmailLocal = (email) => {
+  if (!email || !String(email).includes('@')) return 'Sin correo registrado';
+  const [local, domain] = String(email).trim().split('@');
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}${'•'.repeat(Math.min(5, Math.max(2, local.length - visible.length)))}@${domain}`;
+};
+
+const compressImageFile = (file, maxDim = 1400, quality = 0.82) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onerror = () => resolve({ dataUrl: ev.target.result, mimeType: file.type || 'image/jpeg' });
+      img.onload = () => {
+        try {
+          let { width, height } = img;
+          if (width > maxDim || height > maxDim) {
+            if (width >= height) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            } else {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          canvas.getContext('2d').drawImage(img, 0, 0, width, height);
+          resolve({ dataUrl: canvas.toDataURL('image/jpeg', quality), mimeType: 'image/jpeg' });
+        } catch (err) {
+          resolve({ dataUrl: ev.target.result, mimeType: file.type || 'image/jpeg' });
+        }
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+
+const DOC_LABELS = {
+  HANDWRITTEN_LETTER: 'Carta manuscrita',
+  ID_FRONT: 'Cédula (frente)',
+  ID_BACK: 'Cédula (reverso)',
+  CONTRACT_PDF: 'Contrato firmado (PDF)',
+  DEDUCTION_AUTH_PDF: 'Autorización de descuento (PDF)',
+  AMORTIZATION_TABLE: 'Tabla de amortización (PDF)',
+  BANK_RECEIPT: 'Comprobante bancario',
+  ZERO_BALANCE_CERT: 'Constancia de saldo cero'
+};
+
+export default function PrestameKioskModal({ employee, isOpen, onClose }) {
+  // Core session & privacy states
+  const [view, setView] = useState('otp_access'); // otp_access | hub | simulator | expediente | submitted | disbursement_otp | disbursement_done
+  const [kioskToken, setKioskToken] = useState(null);
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // OTP Access
+  const [accessChallenge, setAccessChallenge] = useState(null);
+  const [accessOtpCode, setAccessOtpCode] = useState('');
+
+  // Authenticated Hub data
+  const [meData, setMeData] = useState(null);
+  const [hubTab, setHubTab] = useState('calendario'); // calendario | pagos | documentos
+
+  // Simulator
+  const [simAmount, setSimAmount] = useState(5000);
+  const [simTermMonths, setSimTermMonths] = useState(3);
+  const [simPreview, setSimPreview] = useState(null);
+
+  // Active application / expediente
+  const [currentLoan, setCurrentLoan] = useState(null);
+  const [renderedDocs, setRenderedDocs] = useState({ contract: null, deduction_auth: null });
+  const [checklist, setChecklist] = useState(null);
+  const [localThumbs, setLocalThumbs] = useState({});
+
+  // Document signing OTP sub-modal
+  const [signingDocType, setSigningDocType] = useState(null); // 'CONTRACT' | 'DEDUCTION_AUTH' | null
+  const [signChallenge, setSignChallenge] = useState(null);
+  const [signOtpCode, setSignOtpCode] = useState('');
+
+  // Disbursement OTP
+  const [disbLoan, setDisbLoan] = useState(null);
+  const [disbChallenge, setDisbChallenge] = useState(null);
+  const [disbOtpCode, setDisbOtpCode] = useState('');
+
+  // Live Camera Capture
+  const [cameraDocType, setCameraDocType] = useState(null); // 'HANDWRITTEN_LETTER' | 'ID_FRONT' | 'ID_BACK' | null
+  const [cameraFacing, setCameraFacing] = useState('environment');
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraDocType(null);
+  }, []);
+
+  const resetAndClose = useCallback(() => {
+    stopCamera();
+    setKioskToken(null);
+    setRemainingSeconds(0);
+    setAccessChallenge(null);
+    setAccessOtpCode('');
+    setMeData(null);
+    setCurrentLoan(null);
+    setRenderedDocs({ contract: null, deduction_auth: null });
+    setChecklist(null);
+    setLocalThumbs({});
+    setSigningDocType(null);
+    setSignChallenge(null);
+    setSignOtpCode('');
+    setDisbLoan(null);
+    setDisbChallenge(null);
+    setDisbOtpCode('');
+    setError('');
+    setView('otp_access');
+    onClose();
+  }, [stopCamera, onClose]);
+
+  // Reset when modal opens for a new employee
+  useEffect(() => {
+    if (isOpen && employee) {
+      stopCamera();
+      setView('otp_access');
+      setKioskToken(null);
+      setRemainingSeconds(0);
+      setAccessChallenge(null);
+      setAccessOtpCode('');
+      setMeData(null);
+      setError('');
+    }
+  }, [isOpen, employee?.id, stopCamera]);
+
+  // Auto-logout countdown timer
+  useEffect(() => {
+    if (!kioskToken || remainingSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setRemainingSeconds((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          resetAndClose();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [kioskToken, remainingSeconds > 0, resetAndClose]);
+
+  // Start camera stream when cameraDocType changes
+  useEffect(() => {
+    if (!cameraDocType) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((t) => t.stop());
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: cameraFacing, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      } catch (err) {
+        setError('No se pudo abrir la cámara. Puedes usar la opción "Subir foto" para adjuntar la imagen.');
+        setCameraDocType(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [cameraDocType, cameraFacing]);
+
+  const loadHub = useCallback(async (token) => {
+    const data = await prestaleService.getKioskMe(token);
+    setMeData(data);
+    const minAmt = Number(data?.evaluation?.limits?.minAmount || 1000);
+    const maxAmt = Number(data?.evaluation?.limits?.maxLoanCapital || 0);
+    const maxTerm = Number(data?.evaluation?.limits?.maxTermMonths || 6);
+    const defaultAmt = maxAmt >= minAmt ? Math.min(maxAmt, Math.max(minAmt, 5000)) : minAmt;
+    setSimAmount(defaultAmt);
+    setSimTermMonths(Math.min(maxTerm, 3));
+    return data;
+  }, []);
+
+  // Live simulation preview in simulator view
+  useEffect(() => {
+    if (view !== 'simulator' || !meData?.evaluation) return;
+    const rate = Number(meData.evaluation.limits.monthlyInterestRate || 10);
+    const freq = meData.evaluation.limits.paymentFrequency || 'quincenal';
+    const months = Math.max(1, Number(simTermMonths || 1));
+    const principal = Math.max(0, Number(simAmount || 0));
+    const totalInterest = Math.round(principal * (rate / 100) * months * 100) / 100;
+    const totalPayable = Math.round((principal + totalInterest) * 100) / 100;
+    const installmentCount = freq === 'mensual' ? months : months * 2;
+    const installmentAmount = Math.round((totalPayable / installmentCount) * 100) / 100;
+    const capitalCuota = Math.round((principal / installmentCount) * 100) / 100;
+    const interestCuota = Math.round((totalInterest / installmentCount) * 100) / 100;
+    const basePeriodIncome = Number(meData.evaluation.salary.avgMonthlySalary || 0) / (freq === 'mensual' ? 1 : 2);
+    const commitmentPct = basePeriodIncome > 0 ? Math.round((installmentAmount / basePeriodIncome) * 10000) / 100 : 0;
+
+    setSimPreview({
+      principal,
+      months,
+      rate,
+      freq,
+      installmentCount,
+      totalInterest,
+      totalPayable,
+      installmentAmount,
+      capitalCuota,
+      interestCuota,
+      commitmentPct
+    });
+  }, [view, simAmount, simTermMonths, meData]);
+
+  if (!isOpen || !employee) return null;
+
+  // --- Handlers ---
+  const handleSendAccessOtp = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.sendKioskAccessOtp(employee.id);
+      setAccessChallenge(res);
+      setAccessOtpCode('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyAccessOtp = async (e) => {
+    e.preventDefault();
+    if (!accessChallenge?.challengeId) return;
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.verifyKioskAccessOtp(employee.id, accessChallenge.challengeId, accessOtpCode.trim());
+      setKioskToken(res.token);
+      setRemainingSeconds(Number(res.expiresInSeconds || 300));
+      await loadHub(res.token);
+      setView('hub');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateDraft = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.createKioskApplication(kioskToken, simAmount, simTermMonths);
+      setCurrentLoan(res.loan);
+      setRenderedDocs(res.rendered_documents);
+      setChecklist(res.checklist);
+      setLocalThumbs({});
+      setView('expediente');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResumeExpediente = async (loan) => {
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.getKioskApplicationTemplates(kioskToken, loan.id);
+      setCurrentLoan(res.loan);
+      setRenderedDocs(res.rendered_documents);
+      setChecklist(res.checklist);
+      setLocalThumbs({});
+      setView('expediente');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const uploadDocPayload = async (docType, dataUrl, mimeType) => {
+    if (!currentLoan) return;
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.uploadKioskDocument(kioskToken, currentLoan.id, docType, dataUrl, mimeType);
+      setChecklist(res.checklist);
+      setLocalThumbs((prev) => ({ ...prev, [docType]: dataUrl }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFilePicked = async (docType, e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const { dataUrl, mimeType } = await compressImageFile(file);
+      await uploadDocPayload(docType, dataUrl, mimeType);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleCaptureCameraFrame = async () => {
+    if (!videoRef.current || !cameraDocType) return;
+    const video = videoRef.current;
+    const canvas = document.createElement('canvas');
+    const maxDim = 1400;
+    let w = video.videoWidth || 1280;
+    let h = video.videoHeight || 720;
+    if (w > maxDim || h > maxDim) {
+      if (w >= h) { h = Math.round((h * maxDim) / w); w = maxDim; }
+      else { w = Math.round((w * maxDim) / h); h = maxDim; }
+    }
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+    const targetType = cameraDocType;
+    stopCamera();
+    await uploadDocPayload(targetType, dataUrl, 'image/jpeg');
+  };
+
+  const handleOpenSignModal = (docType) => {
+    setError('');
+    setSigningDocType(docType);
+    setSignChallenge(null);
+    setSignOtpCode('');
+  };
+
+  const handleSendSignOtp = async () => {
+    if (!currentLoan || !signingDocType) return;
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.sendKioskSignOtp(kioskToken, currentLoan.id, signingDocType);
+      setSignChallenge(res);
+      setSignOtpCode('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifySignOtp = async (e) => {
+    e.preventDefault();
+    if (!currentLoan || !signingDocType || !signChallenge?.challengeId) return;
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.verifyKioskSignOtp(
+        kioskToken,
+        currentLoan.id,
+        signingDocType,
+        signChallenge.challengeId,
+        signOtpCode.trim()
+      );
+      setChecklist(res.checklist);
+      setSigningDocType(null);
+      setSignChallenge(null);
+      setSignOtpCode('');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitApplication = async () => {
+    if (!currentLoan) return;
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.submitKioskApplication(kioskToken, currentLoan.id);
+      setCurrentLoan((prev) => ({ ...prev, status: res.status }));
+      setView('submitted');
+      await loadHub(kioskToken);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartDisbursementOtp = async (loan) => {
+    setError('');
+    setBusy(true);
+    try {
+      const res = await prestaleService.sendKioskDisbursementOtp(kioskToken, loan.id);
+      setDisbLoan(loan);
+      setDisbChallenge(res);
+      setDisbOtpCode('');
+      setView('disbursement_otp');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDisbursement = async (e) => {
+    e.preventDefault();
+    if (!disbLoan || !disbChallenge?.challengeId) return;
+    setError('');
+    setBusy(true);
+    try {
+      await prestaleService.confirmKioskDisbursement(kioskToken, disbLoan.id, disbChallenge.challengeId, disbOtpCode.trim());
+      setView('disbursement_done');
+      await loadHub(kioskToken);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenDoc = async (docId) => {
+    setError('');
+    try {
+      await prestaleService.openKioskDocument(kioskToken, docId);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  // --- Derived Hub Lists ---
+  const loans = meData?.loans || [];
+  const activeLoan = loans.find((l) => l.status === 'ACTIVE');
+  const approvedLoan = loans.find((l) => l.status === 'APPROVED_RESERVED');
+  const draftLoan = loans.find((l) => ['DRAFT', 'CORRECTION_REQUESTED'].includes(l.status));
+  const waitingLoan = loans.find((l) => ['PENDING_REVIEW', 'DISBURSEMENT_AUTHORIZED'].includes(l.status));
+  const evaluation = meData?.evaluation;
+
+  const isReSigningApproved = currentLoan?.status === 'APPROVED_RESERVED';
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, zIndex: 10050, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+      <div style={{ width: '100%', maxWidth: '680px', maxHeight: '94vh', background: '#f8fafc', borderRadius: '24px', overflow: 'hidden', display: 'flex', flexDirection: 'column', boxShadow: '0 25px 60px rgba(0,0,0,0.45)', border: '1px solid #cbd5e1', color: '#0f172a' }}>
+
+        {/* Top Préstame Brand Bar */}
+        <div style={{ background: 'linear-gradient(135deg, #1d4ed8 0%, #1e3a8a 100%)', color: '#ffffff', padding: '1rem 1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+            <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#ffffff', color: '#1d4ed8', fontWeight: 900, fontSize: '1.15rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              P
+            </div>
+            <div>
+              <div style={{ fontWeight: 900, fontSize: '1.05rem', lineHeight: 1.1 }}>Préstame</div>
+              <div style={{ fontSize: '0.72rem', color: '#bfdbfe' }}>{employee.nombre}</div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            {kioskToken && remainingSeconds > 0 && (
+              <span style={{ background: remainingSeconds < 60 ? '#dc2626' : 'rgba(255,255,255,0.18)', padding: '0.25rem 0.65rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+                <Clock size={12} /> {fmtTimer(remainingSeconds)}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={resetAndClose}
+              style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#ffffff', width: '34px', height: '34px', borderRadius: '50%', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+              title="Finalizar consulta y cerrar sesión privada"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Body */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: '1.25rem' }}>
+          {error && (
+            <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', padding: '0.75rem 1rem', borderRadius: '12px', fontSize: '0.82rem', fontWeight: 700, marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* VIEW 1: OTP ACCESS */}
+          {view === 'otp_access' && (
+            <div style={{ background: '#ffffff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '1.5rem' }}>
+              <h3 style={{ margin: '0 0 0.25rem', fontSize: '1.2rem', fontWeight: 900, color: '#0f172a' }}>Verifica tu identidad</h3>
+              <p style={{ margin: '0 0 1.25rem', fontSize: '0.84rem', color: '#64748b' }}>
+                Enviaremos un código único de 6 dígitos a tu correo personal registrado. Por seguridad, no es posible cambiar el correo desde esta pantalla.
+              </p>
+
+              <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '0.9rem 1rem', marginBottom: '1rem' }}>
+                <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Empleado</div>
+                <div style={{ fontSize: '0.95rem', fontWeight: 800, marginBottom: '0.6rem' }}>{employee.nombre}</div>
+                <div style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Correo registrado</div>
+                <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#1d4ed8', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <Mail size={15} /> {accessChallenge?.maskedEmail || maskEmailLocal(employee.email)}
+                </div>
+              </div>
+
+              {!accessChallenge ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleSendAccessOtp}
+                  style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#ffffff', border: 'none', borderRadius: '12px', fontSize: '0.95rem', fontWeight: 800, cursor: busy ? 'wait' : 'pointer', opacity: busy ? 0.7 : 1 }}
+                >
+                  {busy ? 'Enviando código...' : 'Enviar código a mi correo'}
+                </button>
+              ) : (
+                <form onSubmit={handleVerifyAccessOtp} style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#334155', marginBottom: '0.35rem' }}>
+                      Código de seguridad (6 dígitos)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      autoFocus
+                      placeholder="••••••"
+                      value={accessOtpCode}
+                      onChange={(e) => setAccessOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      style={{ width: '100%', padding: '0.85rem', fontSize: '1.5rem', textAlign: 'center', letterSpacing: '10px', fontWeight: 900, borderRadius: '12px', border: '2px solid #2563eb', boxSizing: 'border-box', outline: 'none' }}
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={busy || accessOtpCode.length !== 6}
+                    style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#ffffff', border: 'none', borderRadius: '12px', fontSize: '0.95rem', fontWeight: 800, cursor: busy ? 'wait' : 'pointer', opacity: (busy || accessOtpCode.length !== 6) ? 0.65 : 1 }}
+                  >
+                    {busy ? 'Verificando...' : 'Verificar identidad'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleSendAccessOtp}
+                    style={{ background: 'none', border: 'none', color: '#2563eb', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', textDecoration: 'underline' }}
+                  >
+                    Reenviar código
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* VIEW 2: HUB / CONSULTA PRIVADA */}
+          {view === 'hub' && evaluation && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+
+              {/* APPROVED RESERVED -> DESEMBOLSAR */}
+              {approvedLoan && (
+                <div style={{ background: 'linear-gradient(135deg, #1d4ed8, #1e40af)', color: '#ffffff', borderRadius: '18px', padding: '1.25rem' }}>
+                  <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#bfdbfe', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Préstamo aprobado · {approvedLoan.reference}</div>
+                  <div style={{ fontSize: '1.85rem', fontWeight: 900, margin: '0.2rem 0' }}>RD$ {fmtMoney(approvedLoan.approved_amount || approvedLoan.requested_amount)}</div>
+                  <div style={{ fontSize: '0.82rem', color: '#dbeafe', marginBottom: '1rem' }}>
+                    {approvedLoan.term_months} meses / {approvedLoan.installment_count} cuotas de RD$ {fmtMoney(approvedLoan.installment_amount)} · Cuenta: {approvedLoan.bank_name ? `${approvedLoan.bank_name} •••• ${approvedLoan.bank_account_last4}` : 'Por confirmar'}
+                  </div>
+                  {(!approvedLoan.checklist?.hasContractSigned || !approvedLoan.checklist?.hasDeductionAuthSigned) ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleResumeExpediente(approvedLoan)}
+                      style={{ width: '100%', padding: '0.85rem', background: '#f59e0b', color: '#0f172a', border: 'none', borderRadius: '12px', fontWeight: 900, fontSize: '0.9rem', cursor: 'pointer' }}
+                    >
+                      Condiciones actualizadas — Volver a firmar con OTP
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleStartDisbursementOtp(approvedLoan)}
+                      style={{ width: '100%', padding: '0.85rem', background: '#ffffff', color: '#1d4ed8', border: 'none', borderRadius: '12px', fontWeight: 900, fontSize: '0.92rem', cursor: 'pointer' }}
+                    >
+                      {busy ? 'Enviando código...' : 'Desembolsar (requiere código OTP)'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* WAITING STATUS */}
+              {waitingLoan && (
+                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '16px', padding: '1rem' }}>
+                  <div style={{ fontWeight: 900, color: '#1e3a8a', fontSize: '0.95rem' }}>
+                    {waitingLoan.status === 'PENDING_REVIEW' ? '⏳ Solicitud en evaluación' : '🏦 Desembolso autorizado (pendiente de transferencia)'}
+                  </div>
+                  <div style={{ fontSize: '0.82rem', color: '#1e40af', marginTop: '0.25rem' }}>
+                    Referencia: <strong>{waitingLoan.reference}</strong> · RD$ {fmtMoney(waitingLoan.approved_amount || waitingLoan.requested_amount)} ({waitingLoan.term_months} meses)
+                  </div>
+                  {waitingLoan.status === 'DISBURSEMENT_AUTHORIZED' && (
+                    <div style={{ fontSize: '0.76rem', color: '#3b82f6', marginTop: '0.25rem' }}>
+                      Tu préstamo aún no tiene deuda activa hasta que Finanzas confirme la transferencia bancaria.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* DRAFT / CORRECTION */}
+              {draftLoan && (
+                <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '16px', padding: '1rem' }}>
+                  <div style={{ fontWeight: 900, color: '#92400e', fontSize: '0.95rem' }}>
+                    {draftLoan.status === 'CORRECTION_REQUESTED' ? '⚠️ Corrección solicitada' : '📝 Solicitud en borrador'} · {draftLoan.reference}
+                  </div>
+                  {draftLoan.correction_notes && (
+                    <p style={{ margin: '0.35rem 0', fontSize: '0.8rem', color: '#78350f' }}>{draftLoan.correction_notes}</p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleResumeExpediente(draftLoan)}
+                    style={{ marginTop: '0.5rem', padding: '0.6rem 1.1rem', background: '#d97706', color: '#ffffff', border: 'none', borderRadius: '10px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
+                  >
+                    Continuar expediente
+                  </button>
+                </div>
+              )}
+
+              {/* ACTIVE LOAN DETAIL (PDF Pág. 13) */}
+              {activeLoan && (
+                <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '18px', padding: '1.25rem' }}>
+                  <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b' }}>Saldo pendiente · {activeLoan.reference}</div>
+                  <div style={{ fontSize: '2rem', fontWeight: 900, color: '#1d4ed8', margin: '0.15rem 0 0.6rem' }}>
+                    RD$ {fmtMoney(activeLoan.total_balance)}
+                  </div>
+                  {(() => {
+                    const insts = activeLoan.installments || [];
+                    const paidCnt = insts.filter((i) => i.status === 'PAID').length;
+                    const totalCnt = insts.length || activeLoan.installment_count || 1;
+                    const pct = Math.min(100, Math.round((paidCnt / totalCnt) * 100));
+                    const nextInst = insts.find((i) => ['PENDING', 'SCHEDULED', 'PARTIAL', 'OVERDUE'].includes(i.status));
+                    return (
+                      <>
+                        <div style={{ height: '8px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden', marginBottom: '0.35rem' }}>
+                          <div style={{ width: `${pct}%`, height: '100%', background: '#1d4ed8' }} />
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: '#475569', fontWeight: 700, marginBottom: '0.9rem' }}>
+                          {paidCnt} de {totalCnt} cuotas pagadas
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem', background: '#f8fafc', padding: '0.75rem', borderRadius: '12px', fontSize: '0.8rem', marginBottom: '0.9rem' }}>
+                          <div><span style={{ color: '#64748b', display: 'block', fontSize: '0.7rem' }}>Capital prestado</span><strong>RD$ {fmtMoney(activeLoan.approved_amount || activeLoan.requested_amount)}</strong></div>
+                          <div><span style={{ color: '#64748b', display: 'block', fontSize: '0.7rem' }}>Intereses totales</span><strong>RD$ {fmtMoney(activeLoan.total_interest)}</strong></div>
+                          <div><span style={{ color: '#64748b', display: 'block', fontSize: '0.7rem' }}>Capital pendiente</span><strong>RD$ {fmtMoney(activeLoan.capital_balance)}</strong></div>
+                          <div><span style={{ color: '#64748b', display: 'block', fontSize: '0.7rem' }}>Próxima cuota</span><strong>RD$ {fmtMoney(nextInst?.total_amount || activeLoan.installment_amount)}</strong></div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '0.4rem', borderBottom: '1px solid #e2e8f0', marginBottom: '0.75rem' }}>
+                          {[['calendario', 'Calendario'], ['pagos', 'Historial'], ['documentos', 'Documentos']].map(([key, label]) => (
+                            <button
+                              key={key}
+                              type="button"
+                              onClick={() => setHubTab(key)}
+                              style={{ padding: '0.5rem 0.85rem', border: 'none', background: 'none', borderBottom: hubTab === key ? '2px solid #1d4ed8' : '2px solid transparent', color: hubTab === key ? '#1d4ed8' : '#64748b', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {hubTab === 'calendario' && (
+                          <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
+                              <thead>
+                                <tr style={{ color: '#64748b', borderBottom: '1px solid #e2e8f0' }}>
+                                  <th style={{ textAlign: 'left', padding: '0.35rem' }}>#</th>
+                                  <th style={{ textAlign: 'left', padding: '0.35rem' }}>Fecha</th>
+                                  <th style={{ textAlign: 'right', padding: '0.35rem' }}>Capital</th>
+                                  <th style={{ textAlign: 'right', padding: '0.35rem' }}>Interés</th>
+                                  <th style={{ textAlign: 'center', padding: '0.35rem' }}>Estado</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {insts.map((i) => (
+                                  <tr key={i.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                                    <td style={{ padding: '0.35rem', fontWeight: 700 }}>{String(i.installment_number).padStart(2, '0')}</td>
+                                    <td style={{ padding: '0.35rem' }}>{String(i.due_date).split('T')[0]}</td>
+                                    <td style={{ padding: '0.35rem', textAlign: 'right' }}>{fmtMoney(i.capital_amount)}</td>
+                                    <td style={{ padding: '0.35rem', textAlign: 'right' }}>{fmtMoney(i.interest_amount)}</td>
+                                    <td style={{ padding: '0.35rem', textAlign: 'center', fontWeight: 700, color: i.status === 'PAID' ? '#16a34a' : (i.status === 'SUSPENDED' ? '#d97706' : '#475569') }}>{i.status}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+
+                        {hubTab === 'pagos' && (
+                          <div style={{ maxHeight: '180px', overflowY: 'auto', fontSize: '0.78rem' }}>
+                            {(activeLoan.payments || []).length === 0 ? (
+                              <p style={{ color: '#64748b', textAlign: 'center', margin: '1rem 0' }}>Aún no hay pagos registrados.</p>
+                            ) : (
+                              activeLoan.payments.map((p) => (
+                                <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.45rem 0', borderBottom: '1px solid #f1f5f9' }}>
+                                  <div>
+                                    <strong>{p.payment_type}</strong>
+                                    <div style={{ fontSize: '0.7rem', color: '#64748b' }}>{String(p.payment_date).split('T')[0]} · {p.payment_method || ''}</div>
+                                  </div>
+                                  <strong style={{ color: Number(p.amount) < 0 ? '#dc2626' : '#16a34a' }}>RD$ {fmtMoney(p.amount)}</strong>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        )}
+
+                        {hubTab === 'documentos' && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                            {(activeLoan.documents || []).map((d) => (
+                              <button
+                                key={d.id}
+                                type="button"
+                                onClick={() => handleOpenDoc(d.id)}
+                                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.55rem 0.75rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 700, color: '#0f172a' }}
+                              >
+                                <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><FileText size={14} color="#1d4ed8" /> {DOC_LABELS[d.doc_type] || d.doc_type} (v{d.version})</span>
+                                <Download size={14} color="#64748b" />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* NEW LOAN / ELIGIBILITY CARD */}
+              {!activeLoan && !draftLoan && !waitingLoan && !approvedLoan && (
+                <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '18px', padding: '1.25rem' }}>
+                  <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Disponibilidad estimada</div>
+                  <div style={{ fontSize: '1.85rem', fontWeight: 900, color: evaluation.eligible ? '#1d4ed8' : '#64748b', margin: '0.2rem 0 0.75rem' }}>
+                    {evaluation.eligible ? `Hasta RD$ ${fmtMoney(evaluation.limits.maxLoanCapital)}` : 'No disponible actualmente'}
+                  </div>
+                  {!evaluation.eligible ? (
+                    <ul style={{ margin: 0, paddingLeft: '1.1rem', fontSize: '0.82rem', color: '#b91c1c' }}>
+                      {evaluation.blockingReasons.map((r, i) => <li key={i} style={{ marginBottom: '0.25rem' }}>{r}</li>)}
+                    </ul>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setView('simulator')}
+                      style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#ffffff', border: 'none', borderRadius: '12px', fontSize: '0.95rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
+                    >
+                      <Banknote size={18} /> Solicitar préstamo
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={resetAndClose}
+                style={{ width: '100%', padding: '0.85rem', background: '#0f172a', color: '#ffffff', border: 'none', borderRadius: '12px', fontWeight: 800, fontSize: '0.9rem', cursor: 'pointer' }}
+              >
+                Finalizar consulta
+              </button>
+            </div>
+          )}
+
+          {/* VIEW 3: SIMULATOR (PDF Pág. 3) */}
+          {view === 'simulator' && evaluation && simPreview && (
+            <div style={{ background: '#ffffff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '1.35rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <button type="button" onClick={() => setView('hub')} style={{ background: '#f1f5f9', border: 'none', borderRadius: '8px', padding: '0.4rem', cursor: 'pointer' }}><ArrowLeft size={16} /></button>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900 }}>Personaliza tu préstamo</h3>
+              </div>
+
+              <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '0.75rem 1rem', fontSize: '0.8rem', color: '#1e40af', fontWeight: 700 }}>
+                Máximo estimado según tu historial y cobertura: <strong>RD$ {fmtMoney(evaluation.limits.maxLoanCapital)}</strong>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem', fontSize: '0.84rem', fontWeight: 700 }}>
+                  <span>Monto solicitado</span>
+                  <span style={{ color: '#1d4ed8', fontWeight: 900 }}>RD$ {fmtMoney(simAmount)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={evaluation.limits.minAmount}
+                  max={Math.max(evaluation.limits.minAmount, evaluation.limits.maxLoanCapital)}
+                  step={500}
+                  value={simAmount}
+                  onChange={(e) => setSimAmount(Number(e.target.value))}
+                  style={{ width: '100%', accentColor: '#1d4ed8' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: '0.35rem' }}>Plazo (meses)</label>
+                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                  {Array.from({ length: evaluation.limits.maxTermMonths }, (_, i) => i + 1).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setSimTermMonths(m)}
+                      style={{ flex: '1 1 60px', padding: '0.6rem', borderRadius: '10px', border: simTermMonths === m ? '2px solid #1d4ed8' : '1px solid #cbd5e1', background: simTermMonths === m ? '#eff6ff' : '#ffffff', color: simTermMonths === m ? '#1d4ed8' : '#334155', fontWeight: 800, cursor: 'pointer' }}
+                    >
+                      {m} {m === 1 ? 'mes' : 'meses'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.7rem', fontSize: '0.82rem' }}>
+                <div><span style={{ color: '#64748b', display: 'block', fontSize: '0.72rem' }}>Interés mensual fijo / total</span><strong>{simPreview.rate}% / RD$ {fmtMoney(simPreview.totalInterest)}</strong></div>
+                <div><span style={{ color: '#64748b', display: 'block', fontSize: '0.72rem' }}>Total a pagar ({simPreview.installmentCount} cuotas)</span><strong>RD$ {fmtMoney(simPreview.totalPayable)}</strong></div>
+                <div><span style={{ color: '#64748b', display: 'block', fontSize: '0.72rem' }}>Cuota {simPreview.freq}</span><strong style={{ color: '#1d4ed8', fontSize: '1rem' }}>RD$ {fmtMoney(simPreview.installmentAmount)}</strong></div>
+                <div><span style={{ color: '#64748b', display: 'block', fontSize: '0.72rem' }}>Compromiso salarial</span><strong>{simPreview.commitmentPct}%</strong></div>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleCreateDraft}
+                style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#ffffff', border: 'none', borderRadius: '12px', fontSize: '0.95rem', fontWeight: 800, cursor: busy ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
+              >
+                {busy ? 'Generando expediente...' : <>Siguiente <ArrowRight size={18} /></>}
+              </button>
+            </div>
+          )}
+
+          {/* VIEW 4: EXPEDIENTE (PDF Pág. 4 + audio: 4 requisitos + OTP independiente) */}
+          {view === 'expediente' && currentLoan && checklist && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900 }}>Completa tu expediente</h3>
+                  <span style={{ fontSize: '0.76rem', color: '#64748b' }}>Ref: <strong>{currentLoan.reference}</strong> · RD$ {fmtMoney(currentLoan.approved_amount || currentLoan.requested_amount)}</span>
+                </div>
+                <button type="button" onClick={() => setView('hub')} style={{ background: '#e2e8f0', border: 'none', borderRadius: '8px', padding: '0.4rem 0.7rem', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}>Volver</button>
+              </div>
+
+              {/* 01 Carta manuscrita */}
+              {!isReSigningApproved && (
+                <div style={{ background: '#ffffff', border: `1px solid ${checklist.hasLetter ? '#86efac' : '#e2e8f0'}`, borderRadius: '14px', padding: '0.9rem 1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                    <strong style={{ fontSize: '0.88rem' }}>01 · Carta manuscrita</strong>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 800, color: checklist.hasLetter ? '#16a34a' : '#d97706' }}>{checklist.hasLetter ? '✓ Completa' : 'Pendiente'}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <button type="button" onClick={() => setCameraDocType('HANDWRITTEN_LETTER')} style={{ padding: '0.5rem 0.8rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}><Camera size={14} /> Cámara</button>
+                    <label style={{ padding: '0.5rem 0.8rem', background: '#f1f5f9', color: '#334155', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                      <Upload size={14} /> Subir foto
+                      <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => handleFilePicked('HANDWRITTEN_LETTER', e)} />
+                    </label>
+                    {localThumbs.HANDWRITTEN_LETTER && <img src={localThumbs.HANDWRITTEN_LETTER} alt="Carta" style={{ height: '34px', borderRadius: '6px', border: '1px solid #cbd5e1' }} />}
+                  </div>
+                </div>
+              )}
+
+              {/* 02 Cédula ambos lados */}
+              {!isReSigningApproved && (
+                <div style={{ background: '#ffffff', border: `1px solid ${(checklist.hasIdFront && checklist.hasIdBack) ? '#86efac' : '#e2e8f0'}`, borderRadius: '14px', padding: '0.9rem 1rem' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                    <strong style={{ fontSize: '0.88rem' }}>02 · Cédula (ambos lados)</strong>
+                    <span style={{ fontSize: '0.72rem', fontWeight: 800, color: (checklist.hasIdFront && checklist.hasIdBack) ? '#16a34a' : '#d97706' }}>{(checklist.hasIdFront && checklist.hasIdBack) ? '✓ Completa' : 'Pendiente'}</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+                    {[['ID_FRONT', 'Frente', checklist.hasIdFront], ['ID_BACK', 'Reverso', checklist.hasIdBack]].map(([dt, lbl, done]) => (
+                      <div key={dt} style={{ background: '#f8fafc', borderRadius: '10px', padding: '0.6rem', border: `1px solid ${done ? '#86efac' : '#e2e8f0'}` }}>
+                        <div style={{ fontSize: '0.75rem', fontWeight: 800, marginBottom: '0.4rem', color: done ? '#16a34a' : '#475569' }}>{done ? '✓ ' : ''}{lbl}</div>
+                        <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                          <button type="button" onClick={() => setCameraDocType(dt)} style={{ padding: '0.35rem 0.6rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '7px', fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer' }}><Camera size={12} /></button>
+                          <label style={{ padding: '0.35rem 0.6rem', background: '#e2e8f0', color: '#334155', borderRadius: '7px', fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer' }}>
+                            Subir
+                            <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => handleFilePicked(dt, e)} />
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 03 Contrato firmado con OTP independiente */}
+              <div style={{ background: '#ffffff', border: `1px solid ${checklist.hasContractSigned ? '#86efac' : '#e2e8f0'}`, borderRadius: '14px', padding: '0.9rem 1rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                  <strong style={{ fontSize: '0.88rem' }}>03 · Contrato de Préstamo</strong>
+                  <span style={{ fontSize: '0.72rem', fontWeight: 800, color: checklist.hasContractSigned ? '#16a34a' : '#d97706' }}>{checklist.hasContractSigned ? '✓ Firmado con OTP' : 'Pendiente'}</span>
+                </div>
+                <button type="button" onClick={() => handleOpenSignModal('CONTRACT')} style={{ padding: '0.5rem 0.85rem', background: checklist.hasContractSigned ? '#f0fdf4' : '#0f172a', color: checklist.hasContractSigned ? '#166534' : '#ffffff', border: checklist.hasContractSigned ? '1px solid #86efac' : 'none', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <ShieldCheck size={14} /> {checklist.hasContractSigned ? 'Ver contrato firmado' : 'Leer y firmar con código OTP'}
+                </button>
+              </div>
+
+              {/* 04 Autorización de descuento por nómina con OTP independiente */}
+              <div style={{ background: '#ffffff', border: `1px solid ${checklist.hasDeductionAuthSigned ? '#86efac' : '#e2e8f0'}`, borderRadius: '14px', padding: '0.9rem 1rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                  <strong style={{ fontSize: '0.88rem' }}>04 · Autorización de descuento por nómina</strong>
+                  <span style={{ fontSize: '0.72rem', fontWeight: 800, color: checklist.hasDeductionAuthSigned ? '#16a34a' : '#d97706' }}>{checklist.hasDeductionAuthSigned ? '✓ Firmado con OTP' : 'Pendiente'}</span>
+                </div>
+                <button type="button" onClick={() => handleOpenSignModal('DEDUCTION_AUTH')} style={{ padding: '0.5rem 0.85rem', background: checklist.hasDeductionAuthSigned ? '#f0fdf4' : '#0f172a', color: checklist.hasDeductionAuthSigned ? '#166534' : '#ffffff', border: checklist.hasDeductionAuthSigned ? '1px solid #86efac' : 'none', borderRadius: '8px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                  <Lock size={14} /> {checklist.hasDeductionAuthSigned ? 'Ver autorización firmada' : 'Leer y firmar con código OTP'}
+                </button>
+              </div>
+
+              {isReSigningApproved ? (
+                <button
+                  type="button"
+                  disabled={!checklist.hasContractSigned || !checklist.hasDeductionAuthSigned}
+                  onClick={async () => { await loadHub(kioskToken); setView('hub'); }}
+                  style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '12px', fontSize: '0.95rem', fontWeight: 800, cursor: 'pointer', opacity: (!checklist.hasContractSigned || !checklist.hasDeductionAuthSigned) ? 0.5 : 1 }}
+                >
+                  Listo — Volver para autorizar desembolso
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy || !checklist.complete}
+                  onClick={handleSubmitApplication}
+                  style={{ width: '100%', padding: '0.9rem', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '12px', fontSize: '0.95rem', fontWeight: 900, cursor: (busy || !checklist.complete) ? 'not-allowed' : 'pointer', opacity: (busy || !checklist.complete) ? 0.5 : 1 }}
+                >
+                  {busy ? 'Enviando solicitud...' : 'Completar solicitud'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* VIEW 5: SUBMITTED */}
+          {view === 'submitted' && currentLoan && (
+            <div style={{ background: '#ffffff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '1.75rem', textAlign: 'center' }}>
+              <CheckCircle2 size={54} color="#16a34a" style={{ marginBottom: '0.75rem' }} />
+              <h3 style={{ margin: '0 0 0.35rem', fontSize: '1.3rem', fontWeight: 900 }}>Solicitud recibida</h3>
+              <p style={{ margin: '0 0 1.25rem', color: '#64748b', fontSize: '0.86rem' }}>Recibirás el resultado de la evaluación en tu correo electrónico.</p>
+              <div style={{ background: '#f8fafc', borderRadius: '12px', padding: '1rem', textAlign: 'left', fontSize: '0.85rem', marginBottom: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                <div><strong>Referencia:</strong> {currentLoan.reference}</div>
+                <div><strong>Monto / plazo:</strong> RD$ {fmtMoney(currentLoan.requested_amount)} / {currentLoan.term_months} meses</div>
+                <div><strong>Estado:</strong> Pendiente de evaluación</div>
+              </div>
+              <button type="button" onClick={resetAndClose} style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer' }}>
+                Finalizar
+              </button>
+            </div>
+          )}
+
+          {/* VIEW 6: DISBURSEMENT OTP (PDF Pág. 7) */}
+          {view === 'disbursement_otp' && disbLoan && (
+            <div style={{ background: '#ffffff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '1.5rem' }}>
+              <h3 style={{ margin: '0 0 0.25rem', fontSize: '1.2rem', fontWeight: 900 }}>Autorizar desembolso</h3>
+              <p style={{ margin: '0 0 1rem', fontSize: '0.83rem', color: '#64748b' }}>
+                Enviamos un código de desembolso independiente a <strong>{disbChallenge?.maskedEmail}</strong>. Al confirmar quedará <strong>pendiente de transferencia</strong> (sin deuda activa todavía).
+              </p>
+              <div style={{ background: '#eff6ff', borderRadius: '12px', padding: '0.85rem 1rem', marginBottom: '1rem', fontSize: '0.85rem' }}>
+                <div><strong>Referencia:</strong> {disbLoan.reference}</div>
+                <div><strong>Monto a recibir:</strong> RD$ {fmtMoney(disbLoan.approved_amount || disbLoan.requested_amount)}</div>
+              </div>
+              <form onSubmit={handleConfirmDisbursement} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  autoFocus
+                  placeholder="••••••"
+                  value={disbOtpCode}
+                  onChange={(e) => setDisbOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  style={{ width: '100%', padding: '0.85rem', fontSize: '1.5rem', textAlign: 'center', letterSpacing: '10px', fontWeight: 900, borderRadius: '12px', border: '2px solid #2563eb', boxSizing: 'border-box' }}
+                />
+                <button type="submit" disabled={busy || disbOtpCode.length !== 6} style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer', opacity: (busy || disbOtpCode.length !== 6) ? 0.6 : 1 }}>
+                  {busy ? 'Confirmando...' : 'Confirmar y guardar'}
+                </button>
+                <button type="button" disabled={busy} onClick={() => handleStartDisbursementOtp(disbLoan)} style={{ background: 'none', border: 'none', color: '#2563eb', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', textDecoration: 'underline' }}>
+                  Reenviar código de desembolso
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* VIEW 7: DISBURSEMENT DONE */}
+          {view === 'disbursement_done' && (
+            <div style={{ background: '#ffffff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '1.75rem', textAlign: 'center' }}>
+              <CheckCircle2 size={54} color="#1d4ed8" style={{ marginBottom: '0.75rem' }} />
+              <h3 style={{ margin: '0 0 0.35rem', fontSize: '1.25rem', fontWeight: 900 }}>Autorización registrada</h3>
+              <p style={{ margin: '0 0 1.25rem', color: '#475569', fontSize: '0.86rem' }}>
+                Finanzas recibió tu autorización. El préstamo se activará únicamente cuando se confirme la transferencia bancaria a tu cuenta.
+              </p>
+              <button type="button" onClick={resetAndClose} style={{ width: '100%', padding: '0.9rem', background: '#0f172a', color: '#fff', border: 'none', borderRadius: '12px', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer' }}>
+                Finalizar
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Nested Modal: Live Camera Capture */}
+        {cameraDocType && (
+          <div style={{ position: 'fixed', inset: 0, zIndex: 10060, background: 'rgba(0,0,0,0.92)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+            <div style={{ color: '#fff', fontWeight: 800, marginBottom: '0.75rem', fontSize: '0.95rem' }}>
+              Capturando: {DOC_LABELS[cameraDocType] || cameraDocType}
+            </div>
+            <video ref={videoRef} playsInline autoPlay muted style={{ width: '100%', maxWidth: '560px', borderRadius: '14px', border: '2px solid #3b82f6', background: '#000' }} />
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1rem' }}>
+              <button type="button" onClick={() => setCameraFacing((f) => f === 'environment' ? 'user' : 'environment')} style={{ padding: '0.75rem 1.1rem', background: '#334155', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <RefreshCw size={15} /> Voltear
+              </button>
+              <button type="button" onClick={handleCaptureCameraFrame} style={{ padding: '0.75rem 1.6rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 900, cursor: 'pointer' }}>
+                📸 Tomar foto
+              </button>
+              <button type="button" onClick={stopCamera} style={{ padding: '0.75rem 1.1rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 700, cursor: 'pointer' }}>
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Nested Modal: Document Reader + Independent OTP Signing */}
+        {signingDocType && (
+          <div style={{ position: 'fixed', inset: 0, zIndex: 10060, background: 'rgba(15,23,42,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+            <div style={{ width: '100%', maxWidth: '640px', maxHeight: '90vh', background: '#ffffff', borderRadius: '20px', overflow: 'hidden', display: 'flex', flexDirection: 'column', color: '#0f172a' }}>
+              <div style={{ background: '#0f172a', color: '#ffffff', padding: '0.9rem 1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong>{signingDocType === 'CONTRACT' ? 'Contrato de Préstamo' : 'Autorización de Descuento por Nómina'}</strong>
+                <button type="button" onClick={() => setSigningDocType(null)} style={{ background: 'none', border: 'none', color: '#fff', cursor: 'pointer' }}><X size={18} /></button>
+              </div>
+              <div style={{ flex: 1, overflowY: 'auto', padding: '1rem 1.25rem' }}>
+                <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '0.8rem', lineHeight: 1.5, background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1rem', margin: 0, color: '#1e293b' }}>
+                  {(signingDocType === 'CONTRACT' ? renderedDocs.contract?.text : renderedDocs.deduction_auth?.text) || 'Cargando documento...'}
+                </pre>
+              </div>
+              <div style={{ padding: '1rem 1.25rem', borderTop: '1px solid #e2e8f0', background: '#f8fafc' }}>
+                {!signChallenge ? (
+                  <button type="button" disabled={busy} onClick={handleSendSignOtp} style={{ width: '100%', padding: '0.85rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 800, fontSize: '0.9rem', cursor: 'pointer' }}>
+                    {busy ? 'Enviando código...' : `Enviar código OTP para firmar ${signingDocType === 'CONTRACT' ? 'Contrato' : 'Autorización'}`}
+                  </button>
+                ) : (
+                  <form onSubmit={handleVerifySignOtp} style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      autoFocus
+                      placeholder="Código 6 dígitos"
+                      value={signOtpCode}
+                      onChange={(e) => setSignOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      style={{ flex: '1 1 160px', padding: '0.7rem', fontSize: '1.1rem', textAlign: 'center', letterSpacing: '6px', fontWeight: 900, borderRadius: '10px', border: '2px solid #2563eb' }}
+                    />
+                    <button type="submit" disabled={busy || signOtpCode.length !== 6} style={{ flex: '1 1 180px', padding: '0.75rem', background: '#16a34a', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 900, cursor: 'pointer', opacity: (busy || signOtpCode.length !== 6) ? 0.6 : 1 }}>
+                      {busy ? 'Firmando...' : 'Confirmar y Firmar'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
