@@ -310,6 +310,10 @@ async function evaluateEmployeeEligibility(pool, { companyId = 1, employeeId, re
   if (fundAvailable <= 0) {
     reasons.push('El fondo de préstamos no tiene capital disponible en este momento.');
   }
+  const minAmount = Number(policy.min_amount || 1000);
+  if (fundAvailable > 0 && maxLoanCapital < minAmount) {
+    reasons.push(`Tu capacidad/cobertura estimada actual (RD$ ${maxLoanCapital.toLocaleString('es-DO')}) es menor al monto mínimo de RD$ ${minAmount.toLocaleString('es-DO')}.`);
+  }
 
   let simulation = null;
   let commitmentPct = 0;
@@ -394,6 +398,7 @@ function previewExtraPayment({ loan, pendingInstallments = [], paymentAmount, pa
   let newCapitalBalance = currentCap;
   let newInterestBalance = currentInt;
   let remainingInstallments = [];
+  let installmentUpdates = [];
   let settlesLoan = false;
 
   if (paymentType === 'LIQUIDATION') {
@@ -473,6 +478,23 @@ function previewExtraPayment({ loan, pendingInstallments = [], paymentAmount, pa
       interestApplied = round2(interestApplied + payInt);
       capitalApplied = round2(capitalApplied + payCap);
 
+      if (payInt > 0.005 || payCap > 0.005) {
+        const newPaidInt = round2(Number(inst.paid_interest || 0) + payInt);
+        const newPaidCap = round2(Number(inst.paid_capital || 0) + payCap);
+        const isFullyPaid =
+          round2(Number(inst.interest_amount) - newPaidInt) <= 0.01 &&
+          round2(Number(inst.capital_amount) - newPaidCap) <= 0.01;
+        installmentUpdates.push({
+          id: inst.id,
+          installment_number: inst.installment_number,
+          payCap,
+          payInt,
+          newPaidCap,
+          newPaidInt,
+          isFullyPaid
+        });
+      }
+
       const leftInt = round2(needInt - payInt);
       const leftCap = round2(needCap - payCap);
       if (leftInt + leftCap > 0.01) {
@@ -504,7 +526,8 @@ function previewExtraPayment({ loan, pendingInstallments = [], paymentAmount, pa
       total: round2(newCapitalBalance + newInterestBalance)
     },
     settlesLoan,
-    remainingInstallments
+    remainingInstallments,
+    installmentUpdates
   };
 }
 

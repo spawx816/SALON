@@ -1,7 +1,28 @@
 const BASE_URL = '/api/prestale';
 
+function getAdminAuthHeaders() {
+  try {
+    if (typeof window === 'undefined') return {};
+    const saved = window.localStorage.getItem('salon_pro_user');
+    if (!saved) return {};
+    const u = JSON.parse(saved);
+    const headers = {};
+    if (u?.sessionId) headers['x-session-id'] = String(u.sessionId);
+    if (u?.id) headers['x-user-id'] = String(u.id);
+    if (u?.role) headers['x-user-role'] = String(u.role);
+    if (u?.nombre || u?.name) headers['x-user-name'] = String(u.nombre || u.name);
+    return headers;
+  } catch {
+    return {};
+  }
+}
+
 async function requestJson(path, { method = 'GET', body = null, kioskToken = null, headers = {} } = {}) {
-  const finalHeaders = { ...headers };
+  const isKiosk = Boolean(kioskToken) || path.startsWith('/kiosk');
+  const finalHeaders = {
+    ...(isKiosk ? {} : getAdminAuthHeaders()),
+    ...headers
+  };
   if (body !== null) {
     finalHeaders['Content-Type'] = 'application/json';
   }
@@ -30,7 +51,10 @@ async function requestJson(path, { method = 'GET', body = null, kioskToken = nul
 }
 
 async function openProtectedDocument(path, kioskToken = null) {
-  const headers = kioskToken ? { 'x-prestale-token': kioskToken } : {};
+  const isKiosk = Boolean(kioskToken) || path.startsWith('/kiosk');
+  const headers = kioskToken
+    ? { 'x-prestale-token': kioskToken }
+    : (isKiosk ? {} : getAdminAuthHeaders());
   const res = await fetch(`${BASE_URL}${path}`, { headers });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));

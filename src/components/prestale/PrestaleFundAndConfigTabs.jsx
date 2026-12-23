@@ -5,6 +5,18 @@ import { prestaleService } from '../../utils/prestaleService';
 const fmtMoney = (v) =>
   `RD$ ${Number(v || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+const FUND_MOV_LABELS = {
+  CONTRIBUTION: 'Aporte de capital',
+  WITHDRAWAL: 'Retiro de fondo',
+  RESERVE: 'Reserva por aprobación',
+  RELEASE_RESERVE: 'Liberación de reserva',
+  DISBURSEMENT: 'Desembolso',
+  CAPITAL_RECOVERY: 'Recuperación de capital',
+  INTEREST_INCOME: 'Ingreso por intereses',
+  REINVESTMENT: 'Reinversión',
+  REVERSAL: 'Reversión'
+};
+
 const TEMPLATE_VARS = [
   '{{empresa_nombre}}', '{{empresa_rnc}}', '{{empleado_nombre}}', '{{empleado_cedula}}',
   '{{empleado_direccion}}', '{{empleado_posicion}}', '{{sucursal}}', '{{correo_empleado}}',
@@ -256,7 +268,7 @@ export function PrestaleFundTab({ embedded = false }) {
                 fundData.movements.map((m) => (
                   <tr key={m.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                     <td style={{ padding: '0.5rem 0.8rem' }}>{new Date(m.created_at).toLocaleString('es-DO')}</td>
-                    <td style={{ padding: '0.5rem 0.8rem', fontWeight: 800 }}>{m.movement_type}</td>
+                    <td style={{ padding: '0.5rem 0.8rem', fontWeight: 800 }}>{FUND_MOV_LABELS[m.movement_type] || m.movement_type}</td>
                     <td style={{ padding: '0.5rem 0.8rem', color: '#64748b' }}>{m.reference || ''} {m.notes || ''}</td>
                     <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right', fontWeight: 800 }}>{fmtMoney(m.amount)}</td>
                     <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right' }}>{fmtMoney(m.balance_after)}</td>

@@ -32,6 +32,25 @@ const DOC_TYPE_LABELS = {
   PAYMENT_RECEIPT: 'Recibo de pago'
 };
 
+const INST_STATUS_LABELS = {
+  PAID: { label: 'Pagada', color: '#047857' },
+  PENDING: { label: 'Pendiente', color: '#475569' },
+  SCHEDULED: { label: 'Programada', color: '#1d4ed8' },
+  PARTIAL: { label: 'Pago parcial', color: '#d97706' },
+  SUSPENDED: { label: 'Suspendida', color: '#d97706' },
+  OVERDUE: { label: 'Vencida', color: '#dc2626' },
+  CANCELLED: { label: 'Cancelada', color: '#94a3b8' }
+};
+
+const PAYMENT_TYPE_LABELS = {
+  PAYROLL_DEDUCTION: 'Descuento de nómina',
+  EXTRA_CAPITAL: 'Abono a capital',
+  ADVANCE_INSTALLMENT: 'Adelanto de cuotas',
+  LIQUIDATION: 'Liquidación total',
+  DIRECT_PAYMENT: 'Pago directo',
+  REVERSAL: 'Reverso'
+};
+
 const fileToBase64 = (file) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -421,6 +440,11 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
               />
             </div>
 
+            {!checklist.complete && (
+              <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', color: '#92400e', padding: '0.7rem 0.9rem', borderRadius: '10px', fontSize: '0.78rem', fontWeight: 700, marginBottom: '0.85rem' }}>
+                Aprobación bloqueada: el empleado debe completar desde la tablet ({(checklist.missing || []).join(', ')}) antes de poder aprobar esta solicitud.
+              </div>
+            )}
             <p style={{ margin: '0 0 0.85rem', fontSize: '0.74rem', color: '#64748b' }}>
               Si modificas el monto, plazo, tasa o frecuencia respecto a la solicitud firmada, se exigirá que el empleado vuelva a firmar con código OTP en la tablet antes de autorizar el desembolso.
             </p>
@@ -580,16 +604,19 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
                 </tr>
               </thead>
               <tbody>
-                {installments.map((inst) => (
-                  <tr key={inst.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                    <td style={{ padding: '0.5rem 0.8rem', fontWeight: 800 }}>{String(inst.installment_number).padStart(2, '0')}</td>
-                    <td style={{ padding: '0.5rem 0.8rem' }}>{String(inst.due_date).split('T')[0]}</td>
-                    <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right' }}>{fmtMoney(inst.capital_amount)}</td>
-                    <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right' }}>{fmtMoney(inst.interest_amount)}</td>
-                    <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right', fontWeight: 800 }}>{fmtMoney(inst.total_amount)}</td>
-                    <td style={{ padding: '0.5rem 0.8rem', textAlign: 'center', fontWeight: 800, color: inst.status === 'PAID' ? '#047857' : (inst.status === 'SUSPENDED' ? '#d97706' : '#475569') }}>{inst.status}</td>
-                  </tr>
-                ))}
+                {installments.map((inst) => {
+                  const stInst = INST_STATUS_LABELS[inst.status] || { label: inst.status, color: '#475569' };
+                  return (
+                    <tr key={inst.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '0.5rem 0.8rem', fontWeight: 800 }}>{String(inst.installment_number).padStart(2, '0')}</td>
+                      <td style={{ padding: '0.5rem 0.8rem' }}>{String(inst.due_date).split('T')[0]}</td>
+                      <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right' }}>{fmtMoney(inst.capital_amount)}</td>
+                      <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right' }}>{fmtMoney(inst.interest_amount)}</td>
+                      <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right', fontWeight: 800 }}>{fmtMoney(inst.total_amount)}</td>
+                      <td style={{ padding: '0.5rem 0.8rem', textAlign: 'center', fontWeight: 800, color: stInst.color }}>{stInst.label}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -617,7 +644,7 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
                 {payments.map((p) => (
                   <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9', background: p.is_reversed ? '#fef2f2' : '#fff' }}>
                     <td style={{ padding: '0.5rem 0.8rem' }}>{String(p.payment_date).split('T')[0]}</td>
-                    <td style={{ padding: '0.5rem 0.8rem', fontWeight: 700 }}>{p.payment_type}{p.is_reversed ? ' (Reversado)' : ''}</td>
+                    <td style={{ padding: '0.5rem 0.8rem', fontWeight: 700 }}>{PAYMENT_TYPE_LABELS[p.payment_type] || p.payment_type}{p.is_reversed ? ' (Reversado)' : ''}</td>
                     <td style={{ padding: '0.5rem 0.8rem', color: '#64748b' }}>{p.reference || '-'}</td>
                     <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right' }}>{fmtMoney(p.capital_applied)}</td>
                     <td style={{ padding: '0.5rem 0.8rem', textAlign: 'right' }}>{fmtMoney(p.interest_applied)}</td>

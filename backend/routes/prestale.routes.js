@@ -910,7 +910,7 @@ function createPrestaleRouter(pool, options = {}) {
       const activeLoans = loans.filter(l => l.status === 'ACTIVE');
       const liquidatedLoans = loans.filter(l => l.status === 'LIQUIDATED');
       const pendingRequests = loans.filter(l => ['PENDING_REVIEW', 'CORRECTION_REQUESTED'].includes(l.status));
-      const pendingDisbursements = loans.filter(l => l.status === 'DISBURSEMENT_AUTHORIZED');
+      const pendingDisbursements = loans.filter(l => ['APPROVED_RESERVED', 'DISBURSEMENT_AUTHORIZED'].includes(l.status));
 
       const capitalDisbursed = round2(loans.filter(l => ['ACTIVE', 'LIQUIDATED'].includes(l.status)).reduce((s, l) => s + Number(l.approved_amount || l.requested_amount || 0), 0));
       const capitalRecovered = round2(loans.filter(l => ['ACTIVE', 'LIQUIDATED'].includes(l.status)).reduce((s, l) => s + Number(l.paid_capital || 0), 0));
@@ -1327,7 +1327,7 @@ function createPrestaleRouter(pool, options = {}) {
         startDate: transfer_date
       });
 
-      const [fRows] = await pool.query('SELECT * FROM loan_fund_accounts WHERE company_id = ? FOR UPDATE', [companyId]);
+      const [fRows] = await conn.query('SELECT * FROM loan_fund_accounts WHERE company_id = ? FOR UPDATE', [companyId]);
       const fund = fRows[0];
       const newReserved = Math.max(0, round2(Number(fund.total_reserved) - principal));
       const newDisbursed = round2(Number(fund.total_disbursed_active) + principal);
@@ -1515,24 +1515,65 @@ function createPrestaleRouter(pool, options = {}) {
       });
 
       const payDate = payment_date || new Date().toISOString().split('T')[0];
+      const linkedInstId = (Array.isArray(preview.installmentUpdates) && preview.installmentUpdates.length === 1)
+        ? preview.installmentUpdates[0].id
+        : null;
       const [payIns] = await conn.query(
-        `INSERT INTO loan_payments (company_id, loan_id, payment_type, amount, capital_applied, interest_applied, payment_date, payment_method, reference, notes, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [companyId, loanId, payment_type, preview.totalApplied, preview.capitalApplied, preview.interestApplied, payDate, payment_method, reference || null, notes || null, getActorName(req)]
+        `INSERT INTO loan_payments (company_id, loan_id, installment_id, payment_type, amount, capital_applied, interest_applied, payment_date, payment_method, reference, notes, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [companyId, loanId, linkedInstId, payment_type, preview.totalApplied, preview.capitalApplied, preview.interestApplied, payDate, payment_method, reference || null, notes || null, getActorName(req)]
       );
 
       // Actualizar cuotas
+      let nextInstallmentAmount = Number(loan.installment_amount || 0);
       if (preview.settlesLoan) {
-        await conn.query("UPDATE loan_installments SET status = 'PAID', paid_at = NOW() WHERE loan_id = ? AND status IN ('PENDING','SCHEDULED','PARTIAL','OVERDUE','SUSPENDED')", [loanId]);
+        await conn.query(
+          "UPDATE loan_installments SET status = 'PAID', paid_capital = capital_amount, paid_interest = interest_amount, paid_at = NOW() WHERE loan_id = ? AND status IN ('PENDING','SCHEDULED','PARTIAL','OVERDUE','SUSPENDED')",
+          [loanId]
+        );
         await cancelPendingDiscountsForLoan(conn, loanId, 'Liquidado anticipadamente');
       } else if (preview.remainingInstallments.length > 0 && payment_type === 'EXTRA_CAPITAL') {
         for (const rInst of preview.remainingInstallments) {
           await conn.query(
-            `UPDATE loan_installments SET capital_amount = ?, interest_amount = ?, total_amount = ?, paid_capital = 0, paid_interest = 0 WHERE loan_id = ? AND installment_number = ?`,
+            `UPDATE loan_installments
+             SET capital_amount = ?, interest_amount = ?, total_amount = ?,
+                 paid_capital = 0, paid_interest = 0,
+                 status = IF(status = 'PARTIAL', 'PENDING', status)
+             WHERE loan_id = ? AND installment_number = ?`,
             [rInst.capital_amount, rInst.interest_amount, rInst.total_amount, loanId, rInst.installment_number]
           );
         }
+        nextInstallmentAmount = round2(preview.remainingInstallments[0].total_amount);
+      } else if (Array.isArray(preview.installmentUpdates) && preview.installmentUpdates.length > 0) {
+        for (const upd of preview.installmentUpdates) {
+          await conn.query(
+            `UPDATE loan_installments
+             SET paid_capital = ?, paid_interest = ?, status = ?, paid_at = IF(? = 1, NOW(), paid_at)
+             WHERE id = ?`,
+            [upd.newPaidCap, upd.newPaidInt, upd.isFullyPaid ? 'PAID' : 'PARTIAL', upd.isFullyPaid ? 1 : 0, upd.id]
+          );
+          if (upd.isFullyPaid) {
+            const [dRows] = await conn.query('SELECT employee_discount_id FROM loan_installments WHERE id = ? LIMIT 1', [upd.id]);
+            const discId = dRows[0]?.employee_discount_id;
+            if (discId) {
+              await conn.query(
+                `UPDATE employee_discounts
+                 SET status = 'Anulado',
+                     notes = CASE
+                       WHEN notes IS NULL OR notes = '' THEN 'Cubierta por pago directo/adelanto'
+                       ELSE CONCAT(notes, ' [Cubierta por pago directo/adelanto]')
+                     END
+                 WHERE id = ? AND status = 'Pendiente'`,
+                [discId]
+              );
+              await conn.query('UPDATE loan_installments SET employee_discount_id = NULL WHERE id = ?', [upd.id]);
+            }
+          }
+        }
       }
+
+      const [paidCntRows] = await conn.query("SELECT COUNT(*) as cnt FROM loan_installments WHERE loan_id = ? AND status = 'PAID'", [loanId]);
+      const paidInstCount = Number(paidCntRows[0]?.cnt || 0);
 
       const newPaidCap = round2(Number(loan.paid_capital || 0) + preview.capitalApplied);
       const newPaidInt = round2(Number(loan.paid_interest || 0) + preview.interestApplied);
@@ -1540,9 +1581,10 @@ function createPrestaleRouter(pool, options = {}) {
 
       await conn.query(
         `UPDATE loans SET capital_balance = ?, interest_balance = ?, total_balance = ?,
-          paid_capital = ?, paid_interest = ?, status = ?, liquidated_at = ${preview.settlesLoan ? 'NOW()' : 'liquidated_at'}
+          paid_capital = ?, paid_interest = ?, paid_installments_count = ?, installment_amount = ?,
+          status = ?, liquidated_at = ${preview.settlesLoan ? 'NOW()' : 'liquidated_at'}
          WHERE id = ?`,
-        [preview.newBalances.capital, preview.newBalances.interest, preview.newBalances.total, newPaidCap, newPaidInt, newStatus, loanId]
+        [preview.newBalances.capital, preview.newBalances.interest, preview.newBalances.total, newPaidCap, newPaidInt, paidInstCount, nextInstallmentAmount, newStatus, loanId]
       );
 
       // Actualizar fondo: capital recuperado reduce total_disbursed_active; interés suma a total_collected_interest
@@ -1640,13 +1682,55 @@ function createPrestaleRouter(pool, options = {}) {
         [companyId, loanId, -Number(orig.amount), -Number(orig.capital_applied), -Number(orig.interest_applied), orig.reference, orig.id, String(reason).trim(), getActorName(req)]
       );
 
+      // Reabrir cuota(s) afectada(s) para que nómina pueda cobrarlas nuevamente si corresponde
+      if (orig.installment_id) {
+        const [instRows] = await conn.query('SELECT * FROM loan_installments WHERE id = ? FOR UPDATE', [orig.installment_id]);
+        if (instRows.length > 0) {
+          const inst = instRows[0];
+          const revCap = Math.max(0, round2(Number(inst.paid_capital || 0) - Number(orig.capital_applied || 0)));
+          const revInt = Math.max(0, round2(Number(inst.paid_interest || 0) - Number(orig.interest_applied || 0)));
+          const revStatus = (revCap + revInt > 0.005) ? 'PARTIAL' : 'PENDING';
+          await conn.query(
+            'UPDATE loan_installments SET paid_capital = ?, paid_interest = ?, status = ?, paid_at = NULL, employee_discount_id = NULL WHERE id = ?',
+            [revCap, revInt, revStatus, inst.id]
+          );
+        }
+      } else {
+        const [instRows] = await conn.query(
+          "SELECT * FROM loan_installments WHERE loan_id = ? AND status IN ('PAID','PARTIAL') ORDER BY installment_number DESC FOR UPDATE",
+          [loanId]
+        );
+        let remCapToUnwind = round2(Number(orig.capital_applied || 0));
+        let remIntToUnwind = round2(Number(orig.interest_applied || 0));
+        for (const inst of instRows) {
+          if (remCapToUnwind <= 0.005 && remIntToUnwind <= 0.005) break;
+          const curCap = Number(inst.paid_capital || 0);
+          const curInt = Number(inst.paid_interest || 0);
+          const decCap = Math.min(curCap, remCapToUnwind);
+          const decInt = Math.min(curInt, remIntToUnwind);
+          if (decCap <= 0.005 && decInt <= 0.005) continue;
+          const nextCap = Math.max(0, round2(curCap - decCap));
+          const nextInt = Math.max(0, round2(curInt - decInt));
+          remCapToUnwind = Math.max(0, round2(remCapToUnwind - decCap));
+          remIntToUnwind = Math.max(0, round2(remIntToUnwind - decInt));
+          const revStatus = (nextCap + nextInt > 0.005) ? 'PARTIAL' : 'PENDING';
+          await conn.query(
+            'UPDATE loan_installments SET paid_capital = ?, paid_interest = ?, status = ?, paid_at = NULL, employee_discount_id = NULL WHERE id = ?',
+            [nextCap, nextInt, revStatus, inst.id]
+          );
+        }
+      }
+
+      const [paidCntAfter] = await conn.query("SELECT COUNT(*) as cnt FROM loan_installments WHERE loan_id = ? AND status = 'PAID'", [loanId]);
+      const paidInstCountAfter = Number(paidCntAfter[0]?.cnt || 0);
+
       const newCapBal = round2(Number(loan.capital_balance) + Number(orig.capital_applied));
       const newIntBal = round2(Number(loan.interest_balance) + Number(orig.interest_applied));
       const newPaidCap = Math.max(0, round2(Number(loan.paid_capital) - Number(orig.capital_applied)));
       const newPaidInt = Math.max(0, round2(Number(loan.paid_interest) - Number(orig.interest_applied)));
       await conn.query(
-        `UPDATE loans SET capital_balance = ?, interest_balance = ?, total_balance = ?, paid_capital = ?, paid_interest = ?, status = 'ACTIVE', liquidated_at = NULL WHERE id = ?`,
-        [newCapBal, newIntBal, round2(newCapBal + newIntBal), newPaidCap, newPaidInt, loanId]
+        `UPDATE loans SET capital_balance = ?, interest_balance = ?, total_balance = ?, paid_capital = ?, paid_interest = ?, paid_installments_count = ?, status = 'ACTIVE', liquidated_at = NULL WHERE id = ?`,
+        [newCapBal, newIntBal, round2(newCapBal + newIntBal), newPaidCap, newPaidInt, paidInstCountAfter, loanId]
       );
 
       const [fRows] = await conn.query('SELECT * FROM loan_fund_accounts WHERE company_id = ? FOR UPDATE', [companyId]);
@@ -1832,6 +1916,11 @@ function createPrestaleRouter(pool, options = {}) {
       const [verRows] = await conn.query('SELECT COALESCE(MAX(version), 0) as v FROM loan_policies WHERE company_id = ?', [companyId]);
       const nextVer = Number(verRows[0]?.v || 0) + 1;
       await conn.query('UPDATE loan_policies SET is_active = 0 WHERE company_id = ?', [companyId]);
+      const toBit = (v, def = 1) => {
+        if (v === undefined || v === null) return def;
+        if (v === false || v === 0 || v === '0' || v === 'false') return 0;
+        return 1;
+      };
       const [ins] = await conn.query(
         `INSERT INTO loan_policies
           (company_id, version, is_active, min_tenure_months, salary_history_months, monthly_interest_rate,
@@ -1847,10 +1936,10 @@ function createPrestaleRouter(pool, options = {}) {
           p.max_term_months ?? 6, p.max_salary_installment_pct ?? 30.00, p.coverage_ratio_pct ?? 100.00,
           p.individual_max_amount ?? 50000.00, p.min_amount ?? 1000.00,
           p.payment_frequency || 'quincenal', p.max_simultaneous_loans ?? 1,
-          p.recalculate_interest_on_prepayment === false ? 0 : 1,
+          toBit(p.recalculate_interest_on_prepayment, 1),
           p.otp_ttl_minutes ?? 10, p.otp_max_attempts ?? 5,
-          p.require_otp === false ? 0 : 1, p.require_documents === false ? 0 : 1,
-          p.external_loans_enabled ? 1 : 0, p.external_fund_limit ?? 0.00,
+          toBit(p.require_otp, 1), toBit(p.require_documents, 1),
+          toBit(p.external_loans_enabled, 0), p.external_fund_limit ?? 0.00,
           p.external_monthly_rate ?? 10.00, p.external_max_term_months ?? 6,
           p.contract_template || DEFAULT_CONTRACT_TEMPLATE,
           p.deduction_auth_template || DEFAULT_DEDUCTION_AUTH_TEMPLATE,

@@ -5,6 +5,13 @@ const {
   getNextMonthlyDates,
   computeFundAvailable
 } = require('./calculator');
+const {
+  DEFAULT_ZERO_BALANCE_TEMPLATE,
+  renderTemplate,
+  buildLoanTemplateVars,
+  generateDocumentPdfBuffer
+} = require('./templates');
+const { savePrivateFile } = require('./cryptoStorage');
 
 const toIsoDate = (val) => {
   if (!val) return '';
@@ -404,6 +411,50 @@ async function applyPayrollApprovalToLoans(conn, { payrollId, startDate, endDate
           JSON.stringify({ payrollId, installmentId: li.id, applied, capApplied, intApplied, isLiquidated })
         ]
       );
+
+      if (isLiquidated) {
+        try {
+          const [[empRows], [profRows], [polRows]] = await Promise.all([
+            conn.query('SELECT id, nombre, cedula, direccion, posicion, localidad, salon_id, email FROM staff_records WHERE id = ? LIMIT 1', [loan.employee_id]),
+            conn.query('SELECT * FROM loan_employee_profiles WHERE company_id = ? AND employee_id = ? LIMIT 1', [companyId, loan.employee_id]),
+            conn.query('SELECT zero_balance_template FROM loan_policies WHERE id = ? LIMIT 1', [loan.policy_id])
+          ]);
+          const emp = empRows[0] || {};
+          const prof = profRows[0] || null;
+          let salonName = emp.localidad || '';
+          if (emp.salon_id) {
+            const [sRows] = await conn.query('SELECT name FROM salons WHERE id = ? LIMIT 1', [emp.salon_id]);
+            if (sRows[0]?.name) salonName = sRows[0].name;
+          }
+          const vars = buildLoanTemplateVars({
+            loan: { ...loan, paid_capital: newLoanPaidCap, paid_interest: newLoanPaidInt },
+            employee: emp,
+            profile: prof,
+            salonName
+          });
+          const certText = renderTemplate(polRows[0]?.zero_balance_template || DEFAULT_ZERO_BALANCE_TEMPLATE, vars);
+          const certBuf = await generateDocumentPdfBuffer({
+            title: `CONSTANCIA DE SALDO CERO — ${loan.reference}`,
+            subtitle: 'Liquidación Total por Nómina',
+            bodyText: certText
+          });
+          const savedCert = savePrivateFile({
+            companyId,
+            loanId: li.loan_id,
+            docType: 'ZERO_BALANCE_CERT',
+            version: 1,
+            bufferOrBase64: certBuf,
+            mimeType: 'application/pdf'
+          });
+          await conn.query(
+            `INSERT INTO loan_documents (company_id, loan_id, doc_type, version, file_path, mime_type, file_size, sha256_hash, uploaded_by)
+             VALUES (?, ?, 'ZERO_BALANCE_CERT', 1, ?, ?, ?, ?, ?)`,
+            [companyId, li.loan_id, savedCert.filePath, savedCert.mimeType, savedCert.fileSize, savedCert.sha256Hash, approvedBy]
+          );
+        } catch (certErr) {
+          console.warn(`[PRESTALE ZERO_BALANCE_CERT WARN for loan ${li.loan_id}]:`, certErr.message);
+        }
+      }
 
       totalCapital = round2(totalCapital + capApplied);
       totalInterest = round2(totalInterest + intApplied);

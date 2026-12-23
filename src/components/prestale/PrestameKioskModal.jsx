@@ -1118,7 +1118,16 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                 </pre>
               </div>
               <div style={{ padding: '1rem 1.25rem', borderTop: '1px solid #e2e8f0', background: '#f8fafc' }}>
-                {!signChallenge ? (
+                {(signingDocType === 'CONTRACT' ? checklist?.hasContractSigned : checklist?.hasDeductionAuthSigned) ? (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <span style={{ color: '#166534', fontWeight: 800, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <CheckCircle2 size={16} color="#16a34a" /> Documento firmado electrónicamente con código OTP
+                    </span>
+                    <button type="button" onClick={() => setSigningDocType(null)} style={{ padding: '0.55rem 1.1rem', background: '#0f172a', color: '#fff', border: 'none', borderRadius: '9px', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}>
+                      Cerrar
+                    </button>
+                  </div>
+                ) : !signChallenge ? (
                   <button type="button" disabled={busy} onClick={handleSendSignOtp} style={{ width: '100%', padding: '0.85rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 800, fontSize: '0.9rem', cursor: 'pointer' }}>
                     {busy ? 'Enviando código...' : `Enviar código OTP para firmar ${signingDocType === 'CONTRACT' ? 'Contrato' : 'Autorización'}`}
                   </button>
