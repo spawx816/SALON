@@ -23,6 +23,35 @@ const STATUS_BADGE = {
 };
 
 const VALID_TABS = new Set(['summary', 'requests', 'active', 'next_payroll', 'history', 'audit', 'config']);
+const AUDIT_EVENT_LABELS = {
+  KIOSK_OTP_SENT: 'Código OTP enviado',
+  KIOSK_OTP_VERIFIED: 'Identidad verificada con OTP',
+  APPLICATION_DRAFT_CREATED: 'Borrador creado en tablet',
+  ADMIN_MANUAL_DRAFT_CREATED: 'Solicitud manual creada',
+  DOCUMENT_UPLOADED: 'Documento cargado',
+  CONTRACT_SIGNED_OTP: 'Contrato firmado con OTP',
+  DEDUCTION_AUTH_SIGNED_OTP: 'Autorización firmada con OTP',
+  APPLICATION_SUBMITTED: 'Solicitud enviada',
+  CORRECTION_REQUESTED: 'Corrección solicitada',
+  LOAN_APPROVED_RESERVED: 'Aprobado y reservado',
+  LOAN_REJECTED: 'Solicitud rechazada',
+  DISBURSEMENT_AUTHORIZED_OTP: 'Desembolso autorizado (OTP)',
+  TRANSFER_CONFIRMED_LOAN_ACTIVE: 'Transferencia confirmada',
+  PAYMENT_APPLIED: 'Pago registrado',
+  PAYMENT_REVERSED: 'Pago reversado',
+  LOAN_LIQUIDATED: 'Préstamo liquidado',
+  PAYROLL_INSTALLMENT_PAID: 'Cuota cobrada en nómina',
+  PAYROLL_INSTALLMENT_PARTIAL: 'Cobro parcial en nómina',
+  PAYROLL_INSUFFICIENT_SALARY: 'Salario insuficiente',
+  LOAN_LIQUIDATED_BY_PAYROLL: 'Liquidado por nómina',
+  LOAN_INSTALLMENTS_SUSPENDED: 'Cuotas suspendidas (licencia)',
+  LOAN_INSTALLMENTS_REACTIVATED: 'Cuotas reactivadas',
+  EMPLOYEE_INACTIVATED_WITH_ACTIVE_LOAN: 'Alerta: inactivado con deuda',
+  FUND_CONTRIBUTION: 'Aporte al fondo',
+  FUND_WITHDRAWAL: 'Retiro del fondo',
+  FUND_REINVESTMENT: 'Reinversión en el fondo',
+  POLICY_VERSION_CREATED: 'Política actualizada'
+};
 const REQUEST_ALL_STATUSES = ['PENDING_REVIEW', 'CORRECTION_REQUESTED', 'DRAFT', 'APPROVED_RESERVED', 'DISBURSEMENT_AUTHORIZED'];
 const REQUEST_REVIEW_STATUSES = ['PENDING_REVIEW', 'CORRECTION_REQUESTED', 'DRAFT'];
 const REQUEST_PENDING_DISB_STATUSES = ['APPROVED_RESERVED', 'DISBURSEMENT_AUTHORIZED'];
@@ -422,7 +451,7 @@ export default function PrestaleAdminModule() {
                       auditLogs.map((a) => (
                         <tr key={a.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                           <td style={{ padding: '0.55rem 0.85rem', whiteSpace: 'nowrap' }}>{new Date(a.created_at).toLocaleString('es-DO')}</td>
-                          <td style={{ padding: '0.55rem 0.85rem', fontWeight: 800, color: '#1e3a8a' }}>{a.event_type}</td>
+                          <td style={{ padding: '0.55rem 0.85rem', fontWeight: 800, color: '#1e3a8a' }}>{AUDIT_EVENT_LABELS[a.event_type] || a.event_type}</td>
                           <td style={{ padding: '0.55rem 0.85rem' }}>{a.description}</td>
                           <td style={{ padding: '0.55rem 0.85rem', color: '#475569' }}>{a.actor_name}</td>
                         </tr>

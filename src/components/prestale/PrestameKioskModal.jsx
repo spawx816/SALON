@@ -308,13 +308,44 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
     return data;
   }, []);
 
-  // Live simulation preview in simulator view
+  // Live simulation preview & dynamic max capital for selected term
+  const computeMaxForTerm = useCallback((evalObj, termMonthsVal) => {
+    if (!evalObj?.limits) return 0;
+    const lim = evalObj.limits;
+    const fallback = Number(lim.maxLoanCapital || 0);
+    if (lim.maxPeriodicPayment === undefined || lim.maxPeriodicPayment === null) return fallback;
+    const freq = String(lim.paymentFrequency || 'quincenal').toLowerCase() === 'mensual' ? 'mensual' : 'quincenal';
+    const months = Math.max(1, Number(termMonthsVal || 1));
+    const instCount = freq === 'mensual' ? months : months * 2;
+    const rate = Number(lim.monthlyInterestRate || 0);
+    const totalFactor = 1 + (rate / 100) * months;
+    const capacityForTerm = Number(lim.maxPeriodicPayment) > 0
+      ? (Number(lim.maxPeriodicPayment) * instCount) / totalFactor
+      : 0;
+    const cap = Math.min(
+      capacityForTerm,
+      Number(lim.coverageMax || 0),
+      Number(lim.fundAvailable || 0),
+      Number(lim.individualMax || 50000)
+    );
+    return Math.max(0, Math.floor(cap / 100) * 100);
+  }, []);
+
   useEffect(() => {
     if (view !== 'simulator' || !meData?.evaluation) return;
-    const rate = Number(meData.evaluation.limits.monthlyInterestRate || 10);
-    const freq = meData.evaluation.limits.paymentFrequency || 'quincenal';
+    const lim = meData.evaluation.limits;
+    const rate = Number(lim.monthlyInterestRate || 10);
+    const freq = lim.paymentFrequency || 'quincenal';
     const months = Math.max(1, Number(simTermMonths || 1));
-    const principal = Math.max(0, Number(simAmount || 0));
+    const minAmt = Number(lim.minAmount || 1000);
+    const maxForTerm = computeMaxForTerm(meData.evaluation, months);
+    const clampedAmount = (maxForTerm >= minAmt && Number(simAmount) > maxForTerm)
+      ? maxForTerm
+      : Number(simAmount || 0);
+    if (clampedAmount !== Number(simAmount)) {
+      setSimAmount(clampedAmount);
+    }
+    const principal = Math.max(0, clampedAmount);
     const totalInterest = Math.round(principal * (rate / 100) * months * 100) / 100;
     const totalPayable = Math.round((principal + totalInterest) * 100) / 100;
     const installmentCount = freq === 'mensual' ? months : months * 2;
@@ -335,9 +366,10 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
       installmentAmount,
       capitalCuota,
       interestCuota,
-      commitmentPct
+      commitmentPct,
+      maxForTerm
     });
-  }, [view, simAmount, simTermMonths, meData]);
+  }, [view, simAmount, simTermMonths, meData, computeMaxForTerm]);
 
   if (!isOpen || !employee) return null;
 
@@ -567,6 +599,7 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
   const latestRejectedLoan = (!activeLoan && !approvedLoan && !draftLoan && !waitingLoan && loans[0]?.status === 'REJECTED')
     ? loans[0]
     : null;
+  const liquidatedLoans = loans.filter((l) => l.status === 'LIQUIDATED').slice(0, 3);
   const evaluation = meData?.evaluation;
 
   const isReSigningApproved = currentLoan?.status === 'APPROVED_RESERVED';
@@ -930,6 +963,58 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                 </div>
               )}
 
+              {/* RECENT LIQUIDATED LOANS (access to Constancia de Saldo Cero) */}
+              {liquidatedLoans.length > 0 && (
+                <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '18px', padding: '1rem 1.2rem' }}>
+                  <div style={{ fontWeight: 900, color: '#065f46', fontSize: '0.92rem', marginBottom: '0.5rem' }}>
+                    Préstamos liquidados recientes
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                    {liquidatedLoans.map((liq) => {
+                      const sortedDocs = [...(liq.documents || [])].sort((a, b) =>
+                        a.doc_type === 'ZERO_BALANCE_CERT' ? -1 : b.doc_type === 'ZERO_BALANCE_CERT' ? 1 : 0
+                      );
+                      return (
+                        <div key={liq.id} style={{ background: '#fff', border: '1px solid #a7f3d0', borderRadius: '12px', padding: '0.7rem 0.9rem' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.82rem', marginBottom: sortedDocs.length ? '0.45rem' : 0 }}>
+                            <strong style={{ color: '#065f46' }}>{liq.reference} · RD$ {fmtMoney(liq.approved_amount || liq.requested_amount)}</strong>
+                            <span style={{ fontSize: '0.7rem', color: '#047857', fontWeight: 700 }}>
+                              Saldo RD$ 0.00{liq.liquidated_at ? ` · ${new Date(liq.liquidated_at).toLocaleDateString('es-DO')}` : ''}
+                            </span>
+                          </div>
+                          {sortedDocs.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                              {sortedDocs.map((d) => (
+                                <button
+                                  key={d.id}
+                                  type="button"
+                                  onClick={() => handleOpenDoc(d.id)}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.3rem',
+                                    padding: '0.3rem 0.6rem',
+                                    borderRadius: '8px',
+                                    border: d.doc_type === 'ZERO_BALANCE_CERT' ? '1px solid #16a34a' : '1px solid #cbd5e1',
+                                    background: d.doc_type === 'ZERO_BALANCE_CERT' ? '#dcfce7' : '#f8fafc',
+                                    color: d.doc_type === 'ZERO_BALANCE_CERT' ? '#166534' : '#334155',
+                                    fontSize: '0.7rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  <Download size={12} /> {DOC_LABELS[d.doc_type] || d.doc_type}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={resetAndClose}
@@ -949,8 +1034,14 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
               </div>
 
               <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '0.75rem 1rem', fontSize: '0.8rem', color: '#1e40af', fontWeight: 700 }}>
-                Máximo estimado según tu historial y cobertura: <strong>RD$ {fmtMoney(evaluation.limits.maxLoanCapital)}</strong>
+                Máximo disponible para <strong>{simTermMonths} {simTermMonths === 1 ? 'mes' : 'meses'}</strong>: <strong>RD$ {fmtMoney(simPreview.maxForTerm ?? evaluation.limits.maxLoanCapital)}</strong>
               </div>
+
+              {(simPreview.maxForTerm ?? evaluation.limits.maxLoanCapital) < evaluation.limits.minAmount && (
+                <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '12px', padding: '0.7rem 0.9rem', fontSize: '0.78rem', color: '#92400e', fontWeight: 700 }}>
+                  Con {simTermMonths} {simTermMonths === 1 ? 'mes' : 'meses'} la cuota superaría el límite salarial permitido. Selecciona un plazo mayor.
+                </div>
+              )}
 
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem', fontSize: '0.84rem', fontWeight: 700 }}>
@@ -960,9 +1051,10 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                 <input
                   type="range"
                   min={evaluation.limits.minAmount}
-                  max={Math.max(evaluation.limits.minAmount, evaluation.limits.maxLoanCapital)}
+                  max={Math.max(evaluation.limits.minAmount, simPreview.maxForTerm ?? evaluation.limits.maxLoanCapital)}
                   step={500}
                   value={simAmount}
+                  disabled={(simPreview.maxForTerm ?? evaluation.limits.maxLoanCapital) < evaluation.limits.minAmount}
                   onChange={(e) => setSimAmount(Number(e.target.value))}
                   style={{ width: '100%', accentColor: '#1d4ed8' }}
                 />
@@ -993,9 +1085,9 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
 
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || (simPreview.maxForTerm ?? evaluation.limits.maxLoanCapital) < evaluation.limits.minAmount}
                 onClick={handleCreateDraft}
-                style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#ffffff', border: 'none', borderRadius: '12px', fontSize: '0.95rem', fontWeight: 800, cursor: busy ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
+                style={{ width: '100%', padding: '0.9rem', background: '#1d4ed8', color: '#ffffff', border: 'none', borderRadius: '12px', fontSize: '0.95rem', fontWeight: 800, cursor: busy ? 'wait' : 'pointer', opacity: (busy || (simPreview.maxForTerm ?? evaluation.limits.maxLoanCapital) < evaluation.limits.minAmount) ? 0.5 : 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}
               >
                 {busy ? 'Generando expediente...' : <>Siguiente <ArrowRight size={18} /></>}
               </button>
@@ -1152,7 +1244,12 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
           {/* VIEW 6: DISBURSEMENT OTP (PDF Pág. 7) */}
           {view === 'disbursement_otp' && disbLoan && (
             <div style={{ background: '#ffffff', borderRadius: '18px', border: '1px solid #e2e8f0', padding: '1.5rem' }}>
-              <h3 style={{ margin: '0 0 0.25rem', fontSize: '1.2rem', fontWeight: 900 }}>Autorizar desembolso</h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem' }}>
+                <button type="button" onClick={() => setView('hub')} style={{ background: '#f1f5f9', border: 'none', borderRadius: '8px', padding: '0.4rem', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title="Volver">
+                  <ArrowLeft size={16} />
+                </button>
+                <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 900 }}>Autorizar desembolso</h3>
+              </div>
               <p style={{ margin: '0 0 1rem', fontSize: '0.83rem', color: '#64748b' }}>
                 Enviamos un código de desembolso independiente a <strong>{disbChallenge?.maskedEmail}</strong>. Al confirmar quedará <strong>pendiente de transferencia</strong> (sin deuda activa todavía).
               </p>

@@ -51,6 +51,36 @@ const PAYMENT_TYPE_LABELS = {
   REVERSAL: 'Reverso'
 };
 
+const AUDIT_EVENT_LABELS = {
+  KIOSK_OTP_SENT: 'Código OTP de acceso enviado',
+  KIOSK_OTP_VERIFIED: 'Identidad verificada con OTP',
+  APPLICATION_DRAFT_CREATED: 'Borrador creado en tablet',
+  ADMIN_MANUAL_DRAFT_CREATED: 'Solicitud manual creada',
+  DOCUMENT_UPLOADED: 'Documento cargado',
+  CONTRACT_SIGNED_OTP: 'Contrato firmado con OTP',
+  DEDUCTION_AUTH_SIGNED_OTP: 'Autorización firmada con OTP',
+  APPLICATION_SUBMITTED: 'Solicitud enviada a evaluación',
+  CORRECTION_REQUESTED: 'Corrección solicitada',
+  LOAN_APPROVED_RESERVED: 'Aprobado y capital reservado',
+  LOAN_REJECTED: 'Solicitud rechazada',
+  DISBURSEMENT_AUTHORIZED_OTP: 'Desembolso autorizado con OTP',
+  TRANSFER_CONFIRMED_LOAN_ACTIVE: 'Transferencia confirmada (Activo)',
+  PAYMENT_APPLIED: 'Pago registrado',
+  PAYMENT_REVERSED: 'Pago reversado',
+  LOAN_LIQUIDATED: 'Préstamo liquidado',
+  PAYROLL_INSTALLMENT_PAID: 'Cuota cobrada en nómina',
+  PAYROLL_INSTALLMENT_PARTIAL: 'Cobro parcial en nómina',
+  PAYROLL_INSUFFICIENT_SALARY: 'Salario insuficiente en nómina',
+  LOAN_LIQUIDATED_BY_PAYROLL: 'Liquidado por nómina',
+  LOAN_INSTALLMENTS_SUSPENDED: 'Cuotas suspendidas (licencia)',
+  LOAN_INSTALLMENTS_REACTIVATED: 'Cuotas reactivadas',
+  EMPLOYEE_INACTIVATED_WITH_ACTIVE_LOAN: 'Alerta: empleado inactivado con deuda',
+  FUND_CONTRIBUTION: 'Aporte al fondo',
+  FUND_WITHDRAWAL: 'Retiro del fondo',
+  FUND_REINVESTMENT: 'Reinversión en el fondo',
+  POLICY_VERSION_CREATED: 'Nueva versión de política'
+};
+
 const fileToBase64 = (file) =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -507,9 +537,32 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
           <h4 style={{ margin: '0 0 0.35rem', fontSize: '1rem', fontWeight: 900, color: '#1e3a8a', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
             <Landmark size={18} /> Registrar y confirmar transferencia bancaria
           </h4>
-          <p style={{ margin: '0 0 0.9rem', fontSize: '0.78rem', color: '#1e40af' }}>
+          <p style={{ margin: '0 0 0.75rem', fontSize: '0.78rem', color: '#1e40af' }}>
             El empleado ya autorizó el desembolso mediante OTP. Confirmar esta transferencia activará el préstamo y generará el calendario oficial de cuotas por {fmtMoney(loan.approved_amount || loan.requested_amount)}.
           </p>
+          <div style={{ background: '#fff', border: '1px solid #93c5fd', borderRadius: '10px', padding: '0.65rem 0.9rem', marginBottom: '0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', fontSize: '0.8rem' }}>
+            <div>
+              <span style={{ display: 'block', fontSize: '0.68rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>Cuenta destino del colaborador</span>
+              <strong style={{ color: '#0f172a' }}>
+                {loan.bank_name
+                  ? `${loan.bank_name}${loan.bank_account_type ? ` (${loan.bank_account_type})` : ''} · •••• ${loan.bank_account_last4 || '****'}`
+                  : 'Sin cuenta bancaria registrada'}
+              </strong>
+              <span style={{ color: '#475569', marginLeft: '0.5rem', fontSize: '0.75rem' }}>
+                Titular: {loan.bank_account_holder || loan.borrower_name || 'N/A'}
+              </span>
+            </div>
+            <span style={{
+              background: Number(loan.bank_verified) === 1 ? '#dcfce7' : '#fef3c7',
+              color: Number(loan.bank_verified) === 1 ? '#166534' : '#92400e',
+              padding: '0.2rem 0.6rem',
+              borderRadius: '999px',
+              fontSize: '0.7rem',
+              fontWeight: 800
+            }}>
+              {Number(loan.bank_verified) === 1 ? 'Verificada ✓' : 'Sin verificar ⚠️'}
+            </span>
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem', marginBottom: '0.85rem' }}>
             <div>
               <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#1e3a8a', marginBottom: '0.2rem' }}>Banco emisor *</label>
@@ -674,7 +727,7 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
             {audit.map((a) => (
               <div key={a.id} style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', padding: '0.4rem 0', borderBottom: '1px solid #f1f5f9' }}>
                 <div>
-                  <strong style={{ color: '#1e3a8a' }}>{a.event_type}</strong> — {a.description}
+                  <strong style={{ color: '#1e3a8a' }}>{AUDIT_EVENT_LABELS[a.event_type] || a.event_type}</strong> — {a.description}
                 </div>
                 <span style={{ color: '#64748b', whiteSpace: 'nowrap', fontSize: '0.72rem' }}>
                   {a.actor_name} · {new Date(a.created_at).toLocaleString('es-DO')}

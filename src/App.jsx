@@ -882,13 +882,15 @@ const AppContent = () => {
                         active={isPrestaleActive && prestaleTab === 'history'} 
                         onClick={closeMobileMenu} 
                       />
-                      <SidebarLink 
-                        to="/prestale?tab=audit" 
-                        icon={Shield} 
-                        label="Auditoría" 
-                        active={isPrestaleActive && prestaleTab === 'audit'} 
-                        onClick={closeMobileMenu} 
-                      />
+                      {(isAdmin || user?.permissions?.loans_audit) && (
+                        <SidebarLink 
+                          to="/prestale?tab=audit" 
+                          icon={Shield} 
+                          label="Auditoría" 
+                          active={isPrestaleActive && prestaleTab === 'audit'} 
+                          onClick={closeMobileMenu} 
+                        />
+                      )}
                       <SidebarLink 
                         to="/prestale?tab=config" 
                         icon={Settings} 

@@ -384,13 +384,22 @@ function createPrestaleRouter(pool, options = {}) {
       const { companyId, employeeId } = req.kioskAuth;
       const evaluation = await evaluateEmployeeEligibility(pool, { companyId, employeeId });
       const [loans] = await pool.query(
-        `SELECT * FROM loans WHERE company_id = ? AND employee_id = ? ORDER BY created_at DESC`,
+        `SELECT l.*,
+                COALESCE(lep.bank_name, l.bank_name) as bank_name,
+                COALESCE(lep.account_last4, l.bank_account_last4) as bank_account_last4,
+                lep.account_type as bank_account_type,
+                lep.account_holder_name as bank_account_holder,
+                COALESCE(lep.bank_verified, 0) as bank_verified
+         FROM loans l
+         LEFT JOIN loan_employee_profiles lep ON lep.company_id = l.company_id AND lep.employee_id = l.employee_id
+         WHERE l.company_id = ? AND l.employee_id = ?
+         ORDER BY l.created_at DESC`,
         [companyId, employeeId]
       );
       const enriched = [];
       for (const l of loans) {
         const [docs] = await pool.query(
-          'SELECT id, doc_type, version, mime_type, file_size, sha256_hash, created_at FROM loan_documents WHERE loan_id = ? ORDER BY created_at DESC',
+          'SELECT id, doc_type, version, mime_type, file_size, sha256_hash, created_at FROM loan_documents WHERE loan_id = ? AND file_size > 0 AND file_path IS NOT NULL ORDER BY created_at DESC',
           [l.id]
         );
         const [insts] = await pool.query(
@@ -569,6 +578,9 @@ function createPrestaleRouter(pool, options = {}) {
         return res.status(400).json({ error: 'Esta solicitud ya no admite cambios en sus documentos.' });
       }
 
+      const { employee } = await getEmployeeContext(pool, companyId, employeeId);
+      const uploaderName = employee?.nombre || `EMP-${employeeId}`;
+
       const [verRows] = await pool.query('SELECT COALESCE(MAX(version), 0) as v FROM loan_documents WHERE loan_id = ? AND doc_type = ?', [loanId, doc_type]);
       const version = Number(verRows[0]?.v || 0) + 1;
       const saved = savePrivateFile({ companyId, loanId, docType: doc_type, version, bufferOrBase64: file_base64, mimeType: mime_type });
@@ -576,7 +588,7 @@ function createPrestaleRouter(pool, options = {}) {
       const [ins] = await pool.query(
         `INSERT INTO loan_documents (company_id, loan_id, doc_type, version, file_path, mime_type, file_size, sha256_hash, uploaded_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [companyId, loanId, doc_type, version, saved.filePath, saved.mimeType, saved.fileSize, saved.sha256Hash, `EMP-${employeeId}`]
+        [companyId, loanId, doc_type, version, saved.filePath, saved.mimeType, saved.fileSize, saved.sha256Hash, uploaderName]
       );
 
       await logAudit(pool, {
@@ -586,7 +598,7 @@ function createPrestaleRouter(pool, options = {}) {
         description: `Documento ${doc_type} v${version} cargado desde tablet`,
         actorType: 'employee',
         actorId: employeeId,
-        actorName: `EMP-${employeeId}`,
+        actorName: uploaderName,
         metadata: { documentId: ins.insertId, doc_type, version, sha256: saved.sha256Hash },
         ipAddress: getClientIp(req)
       });
@@ -1038,16 +1050,22 @@ function createPrestaleRouter(pool, options = {}) {
       const loanId = parseInt(req.params.id, 10);
       const [loanRows] = await pool.query(`
         SELECT l.*, COALESCE(sr.nombre, eb.full_name) as borrower_name, sr.cedula as borrower_cedula,
-               sr.posicion as borrower_position, s.name as salon_name
+               sr.posicion as borrower_position, s.name as salon_name,
+               COALESCE(lep.bank_name, l.bank_name) as bank_name,
+               COALESCE(lep.account_last4, l.bank_account_last4) as bank_account_last4,
+               lep.account_type as bank_account_type,
+               lep.account_holder_name as bank_account_holder,
+               COALESCE(lep.bank_verified, 0) as bank_verified
         FROM loans l
         LEFT JOIN staff_records sr ON l.employee_id = sr.id
         LEFT JOIN loan_external_borrowers eb ON l.external_borrower_id = eb.id
         LEFT JOIN salons s ON l.salon_id = s.id
+        LEFT JOIN loan_employee_profiles lep ON lep.company_id = l.company_id AND lep.employee_id = l.employee_id
         WHERE l.id = ? AND l.company_id = ? LIMIT 1
       `, [loanId, companyId]);
       if (loanRows.length === 0) return res.status(404).json({ error: 'Préstamo no encontrado.' });
       const [[docs], [sigs], [insts], [pays], [audit], checklist] = await Promise.all([
-        pool.query('SELECT id, doc_type, version, mime_type, file_size, sha256_hash, uploaded_by, created_at FROM loan_documents WHERE loan_id = ? ORDER BY created_at DESC', [loanId]),
+        pool.query('SELECT id, doc_type, version, mime_type, file_size, sha256_hash, uploaded_by, created_at FROM loan_documents WHERE loan_id = ? AND file_size > 0 AND file_path IS NOT NULL ORDER BY created_at DESC', [loanId]),
         pool.query('SELECT * FROM loan_signatures WHERE loan_id = ? ORDER BY signed_at DESC', [loanId]),
         pool.query('SELECT * FROM loan_installments WHERE loan_id = ? ORDER BY installment_number ASC', [loanId]),
         pool.query('SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY created_at DESC', [loanId]),

@@ -368,6 +368,8 @@ async function evaluateEmployeeEligibility(pool, { companyId = 1, employeeId, re
       fundAvailable,
       individualMax,
       maxLoanCapital,
+      maxPeriodicPayment: Math.max(0, maxPeriodicPayment),
+      maxSalaryInstallmentPct: Number(policy.max_salary_installment_pct || 30),
       minAmount: Number(policy.min_amount || 1000),
       maxTermMonths: Number(policy.max_term_months || 6),
       monthlyInterestRate: rate,
