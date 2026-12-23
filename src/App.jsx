@@ -52,6 +52,7 @@ import Reporte606Module from './components/admin/Reporte606Module';
 import ReporteIT1Module from './components/admin/ReporteIT1Module';
 import ExpensesModule from './components/admin/ExpensesModule';
 import PayrollModule from './components/payroll/PayrollModule';
+import PrestaleAdminModule from './components/prestale/PrestaleAdminModule';
 import SecurityModule from './components/admin/SecurityModule';
 import ReceptionMotivationalModal from './components/common/ReceptionMotivationalModal';
 import ReceptionDashboard from './components/reception/ReceptionDashboard';
@@ -803,6 +804,15 @@ const AppContent = () => {
                           onClick={closeMobileMenu} 
                         />
                       )}
+                      {(isAdmin || user?.permissions?.loans_view) && (
+                        <SidebarLink 
+                          to="/prestale" 
+                          icon={Banknote} 
+                          label="Préstale" 
+                          active={location.pathname === '/prestale'} 
+                          onClick={closeMobileMenu} 
+                        />
+                      )}
                     </div>
                   )}
                 </div>
@@ -972,6 +982,7 @@ const AppContent = () => {
                 <Route path="/cajas" element={isAccountant ? <Navigate to="/egresos" replace /> : ((isAdmin || (user?.permissions && user.permissions.process_payments)) ? <CashRegistersModule /> : <Navigate to="/" />)} />
                 <Route path="/facturas" element={isAccountant ? <Navigate to="/egresos" replace /> : (isAdmin ? <InvoiceHistory /> : <Navigate to="/" />)} />
                 <Route path="/descuentos-empleados" element={(isAdmin || (user?.permissions && (user.permissions.manage_staff || user.permissions.manage_commissions))) ? <EmployeeDiscountsModule /> : <Navigate to="/" />} />
+                <Route path="/prestale" element={isAccountant ? <Navigate to="/egresos" replace /> : ((isAdmin || user?.permissions?.loans_view) ? <PrestaleAdminModule /> : <Navigate to="/" />)} />
                 <Route path="/servicios" element={isClient ? <Navigate to="/" /> : <ServiceManagement />} />
                 <Route path="/comisiones" element={isClient ? <Navigate to="/" /> : <CommissionManagement />} />
                 <Route path="/encuesta" element={(isAdmin || (user?.permissions && user.permissions.manage_surveys)) ? <AdminSurveys /> : <SatisfactionSurvey />} />
