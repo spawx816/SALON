@@ -6,7 +6,8 @@ import {
   FileSignature, PieChart, Bell, Settings, User, TrendingUp, Mail, Gift, Search, MapPin,
   Sparkles, Star, UserPlus, Clock, Phone, Percent, Receipt, Wallet, BadgePercent,
   Landmark, ChevronDown, ChevronRight, FileSpreadsheet, ArrowDownLeft, Shield, DollarSign, History,
-  Crown, ShoppingCart, UserCheck, Key, BarChart2, BarChart3, Banknote, ArrowDownCircle
+  Crown, ShoppingCart, UserCheck, Key, BarChart2, BarChart3, Banknote, ArrowDownCircle,
+  FileCheck2, Briefcase, CalendarClock
 } from 'lucide-react';
 
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -154,6 +155,7 @@ const AppContent = () => {
   const [isAccountingOpen, setIsAccountingOpen] = useState(false);
   const [isBiOpen, setIsBiOpen] = useState(false);
   const [isPayrollOpen, setIsPayrollOpen] = useState(false);
+  const [isPrestaleOpen, setIsPrestaleOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -164,6 +166,8 @@ const AppContent = () => {
   const isAccountingActive = location.pathname.startsWith('/secuencias-dgii') || location.pathname.startsWith('/contabilidad') || location.pathname.startsWith('/notas-credito') || location.pathname.startsWith('/reporte-607') || location.pathname.startsWith('/reporte-606') || location.pathname.startsWith('/itbis-it1') || location.pathname.startsWith('/egresos');
   const isBiActive = location.pathname.startsWith('/analitica');
   const isPayrollActive = location.pathname.startsWith('/nomina') || location.pathname.startsWith('/comisiones') || location.pathname.startsWith('/descuentos-empleados');
+  const isPrestaleActive = location.pathname.startsWith('/prestale');
+  const prestaleTab = new URLSearchParams(location.search).get('tab') || 'summary';
 
   const isAdmin = user?.role?.toLowerCase() === 'admin' || user?.role?.toLowerCase() === 'administrador';
   const isClient = user?.role?.toLowerCase() === 'client' || user?.role?.toLowerCase() === 'cliente';
@@ -291,6 +295,13 @@ const AppContent = () => {
       setIsPayrollOpen(true);
     }
   }, [isPayrollActive]);
+
+  // Expandir automáticamente el submenú de Préstale si estamos en una ruta de préstamos
+  useEffect(() => {
+    if (isPrestaleActive) {
+      setIsPrestaleOpen(true);
+    }
+  }, [isPrestaleActive]);
 
   if (!user) {
     if (location.pathname === '/asistencia') {
@@ -804,15 +815,87 @@ const AppContent = () => {
                           onClick={closeMobileMenu} 
                         />
                       )}
-                      {(isAdmin || user?.permissions?.loans_view) && (
-                        <SidebarLink 
-                          to="/prestale" 
-                          icon={Banknote} 
-                          label="Préstale" 
-                          active={location.pathname === '/prestale'} 
-                          onClick={closeMobileMenu} 
-                        />
-                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Menú Desplegable Préstale */}
+              {(isAdmin || user?.permissions?.loans_view) && (
+                <div style={{ margin: '0.2rem 0' }}>
+                  <button
+                    type="button"
+                    onClick={() => setIsPrestaleOpen(!isPrestaleOpen)}
+                    className={`nav-dropdown-header ${isPrestaleActive ? 'active' : ''}`}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                      <Banknote size={18} strokeWidth={isPrestaleActive ? 2.5 : 2} />
+                      <span>Préstale</span>
+                    </div>
+                    {isPrestaleOpen ? <ChevronDown size={15} style={{ opacity: 0.7 }} /> : <ChevronRight size={15} style={{ opacity: 0.7 }} />}
+                  </button>
+
+                  {/* Submenú de Préstale */}
+                  {isPrestaleOpen && (
+                    <div style={{ 
+                      marginLeft: '1.25rem', 
+                      paddingLeft: '0.65rem', 
+                      borderLeft: '2px solid rgba(255,255,255,0.15)',
+                      marginTop: '0.35rem',
+                      marginBottom: '0.35rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.25rem'
+                    }}>
+                      <SidebarLink 
+                        to="/prestale" 
+                        icon={LayoutDashboard} 
+                        label="Resumen general" 
+                        active={isPrestaleActive && prestaleTab === 'summary'} 
+                        onClick={closeMobileMenu} 
+                      />
+                      <SidebarLink 
+                        to="/prestale?tab=requests" 
+                        icon={FileCheck2} 
+                        label="Solicitudes" 
+                        active={isPrestaleActive && prestaleTab === 'requests'} 
+                        onClick={closeMobileMenu} 
+                      />
+                      <SidebarLink 
+                        to="/prestale?tab=active" 
+                        icon={Briefcase} 
+                        label="Préstamos activos" 
+                        active={isPrestaleActive && prestaleTab === 'active'} 
+                        onClick={closeMobileMenu} 
+                      />
+                      <SidebarLink 
+                        to="/prestale?tab=next_payroll" 
+                        icon={CalendarClock} 
+                        label="Próxima quincena" 
+                        active={isPrestaleActive && prestaleTab === 'next_payroll'} 
+                        onClick={closeMobileMenu} 
+                      />
+                      <SidebarLink 
+                        to="/prestale?tab=history" 
+                        icon={History} 
+                        label="Histórico" 
+                        active={isPrestaleActive && prestaleTab === 'history'} 
+                        onClick={closeMobileMenu} 
+                      />
+                      <SidebarLink 
+                        to="/prestale?tab=audit" 
+                        icon={Shield} 
+                        label="Auditoría" 
+                        active={isPrestaleActive && prestaleTab === 'audit'} 
+                        onClick={closeMobileMenu} 
+                      />
+                      <SidebarLink 
+                        to="/prestale?tab=config" 
+                        icon={Settings} 
+                        label="Configuración" 
+                        active={isPrestaleActive && prestaleTab === 'config'} 
+                        onClick={closeMobileMenu} 
+                      />
                     </div>
                   )}
                 </div>

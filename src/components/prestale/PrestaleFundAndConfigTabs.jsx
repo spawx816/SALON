@@ -13,7 +13,7 @@ const TEMPLATE_VARS = [
   '{{total_pagar}}', '{{cuota_quincenal}}', '{{capital_cuota}}', '{{interes_cuota}}', '{{fecha_actual}}'
 ];
 
-export function PrestaleFundTab() {
+export function PrestaleFundTab({ embedded = false }) {
   const [fundData, setFundData] = useState({ fund: {}, movements: [] });
   const [coverage, setCoverage] = useState([]);
   const [profiles, setProfiles] = useState([]);
@@ -83,10 +83,12 @@ export function PrestaleFundTab() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      <div>
-        <h2 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 900, color: '#0f172a' }}>Fondo de préstamos y cobertura laboral</h2>
-        <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: '#64748b' }}>Controla capital disponible, exposición frente a prestaciones y cuentas bancarias verificadas.</p>
-      </div>
+      {!embedded && (
+        <div>
+          <h2 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 900, color: '#0f172a' }}>Fondo de préstamos y cobertura laboral</h2>
+          <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: '#64748b' }}>Controla capital disponible, exposición frente a prestaciones y cuentas bancarias verificadas.</p>
+        </div>
+      )}
 
       {err && <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', padding: '0.7rem 1rem', borderRadius: '10px', fontSize: '0.82rem', fontWeight: 700 }}><AlertTriangle size={14} style={{ display: 'inline', marginRight: 6 }} />{err}</div>}
       {msg && <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46', padding: '0.7rem 1rem', borderRadius: '10px', fontSize: '0.82rem', fontWeight: 700 }}><CheckCircle2 size={14} style={{ display: 'inline', marginRight: 6 }} />{msg}</div>}
@@ -269,13 +271,18 @@ export function PrestaleFundTab() {
   );
 }
 
-export function PrestaleConfigTab() {
+export function PrestaleConfigTab({ initialSubTab = 'policies' }) {
+  const [section, setSection] = useState(initialSubTab || 'policies');
   const [policy, setPolicy] = useState(null);
   const [versions, setVersions] = useState([]);
   const [tplTab, setTplTab] = useState('contract_template');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+
+  useEffect(() => {
+    if (initialSubTab) setSection(initialSubTab);
+  }, [initialSubTab]);
 
   const loadPolicies = useCallback(async () => {
     try {
@@ -303,19 +310,78 @@ export function PrestaleConfigTab() {
     }
   };
 
+  const sectionSwitcher = (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+      <div>
+        <h2 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 900, color: '#0f172a' }}>Configuración</h2>
+        <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+          Políticas, plantillas legales, fondo de préstamos, cobertura laboral y cuentas bancarias verificadas.
+        </p>
+      </div>
+      <div style={{ display: 'flex', gap: '0.4rem', background: '#e2e8f0', padding: '0.3rem', borderRadius: '12px' }}>
+        <button
+          type="button"
+          onClick={() => setSection('policies')}
+          style={{
+            padding: '0.45rem 0.95rem',
+            borderRadius: '9px',
+            border: 'none',
+            background: section === 'policies' ? '#fff' : 'transparent',
+            color: section === 'policies' ? '#1d4ed8' : '#475569',
+            fontWeight: 800,
+            fontSize: '0.8rem',
+            cursor: 'pointer',
+            boxShadow: section === 'policies' ? '0 1px 4px rgba(15,23,42,0.08)' : 'none'
+          }}
+        >
+          Políticas y Plantillas
+        </button>
+        <button
+          type="button"
+          onClick={() => setSection('fund')}
+          style={{
+            padding: '0.45rem 0.95rem',
+            borderRadius: '9px',
+            border: 'none',
+            background: section === 'fund' ? '#fff' : 'transparent',
+            color: section === 'fund' ? '#1d4ed8' : '#475569',
+            fontWeight: 800,
+            fontSize: '0.8rem',
+            cursor: 'pointer',
+            boxShadow: section === 'fund' ? '0 1px 4px rgba(15,23,42,0.08)' : 'none'
+          }}
+        >
+          Fondo, Cobertura y Cuentas Bancarias
+        </button>
+      </div>
+    </div>
+  );
+
+  if (section === 'fund') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        {sectionSwitcher}
+        <PrestaleFundTab embedded />
+      </div>
+    );
+  }
+
   if (!policy) {
-    return <div style={{ padding: '2rem', color: '#64748b' }}>Cargando configuración de políticas...</div>;
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+        {sectionSwitcher}
+        <div style={{ padding: '2rem', color: '#64748b' }}>Cargando configuración de políticas...</div>
+      </div>
+    );
   }
 
   return (
     <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      {sectionSwitcher}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: '1.45rem', fontWeight: 900, color: '#0f172a' }}>Configuración y plantillas</h2>
-          <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: '#64748b' }}>
-            Política activa: <strong>v{policy.version}</strong> ({versions.length} versión(es) histórica(s)). Guardar crea una nueva versión sin alterar contratos vigentes.
-          </p>
-        </div>
+        <p style={{ margin: 0, fontSize: '0.82rem', color: '#64748b' }}>
+          Política activa: <strong>v{policy.version}</strong> ({versions.length} versión(es) histórica(s)). Guardar crea una nueva versión sin alterar contratos vigentes.
+        </p>
         <button type="submit" disabled={busy} style={{ padding: '0.65rem 1.25rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 900, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
           <Save size={16} /> {busy ? 'Guardando...' : 'Guardar nueva versión'}
         </button>
