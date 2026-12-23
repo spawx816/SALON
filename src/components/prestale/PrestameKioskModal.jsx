@@ -67,6 +67,25 @@ const DOC_LABELS = {
   ZERO_BALANCE_CERT: 'Constancia de saldo cero'
 };
 
+const INST_STATUS_LABELS = {
+  PAID: { label: 'Pagada', color: '#16a34a' },
+  PENDING: { label: 'Pendiente', color: '#475569' },
+  SCHEDULED: { label: 'Programada', color: '#1d4ed8' },
+  PARTIAL: { label: 'Pago parcial', color: '#d97706' },
+  SUSPENDED: { label: 'Suspendida', color: '#d97706' },
+  OVERDUE: { label: 'Vencida', color: '#dc2626' },
+  CANCELLED: { label: 'Cancelada', color: '#94a3b8' }
+};
+
+const PAYMENT_TYPE_LABELS = {
+  PAYROLL_DEDUCTION: 'Descuento de nómina',
+  EXTRA_CAPITAL: 'Abono a capital',
+  ADVANCE_INSTALLMENT: 'Adelanto de cuota',
+  LIQUIDATION: 'Liquidación total',
+  DIRECT_PAYMENT: 'Pago directo',
+  REVERSAL: 'Reverso'
+};
+
 export default function PrestameKioskModal({ employee, isOpen, onClose }) {
   // Core session & privacy states
   const [view, setView] = useState('otp_access'); // otp_access | hub | simulator | expediente | submitted | disbursement_otp | disbursement_done
@@ -473,6 +492,9 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
   const approvedLoan = loans.find((l) => l.status === 'APPROVED_RESERVED');
   const draftLoan = loans.find((l) => ['DRAFT', 'CORRECTION_REQUESTED'].includes(l.status));
   const waitingLoan = loans.find((l) => ['PENDING_REVIEW', 'DISBURSEMENT_AUTHORIZED'].includes(l.status));
+  const latestRejectedLoan = (!activeLoan && !approvedLoan && !draftLoan && !waitingLoan && loans[0]?.status === 'REJECTED')
+    ? loans[0]
+    : null;
   const evaluation = meData?.evaluation;
 
   const isReSigningApproved = currentLoan?.status === 'APPROVED_RESERVED';
@@ -590,11 +612,23 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
               {/* APPROVED RESERVED -> DESEMBOLSAR */}
               {approvedLoan && (
                 <div style={{ background: 'linear-gradient(135deg, #1d4ed8, #1e40af)', color: '#ffffff', borderRadius: '18px', padding: '1.25rem' }}>
-                  <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#bfdbfe', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Préstamo aprobado · {approvedLoan.reference}</div>
-                  <div style={{ fontSize: '1.85rem', fontWeight: 900, margin: '0.2rem 0' }}>RD$ {fmtMoney(approvedLoan.approved_amount || approvedLoan.requested_amount)}</div>
-                  <div style={{ fontSize: '0.82rem', color: '#dbeafe', marginBottom: '1rem' }}>
-                    {approvedLoan.term_months} meses / {approvedLoan.installment_count} cuotas de RD$ {fmtMoney(approvedLoan.installment_amount)} · Cuenta: {approvedLoan.bank_name ? `${approvedLoan.bank_name} •••• ${approvedLoan.bank_account_last4}` : 'Por confirmar'}
+                  <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#bfdbfe', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    Aprobada · Pendiente de desembolso · {approvedLoan.reference}
                   </div>
+                  <div style={{ fontSize: '1.85rem', fontWeight: 900, margin: '0.2rem 0' }}>RD$ {fmtMoney(approvedLoan.approved_amount || approvedLoan.requested_amount)}</div>
+                  {Number(approvedLoan.approved_amount || approvedLoan.requested_amount) !== Number(approvedLoan.requested_amount) && (
+                    <div style={{ display: 'inline-block', background: '#f59e0b', color: '#0f172a', padding: '0.25rem 0.65rem', borderRadius: '999px', fontSize: '0.74rem', fontWeight: 900, marginBottom: '0.6rem' }}>
+                      Aprobación parcial: Solicitado RD$ {fmtMoney(approvedLoan.requested_amount)} → Aprobado RD$ {fmtMoney(approvedLoan.approved_amount)}
+                    </div>
+                  )}
+                  <div style={{ fontSize: '0.82rem', color: '#dbeafe', marginBottom: approvedLoan.correction_notes ? '0.6rem' : '1rem' }}>
+                    {approvedLoan.term_months} meses / {approvedLoan.installment_count} cuotas {approvedLoan.payment_frequency || 'quincenal'}es de RD$ {fmtMoney(approvedLoan.installment_amount)} ({approvedLoan.monthly_interest_rate}% mensual) · Cuenta: {approvedLoan.bank_name ? `${approvedLoan.bank_name} •••• ${approvedLoan.bank_account_last4}` : 'Por confirmar'}
+                  </div>
+                  {approvedLoan.correction_notes && (
+                    <div style={{ background: 'rgba(255,255,255,0.14)', borderRadius: '10px', padding: '0.6rem 0.8rem', fontSize: '0.78rem', color: '#fff', marginBottom: '0.9rem' }}>
+                      <strong>Nota de administración:</strong> {approvedLoan.correction_notes}
+                    </div>
+                  )}
                   {(!approvedLoan.checklist?.hasContractSigned || !approvedLoan.checklist?.hasDeductionAuthSigned) ? (
                     <button
                       type="button"
@@ -602,7 +636,7 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                       onClick={() => handleResumeExpediente(approvedLoan)}
                       style={{ width: '100%', padding: '0.85rem', background: '#f59e0b', color: '#0f172a', border: 'none', borderRadius: '12px', fontWeight: 900, fontSize: '0.9rem', cursor: 'pointer' }}
                     >
-                      Condiciones actualizadas — Volver a firmar con OTP
+                      Firmar nuevas condiciones con OTP
                     </button>
                   ) : (
                     <button
@@ -611,7 +645,7 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                       onClick={() => handleStartDisbursementOtp(approvedLoan)}
                       style={{ width: '100%', padding: '0.85rem', background: '#ffffff', color: '#1d4ed8', border: 'none', borderRadius: '12px', fontWeight: 900, fontSize: '0.92rem', cursor: 'pointer' }}
                     >
-                      {busy ? 'Enviando código...' : 'Desembolsar (requiere código OTP)'}
+                      {busy ? 'Enviando código...' : 'Autorizar desembolso con código OTP'}
                     </button>
                   )}
                 </div>
@@ -621,14 +655,39 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
               {waitingLoan && (
                 <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '16px', padding: '1rem' }}>
                   <div style={{ fontWeight: 900, color: '#1e3a8a', fontSize: '0.95rem' }}>
-                    {waitingLoan.status === 'PENDING_REVIEW' ? '⏳ Solicitud en evaluación' : '🏦 Desembolso autorizado (pendiente de transferencia)'}
+                    {waitingLoan.status === 'PENDING_REVIEW'
+                      ? '⏳ Solicitud enviada · Pendiente de evaluación'
+                      : '🏦 Desembolso autorizado · Pendiente de depósito bancario'}
                   </div>
-                  <div style={{ fontSize: '0.82rem', color: '#1e40af', marginTop: '0.25rem' }}>
-                    Referencia: <strong>{waitingLoan.reference}</strong> · RD$ {fmtMoney(waitingLoan.approved_amount || waitingLoan.requested_amount)} ({waitingLoan.term_months} meses)
+                  <div style={{ fontSize: '0.82rem', color: '#1e40af', marginTop: '0.3rem' }}>
+                    Referencia: <strong>{waitingLoan.reference}</strong> · RD$ {fmtMoney(waitingLoan.approved_amount || waitingLoan.requested_amount)} ({waitingLoan.term_months} meses / cuotas estimadas de RD$ {fmtMoney(waitingLoan.installment_amount)})
                   </div>
+                  {waitingLoan.created_at && waitingLoan.status === 'PENDING_REVIEW' && (
+                    <div style={{ fontSize: '0.75rem', color: '#3b82f6', marginTop: '0.2rem' }}>
+                      Enviada el {new Date(waitingLoan.created_at).toLocaleDateString('es-DO')}. Cuando sea revisada verás aquí si fue aprobada o rechazada.
+                    </div>
+                  )}
                   {waitingLoan.status === 'DISBURSEMENT_AUTHORIZED' && (
                     <div style={{ fontSize: '0.76rem', color: '#3b82f6', marginTop: '0.25rem' }}>
-                      Tu préstamo aún no tiene deuda activa hasta que Finanzas confirme la transferencia bancaria.
+                      Cuenta destino: {waitingLoan.bank_name ? `${waitingLoan.bank_name} •••• ${waitingLoan.bank_account_last4}` : 'Por confirmar'}. Tu préstamo aún no tiene deuda activa hasta que Finanzas confirme la transferencia bancaria.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* LATEST REJECTED LOAN */}
+              {latestRejectedLoan && (
+                <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '16px', padding: '1rem' }}>
+                  <div style={{ fontWeight: 900, color: '#991b1b', fontSize: '0.95rem' }}>
+                    Solicitud rechazada · {latestRejectedLoan.reference}
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: '#b91c1c', marginTop: '0.25rem' }}>
+                    Monto solicitado: <strong>RD$ {fmtMoney(latestRejectedLoan.requested_amount)}</strong>
+                    {latestRejectedLoan.created_at ? ` · ${new Date(latestRejectedLoan.created_at).toLocaleDateString('es-DO')}` : ''}
+                  </div>
+                  {latestRejectedLoan.rejection_reason && (
+                    <div style={{ marginTop: '0.5rem', background: '#ffffff', border: '1px solid #fecaca', borderRadius: '10px', padding: '0.6rem 0.8rem', fontSize: '0.8rem', color: '#7f1d1d' }}>
+                      <strong>Motivo:</strong> {latestRejectedLoan.rejection_reason}
                     </div>
                   )}
                 </div>
@@ -697,27 +756,32 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                         </div>
 
                         {hubTab === 'calendario' && (
-                          <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
-                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
+                          <div style={{ maxHeight: '220px', overflowY: 'auto' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.74rem' }}>
                               <thead>
                                 <tr style={{ color: '#64748b', borderBottom: '1px solid #e2e8f0' }}>
                                   <th style={{ textAlign: 'left', padding: '0.35rem' }}>#</th>
                                   <th style={{ textAlign: 'left', padding: '0.35rem' }}>Fecha</th>
                                   <th style={{ textAlign: 'right', padding: '0.35rem' }}>Capital</th>
                                   <th style={{ textAlign: 'right', padding: '0.35rem' }}>Interés</th>
+                                  <th style={{ textAlign: 'right', padding: '0.35rem' }}>Total</th>
                                   <th style={{ textAlign: 'center', padding: '0.35rem' }}>Estado</th>
                                 </tr>
                               </thead>
                               <tbody>
-                                {insts.map((i) => (
-                                  <tr key={i.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                                    <td style={{ padding: '0.35rem', fontWeight: 700 }}>{String(i.installment_number).padStart(2, '0')}</td>
-                                    <td style={{ padding: '0.35rem' }}>{String(i.due_date).split('T')[0]}</td>
-                                    <td style={{ padding: '0.35rem', textAlign: 'right' }}>{fmtMoney(i.capital_amount)}</td>
-                                    <td style={{ padding: '0.35rem', textAlign: 'right' }}>{fmtMoney(i.interest_amount)}</td>
-                                    <td style={{ padding: '0.35rem', textAlign: 'center', fontWeight: 700, color: i.status === 'PAID' ? '#16a34a' : (i.status === 'SUSPENDED' ? '#d97706' : '#475569') }}>{i.status}</td>
-                                  </tr>
-                                ))}
+                                {insts.map((i) => {
+                                  const st = INST_STATUS_LABELS[i.status] || { label: i.status, color: '#475569' };
+                                  return (
+                                    <tr key={i.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                                      <td style={{ padding: '0.35rem', fontWeight: 700 }}>{String(i.installment_number).padStart(2, '0')}</td>
+                                      <td style={{ padding: '0.35rem', whiteSpace: 'nowrap' }}>{String(i.due_date).split('T')[0]}</td>
+                                      <td style={{ padding: '0.35rem', textAlign: 'right' }}>{fmtMoney(i.capital_amount)}</td>
+                                      <td style={{ padding: '0.35rem', textAlign: 'right' }}>{fmtMoney(i.interest_amount)}</td>
+                                      <td style={{ padding: '0.35rem', textAlign: 'right', fontWeight: 800 }}>{fmtMoney(i.total_amount)}</td>
+                                      <td style={{ padding: '0.35rem', textAlign: 'center', fontWeight: 800, color: st.color }}>{st.label}</td>
+                                    </tr>
+                                  );
+                                })}
                               </tbody>
                             </table>
                           </div>
@@ -731,7 +795,7 @@ export default function PrestameKioskModal({ employee, isOpen, onClose }) {
                               activeLoan.payments.map((p) => (
                                 <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.45rem 0', borderBottom: '1px solid #f1f5f9' }}>
                                   <div>
-                                    <strong>{p.payment_type}</strong>
+                                    <strong>{PAYMENT_TYPE_LABELS[p.payment_type] || p.payment_type}</strong>
                                     <div style={{ fontSize: '0.7rem', color: '#64748b' }}>{String(p.payment_date).split('T')[0]} · {p.payment_method || ''}</div>
                                   </div>
                                   <strong style={{ color: Number(p.amount) < 0 ? '#dc2626' : '#16a34a' }}>RD$ {fmtMoney(p.amount)}</strong>

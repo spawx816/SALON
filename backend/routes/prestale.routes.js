@@ -1090,7 +1090,13 @@ function createPrestaleRouter(pool, options = {}) {
     try {
       const companyId = 1;
       const loanId = parseInt(req.params.id, 10);
-      const { approved_amount, approved_term_months } = req.body;
+      const {
+        approved_amount,
+        approved_term_months,
+        approved_interest_rate,
+        approved_frequency,
+        approval_notes
+      } = req.body;
 
       await conn.beginTransaction();
       const [loanRows] = await conn.query('SELECT * FROM loans WHERE id = ? AND company_id = ? FOR UPDATE', [loanId, companyId]);
@@ -1112,7 +1118,19 @@ function createPrestaleRouter(pool, options = {}) {
 
       const finalAmount = round2(approved_amount || loan.requested_amount);
       const finalTerm = Math.max(1, parseInt(approved_term_months || loan.term_months, 10));
-      const conditionsChanged = (finalAmount !== round2(loan.requested_amount)) || (finalTerm !== Number(loan.term_months));
+      const finalRate = (approved_interest_rate !== undefined && approved_interest_rate !== '' && !isNaN(Number(approved_interest_rate)))
+        ? Math.max(0, round2(approved_interest_rate))
+        : Number(loan.monthly_interest_rate);
+      const finalFreq = (approved_frequency === 'mensual' || approved_frequency === 'quincenal')
+        ? approved_frequency
+        : loan.payment_frequency;
+      const cleanApprovalNotes = approval_notes && String(approval_notes).trim() ? String(approval_notes).trim() : null;
+
+      const conditionsChanged =
+        (finalAmount !== round2(loan.requested_amount)) ||
+        (finalTerm !== Number(loan.term_months)) ||
+        (finalRate !== round2(loan.monthly_interest_rate)) ||
+        (finalFreq !== loan.payment_frequency);
 
       const [fundRows] = await conn.query('SELECT * FROM loan_fund_accounts WHERE company_id = ? FOR UPDATE', [companyId]);
       const fund = fundRows[0];
@@ -1129,8 +1147,8 @@ function createPrestaleRouter(pool, options = {}) {
       const sim = calculateLoanSimulation({
         amount: finalAmount,
         termMonths: finalTerm,
-        monthlyInterestRate: Number(loan.monthly_interest_rate),
-        paymentFrequency: loan.payment_frequency
+        monthlyInterestRate: finalRate,
+        paymentFrequency: finalFreq
       });
 
       const newReserved = round2(Number(fund.total_reserved || 0) + finalAmount);
@@ -1144,9 +1162,10 @@ function createPrestaleRouter(pool, options = {}) {
 
       await conn.query(
         `UPDATE loans SET status = 'APPROVED_RESERVED', approved_amount = ?, term_months = ?, installment_count = ?,
+          monthly_interest_rate = ?, payment_frequency = ?, correction_notes = ?,
           total_interest = ?, total_payable = ?, installment_amount = ?, approved_by = ?, approved_at = NOW()
          WHERE id = ?`,
-        [finalAmount, sim.termMonths, sim.installmentCount, sim.totalInterest, sim.totalPayable, sim.installmentAmount, getActorName(req), loanId]
+        [finalAmount, sim.termMonths, sim.installmentCount, finalRate, finalFreq, cleanApprovalNotes, sim.totalInterest, sim.totalPayable, sim.installmentAmount, getActorName(req), loanId]
       );
 
       // Si las condiciones cambiaron, marcar nuevas versiones de docs para exigir nueva firma OTP
@@ -1164,11 +1183,11 @@ function createPrestaleRouter(pool, options = {}) {
         companyId,
         loanId,
         eventType: 'LOAN_APPROVED_RESERVED',
-        description: `Préstamo ${loan.reference} aprobado y RD$ ${finalAmount.toFixed(2)} reservados.${conditionsChanged ? ' Condiciones modificadas: se requiere nueva firma OTP.' : ''}`,
+        description: `Préstamo ${loan.reference} aprobado y RD$ ${finalAmount.toFixed(2)} reservados.${conditionsChanged ? ' Condiciones modificadas: se requiere nueva firma OTP.' : ''}${cleanApprovalNotes ? ` Nota: ${cleanApprovalNotes}` : ''}`,
         actorType: 'admin',
         actorId: req.authUser?.id,
         actorName: getActorName(req),
-        metadata: { finalAmount, finalTerm, conditionsChanged, fundAvailableAfter: newAvail },
+        metadata: { finalAmount, finalTerm, finalRate, finalFreq, approval_notes: cleanApprovalNotes, conditionsChanged, fundAvailableAfter: newAvail },
         ipAddress: getClientIp(req)
       });
 

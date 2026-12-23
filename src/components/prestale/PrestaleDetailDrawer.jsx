@@ -50,6 +50,9 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
   // Approval form
   const [adjAmount, setAdjAmount] = useState('');
   const [adjTerm, setAdjTerm] = useState('');
+  const [adjRate, setAdjRate] = useState('');
+  const [adjFreq, setAdjFreq] = useState('quincenal');
+  const [approvalNotes, setApprovalNotes] = useState('');
   const [corrNotes, setCorrNotes] = useState('');
   const [rejReason, setRejReason] = useState('');
 
@@ -76,6 +79,9 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
       setDetail(data);
       setAdjAmount(String(data.loan.approved_amount || data.loan.requested_amount || ''));
       setAdjTerm(String(data.loan.term_months || ''));
+      setAdjRate(String(data.loan.monthly_interest_rate ?? ''));
+      setAdjFreq(data.loan.payment_frequency === 'mensual' ? 'mensual' : 'quincenal');
+      setApprovalNotes(data.loan.correction_notes || '');
       setPayPreview(null);
     } catch (err) {
       setError(err.message);
@@ -128,7 +134,10 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
     handleAction(
       () => prestaleService.approveLoan(loan.id, {
         approved_amount: Number(adjAmount) || undefined,
-        approved_term_months: Number(adjTerm) || undefined
+        approved_term_months: Number(adjTerm) || undefined,
+        approved_interest_rate: adjRate !== '' ? Number(adjRate) : undefined,
+        approved_frequency: adjFreq || undefined,
+        approval_notes: approvalNotes.trim() || undefined
       }),
       'Préstamo aprobado y capital reservado correctamente.'
     );
@@ -332,37 +341,138 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
       </div>
 
       {/* APPROVAL ACTIONS */}
-      {['PENDING_REVIEW', 'DRAFT'].includes(loan.status) && (
-        <div style={{ background: '#fff', border: '1px solid #bfdbfe', borderRadius: '16px', padding: '1.25rem' }}>
-          <h4 style={{ margin: '0 0 0.75rem', fontSize: '0.95rem', fontWeight: 900, color: '#1e3a8a' }}>Decisión de evaluación y reserva de capital</h4>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem', marginBottom: '0.85rem' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#475569', marginBottom: '0.25rem' }}>Monto aprobado (RD$)</label>
-              <input type="number" step="100" value={adjAmount} onChange={(e) => setAdjAmount(e.target.value)} style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }} />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#475569', marginBottom: '0.25rem' }}>Plazo (meses)</label>
-              <input type="number" min="1" max="24" value={adjTerm} onChange={(e) => setAdjTerm(e.target.value)} style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }} />
-            </div>
-          </div>
-          <p style={{ margin: '0 0 0.85rem', fontSize: '0.74rem', color: '#64748b' }}>
-            Si cambias el monto o plazo respecto a la solicitud firmada, se invalidará la firma previa y el empleado deberá volver a firmar con OTP antes de desembolsar.
-          </p>
-          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
-            <button type="button" disabled={busy || !checklist.complete} onClick={handleApprove} style={{ padding: '0.7rem 1.25rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 800, cursor: (busy || !checklist.complete) ? 'not-allowed' : 'pointer', opacity: (busy || !checklist.complete) ? 0.5 : 1 }}>
-              Aprobar y reservar capital
-            </button>
-          </div>
+      {['PENDING_REVIEW', 'DRAFT'].includes(loan.status) && (() => {
+        const reqAmt = Number(loan.requested_amount || 0);
+        const effAmt = Math.max(0, Number(adjAmount || 0));
+        const effTerm = Math.max(1, parseInt(adjTerm || loan.term_months || 1, 10));
+        const effRate = Math.max(0, Number(adjRate !== '' ? adjRate : loan.monthly_interest_rate || 0));
+        const effFreq = adjFreq === 'mensual' ? 'mensual' : 'quincenal';
+        const effCount = effFreq === 'mensual' ? effTerm : effTerm * 2;
+        const effInterest = Math.round(effAmt * (effRate / 100) * effTerm * 100) / 100;
+        const effTotal = Math.round((effAmt + effInterest) * 100) / 100;
+        const effCuota = Math.round((effTotal / effCount) * 100) / 100;
+        const isPartial = effAmt > 0 && effAmt < reqAmt;
+        const isAdjusted =
+          (effAmt !== reqAmt) ||
+          (effTerm !== Number(loan.term_months)) ||
+          (effRate !== Number(loan.monthly_interest_rate)) ||
+          (effFreq !== (loan.payment_frequency || 'quincenal'));
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem', borderTop: '1px solid #f1f5f9', paddingTop: '0.9rem' }}>
-            <div style={{ display: 'flex', gap: '0.4rem' }}>
-              <input type="text" placeholder="Observaciones de corrección..." value={corrNotes} onChange={(e) => setCorrNotes(e.target.value)} style={{ flex: 1, padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem' }} />
-              <button type="button" disabled={busy} onClick={handleCorrection} style={{ padding: '0.5rem 0.85rem', background: '#f59e0b', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>Corregir</button>
+        return (
+          <div style={{ background: '#fff', border: '1px solid #bfdbfe', borderRadius: '16px', padding: '1.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+              <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 900, color: '#1e3a8a' }}>
+                Evaluación, edición y decisión de aprobación
+              </h4>
+              <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                <span style={{ background: '#f1f5f9', color: '#334155', padding: '0.2rem 0.65rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 700 }}>
+                  Solicitado: {fmtMoney(reqAmt)}
+                </span>
+                {isPartial ? (
+                  <span style={{ background: '#fef3c7', color: '#92400e', padding: '0.2rem 0.65rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>
+                    Aprobación parcial
+                  </span>
+                ) : isAdjusted ? (
+                  <span style={{ background: '#ffedd5', color: '#9a3412', padding: '0.2rem 0.65rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>
+                    Condiciones ajustadas
+                  </span>
+                ) : null}
+              </div>
             </div>
-            <div style={{ display: 'flex', gap: '0.4rem' }}>
-              <input type="text" placeholder="Motivo del rechazo..." value={rejReason} onChange={(e) => setRejReason(e.target.value)} style={{ flex: 1, padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem' }} />
-              <button type="button" disabled={busy} onClick={handleReject} style={{ padding: '0.5rem 0.85rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>Rechazar</button>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.75rem', marginBottom: '0.85rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#475569', marginBottom: '0.25rem' }}>Monto a aprobar (RD$)</label>
+                <input type="number" step="100" value={adjAmount} onChange={(e) => setAdjAmount(e.target.value)} style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box', fontWeight: 700 }} />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#475569', marginBottom: '0.25rem' }}>Plazo (meses)</label>
+                <input type="number" min="1" max="24" value={adjTerm} onChange={(e) => setAdjTerm(e.target.value)} style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box', fontWeight: 700 }} />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#475569', marginBottom: '0.25rem' }}>Tasa mensual (%)</label>
+                <input type="number" step="0.1" min="0" value={adjRate} onChange={(e) => setAdjRate(e.target.value)} style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box', fontWeight: 700 }} />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#475569', marginBottom: '0.25rem' }}>Frecuencia</label>
+                <select value={adjFreq} onChange={(e) => setAdjFreq(e.target.value)} style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid #cbd5e1', boxSizing: 'border-box', fontWeight: 700, background: '#fff' }}>
+                  <option value="quincenal">Quincenal</option>
+                  <option value="mensual">Mensual</option>
+                </select>
+              </div>
             </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.6rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '0.75rem 0.95rem', marginBottom: '0.85rem', fontSize: '0.8rem' }}>
+              <div><span style={{ display: 'block', fontSize: '0.68rem', color: '#64748b', fontWeight: 700 }}>Interés total</span><strong>{fmtMoney(effInterest)}</strong></div>
+              <div><span style={{ display: 'block', fontSize: '0.68rem', color: '#64748b', fontWeight: 700 }}>Total a pagar</span><strong>{fmtMoney(effTotal)}</strong></div>
+              <div><span style={{ display: 'block', fontSize: '0.68rem', color: '#64748b', fontWeight: 700 }}>Cuotas ({effCount})</span><strong style={{ color: '#1d4ed8' }}>{fmtMoney(effCuota)} / {effFreq === 'mensual' ? 'mes' : 'qna.'}</strong></div>
+            </div>
+
+            <div style={{ marginBottom: '0.85rem' }}>
+              <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#475569', marginBottom: '0.25rem' }}>
+                Comentario de aprobación / ajuste (opcional, visible para el empleado en la tablet)
+              </label>
+              <input
+                type="text"
+                placeholder="Ej: Aprobado parcialmente según tu capacidad de pago actual..."
+                value={approvalNotes}
+                onChange={(e) => setApprovalNotes(e.target.value)}
+                style={{ width: '100%', padding: '0.55rem 0.7rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.82rem', boxSizing: 'border-box' }}
+              />
+            </div>
+
+            <p style={{ margin: '0 0 0.85rem', fontSize: '0.74rem', color: '#64748b' }}>
+              Si modificas el monto, plazo, tasa o frecuencia respecto a la solicitud firmada, se exigirá que el empleado vuelva a firmar con código OTP en la tablet antes de autorizar el desembolso.
+            </p>
+            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+              <button
+                type="button"
+                disabled={busy || !checklist.complete}
+                onClick={handleApprove}
+                style={{ padding: '0.7rem 1.25rem', background: isPartial ? '#d97706' : '#1d4ed8', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 800, cursor: (busy || !checklist.complete) ? 'not-allowed' : 'pointer', opacity: (busy || !checklist.complete) ? 0.5 : 1 }}
+              >
+                {isPartial ? 'Aprobar parcialmente y reservar' : isAdjusted ? 'Aprobar con ajuste y reservar' : 'Aprobar y reservar capital'}
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem', borderTop: '1px solid #f1f5f9', paddingTop: '0.9rem' }}>
+              <div style={{ display: 'flex', gap: '0.4rem' }}>
+                <input type="text" placeholder="Observaciones de corrección..." value={corrNotes} onChange={(e) => setCorrNotes(e.target.value)} style={{ flex: 1, padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem' }} />
+                <button type="button" disabled={busy} onClick={handleCorrection} style={{ padding: '0.5rem 0.85rem', background: '#f59e0b', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>Corregir</button>
+              </div>
+              <div style={{ display: 'flex', gap: '0.4rem' }}>
+                <input type="text" placeholder="Motivo del rechazo..." value={rejReason} onChange={(e) => setRejReason(e.target.value)} style={{ flex: 1, padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.8rem' }} />
+                <button type="button" disabled={busy} onClick={handleReject} style={{ padding: '0.5rem 0.85rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>Rechazar</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* APPROVED RESERVED — WAITING FOR EMPLOYEE OTP IN TABLET */}
+      {loan.status === 'APPROVED_RESERVED' && (
+        <div style={{ background: '#eff6ff', border: '1px solid #93c5fd', borderRadius: '16px', padding: '1.25rem' }}>
+          <h4 style={{ margin: '0 0 0.35rem', fontSize: '1rem', fontWeight: 900, color: '#1e3a8a', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <ShieldCheck size={18} color="#1d4ed8" /> Aprobada · Pendiente de autorización de desembolso (OTP en tablet)
+          </h4>
+          <p style={{ margin: '0 0 0.75rem', fontSize: '0.82rem', color: '#1e40af', lineHeight: 1.45 }}>
+            Se reservó un capital de <strong>{fmtMoney(loan.approved_amount || loan.requested_amount)}</strong>
+            {Number(loan.approved_amount || loan.requested_amount) !== Number(loan.requested_amount)
+              ? ` (aprobación parcial sobre ${fmtMoney(loan.requested_amount)} solicitados)`
+              : ''}.
+            {' '}El empleado debe ingresar a <strong>Préstame</strong> en la tablet y aprobar el desembolso con su código de seguridad OTP
+            {(!checklist.hasContractSigned || !checklist.hasDeductionAuthSigned) ? ' (luego de volver a firmar las condiciones actualizadas).' : '.'}
+          </p>
+          {loan.correction_notes && (
+            <div style={{ background: '#fff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '0.6rem 0.85rem', fontSize: '0.8rem', color: '#1e3a8a', marginBottom: '0.85rem' }}>
+              <strong>Nota enviada al empleado:</strong> {loan.correction_notes}
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', borderTop: '1px solid #bfdbfe', paddingTop: '0.85rem' }}>
+            <input type="text" placeholder="Motivo si el empleado desiste o se rechaza..." value={rejReason} onChange={(e) => setRejReason(e.target.value)} style={{ flex: 1, minWidth: '220px', padding: '0.5rem 0.65rem', borderRadius: '8px', border: '1px solid #93c5fd', fontSize: '0.8rem', background: '#fff' }} />
+            <button type="button" disabled={busy} onClick={handleReject} style={{ padding: '0.5rem 0.9rem', background: '#dc2626', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
+              Rechazar / liberar reserva
+            </button>
           </div>
         </div>
       )}
