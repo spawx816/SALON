@@ -161,7 +161,13 @@ const isAdminOnlyPath = (reqPath, method, query) => {
     return true;
   }
   if (reqPath.startsWith('/api/employees') && method !== 'GET') {
-    return true;
+    const publicKioskEmployeePaths = [
+      '/api/employees/commission-pin',
+      '/api/employees/verify-commission-pin',
+      '/api/employees/nomina-otp',
+      '/api/employees/verify-nomina-otp'
+    ];
+    return !publicKioskEmployeePaths.some(p => reqPath.startsWith(p));
   }
   return false;
 };
