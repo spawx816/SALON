@@ -31,6 +31,198 @@ function createAttendanceRouter(pool) {
     return true;
   }
 
+  function getDRClockInfo(timestamp) {
+    const d = timestamp instanceof Date ? timestamp : new Date(timestamp);
+    const hour = parseInt(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santo_Domingo', hour: 'numeric', hourCycle: 'h23' }).format(d), 10);
+    const minute = parseInt(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santo_Domingo', minute: 'numeric' }).format(d), 10);
+    const dayOfWeek = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santo_Domingo', weekday: 'short' }).format(d);
+    return { hour, minute, clockMins: hour * 60 + minute, dayOfWeek };
+  }
+
+  async function resolveDailySchedule(connOrPool, employeeId, dateStr) {
+    let [employees] = await connOrPool.query(
+      'SELECT id, nombre, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos FROM staff_records WHERE id = ?',
+      [employeeId]
+    );
+    if (employees.length === 0) {
+      const [users] = await connOrPool.query(
+        'SELECT id, nombre, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos FROM users WHERE id = ?',
+        [employeeId]
+      );
+      employees = users;
+    }
+    const emp = employees[0] || null;
+    const tolerance = emp && emp.tolerancia_minutos !== null && emp.tolerancia_minutos !== undefined
+      ? Number(emp.tolerancia_minutos)
+      : 15;
+
+    const [overrides] = await connOrPool.query(
+      "SELECT new_hora_entrada, new_hora_salida, reason FROM schedule_overrides WHERE employee_id = ? AND date = ? AND status = 'Activo'",
+      [employeeId, dateStr]
+    );
+
+    const dayNamesLocal = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+    const [sy, sm, sd] = String(dateStr).split('-').map(Number);
+    const dateObj = new Date(Date.UTC(sy, sm - 1, sd, 16, 0, 0));
+    const dayName = dayNamesLocal[dateObj.getUTCDay()];
+    const normDay = normalizeDayName(dayName);
+
+    let isDayOff = false;
+    let entrada = emp ? emp.hora_entrada : '09:00:00';
+    let salida = emp ? emp.hora_salida : '18:00:00';
+
+    if (overrides.length > 0) {
+      const ov = overrides[0];
+      const isRestOverride = !ov.new_hora_entrada || ov.new_hora_entrada === '00:00:00' ||
+        (ov.reason && (ov.reason.toLowerCase().includes('libre') || ov.reason.toLowerCase().includes('descanso')));
+      if (isRestOverride) {
+        isDayOff = true;
+        entrada = null;
+        salida = null;
+      } else {
+        isDayOff = false;
+        entrada = ov.new_hora_entrada;
+        salida = ov.new_hora_salida;
+      }
+    } else if (emp && emp.dias_laborables && typeof emp.dias_laborables === 'string' && emp.dias_laborables.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(emp.dias_laborables);
+        const matchKey = Object.keys(parsed).find(k => normalizeDayName(k) === normDay);
+        const daySched = matchKey ? parsed[matchKey] : null;
+        if (daySched && daySched.entrada && daySched.salida) {
+          entrada = daySched.entrada.length === 5 ? `${daySched.entrada}:00` : daySched.entrada;
+          salida = daySched.salida.length === 5 ? `${daySched.salida}:00` : daySched.salida;
+          isDayOff = false;
+        } else {
+          isDayOff = true;
+          entrada = null;
+          salida = null;
+        }
+      } catch (e) {}
+    } else if (emp && emp.dias_laborables && typeof emp.dias_laborables === 'string') {
+      const workingDays = emp.dias_laborables.split(',').map(normalizeDayName);
+      if (!workingDays.includes(normDay)) {
+        isDayOff = true;
+        entrada = null;
+        salida = null;
+      }
+    } else if (emp && !isScheduleComplete(emp)) {
+      isDayOff = false;
+      entrada = null;
+      salida = null;
+    }
+
+    return { emp, isDayOff, entrada, salida, tolerance };
+  }
+
+  function computeShiftMetrics({ checkInTs, checkOutTs, entrada, salida, tolerance = 15, isDayOff = false }) {
+    const inClock = checkInTs ? getDRClockInfo(checkInTs) : null;
+    const outClock = checkOutTs ? getDRClockInfo(checkOutTs) : null;
+
+    let grossMinutes = 0;
+    if (inClock && outClock) {
+      let diff = outClock.clockMins - inClock.clockMins;
+      if (diff < 0) diff += 1440;
+      grossMinutes = Math.max(0, diff);
+    }
+
+    if (isDayOff || (!entrada && !salida)) {
+      return {
+        grossMinutes,
+        rawDelayMins: 0,
+        earlyExtraMins: 0,
+        salidaAnticipada: 0,
+        netLatenessMins: 0,
+        totalExtraMins: 0,
+        isEarlyExit: false,
+        checkInStatus: 'Normal',
+        checkOutStatus: 'Normal',
+        overallStatus: isDayOff ? 'Descanso Trabajado' : 'Completado'
+      };
+    }
+
+    let scheduledEntMins = 8 * 60;
+    let scheduledSalMins = 17 * 60;
+    if (entrada) {
+      const [eh, em] = String(entrada).split(':').map(Number);
+      scheduledEntMins = eh * 60 + em;
+    }
+    if (salida) {
+      const [sh, sm] = String(salida).split(':').map(Number);
+      scheduledSalMins = sh * 60 + sm;
+    }
+
+    const grace = Number(tolerance ?? 15);
+    const rawDelayMins = inClock ? Math.max(0, inClock.clockMins - scheduledEntMins) : 0;
+    const rawEarlyMins = inClock ? Math.max(0, scheduledEntMins - inClock.clockMins) : 0;
+    const earlyExtraMins = rawEarlyMins > grace ? rawEarlyMins : 0;
+
+    if (!outClock) {
+      const isTardy = rawDelayMins > grace;
+      return {
+        grossMinutes: 0,
+        rawDelayMins,
+        earlyExtraMins,
+        salidaAnticipada: 0,
+        netLatenessMins: isTardy ? rawDelayMins : 0,
+        totalExtraMins: 0,
+        isEarlyExit: false,
+        checkInStatus: isTardy ? 'Tardanza' : 'Normal',
+        checkOutStatus: 'Normal',
+        overallStatus: isTardy ? 'Tardanza' : 'Normal'
+      };
+    }
+
+    // Cierre oficial de salón según día (hora RD)
+    const closingCutoffMins = outClock.dayOfWeek === 'Sat' ? 18 * 60 : outClock.dayOfWeek === 'Sun' ? 17 * 60 : 20 * 60;
+    let salidaAnticipada = 0;
+    let isEarlyExit = false;
+    let extraAtExit = 0;
+
+    if (scheduledSalMins > closingCutoffMins) {
+      if (outClock.clockMins >= closingCutoffMins) {
+        extraAtExit = Math.max(0, outClock.clockMins - scheduledSalMins);
+      } else {
+        salidaAnticipada = scheduledSalMins - outClock.clockMins;
+        isEarlyExit = true;
+      }
+    } else {
+      if (outClock.clockMins >= scheduledSalMins) {
+        extraAtExit = outClock.clockMins - scheduledSalMins;
+      } else {
+        salidaAnticipada = scheduledSalMins - outClock.clockMins;
+        isEarlyExit = true;
+      }
+    }
+
+    const delayCompensatedAtExit = Math.min(rawDelayMins, extraAtExit);
+    const netDelay = rawDelayMins > grace ? Math.max(0, rawDelayMins - delayCompensatedAtExit) : 0;
+    const netLatenessMins = netDelay + salidaAnticipada;
+    const extraAfterExit = !isEarlyExit ? Math.max(0, extraAtExit - rawDelayMins) : 0;
+    const totalExtraMins = earlyExtraMins + extraAfterExit;
+
+    const checkInStatus = netDelay > 0 ? 'Tardanza' : 'Normal';
+    const checkOutStatus = isEarlyExit ? 'Salida Temprana' : 'Normal';
+    const overallStatus = netDelay > 0 ? 'Tardanza' : (isEarlyExit ? 'Salida Temprana' : 'Normal');
+
+    return {
+      grossMinutes,
+      rawDelayMins,
+      earlyExtraMins,
+      salidaAnticipada,
+      netLatenessMins,
+      totalExtraMins,
+      isEarlyExit,
+      checkInStatus,
+      checkOutStatus,
+      overallStatus
+    };
+  }
+
+  function stripRecalcTag(reason) {
+    return String(reason || '').replace(/\s*\[Recalculado:[^\]]*\]/g, '').trim();
+  }
+
 // === ATTENDANCE / PONCHEO ===
 
 // PUT /api/users/:id/profile-photo - Save profile photo (base64) for facial recognition
@@ -683,9 +875,10 @@ router.post('/punch', async (req, res) => {
     // Check if there is a temporary schedule override for this employee today
     const todayDateStr = getDRDateString();
 
-    // Regla autoritativa en servidor (inmune a caché de tablet o toque accidental en el kiosco):
-    // 1. El primer ponche del día SIEMPRE es Check-In (Entrada), jamás Check-Out.
-    // 2. Los ponches subsiguientes alternan estrictamente (Check-In -> Check-Out -> Check-In).
+    // Regla autoritativa en servidor para múltiples ponches:
+    // 1. El primer ponche del día SIEMPRE es Check-In (Entrada).
+    // 2. El segundo y subsiguientes ponches son Check-Out (Salida), tomando el PRIMERO como Entrada
+    //    y el ÚLTIMO como Salida. Los intermedios quedan auditados como 'Múltiples ponches'.
     const [todayRealPunches] = await pool.query(
       `SELECT id, type, timestamp FROM attendance
        WHERE (employee_id = ? OR employee_id = ?)
@@ -695,18 +888,20 @@ router.post('/punch', async (req, res) => {
       [employeeId, String(employeeId), todayDateStr]
     );
 
-    let effectiveType = type;
-    if (todayRealPunches.length === 0) {
-      if (effectiveType !== 'Check-In') {
-        console.warn(`⚠️ [ASISTENCIA AUTO-FIX]: Primer ponche del día para ${emp.nombre} (${employeeId}) recibido como '${effectiveType}', corregido forzosamente a 'Check-In'.`);
-      }
-      effectiveType = 'Check-In';
-    } else {
-      const lastTodayPunch = todayRealPunches[todayRealPunches.length - 1];
-      const expectedNextType = lastTodayPunch.type === 'Check-In' ? 'Check-Out' : 'Check-In';
-      if (effectiveType !== expectedNextType) {
-        console.warn(`⚠️ [ASISTENCIA AUTO-FIX]: Ponche para ${emp.nombre} (${employeeId}) recibido como '${effectiveType}' tras '${lastTodayPunch.type}', corregido a '${expectedNextType}'.`);
-        effectiveType = expectedNextType;
+    const hasMultiplePunches = todayRealPunches.length >= 2;
+    const effectiveType = todayRealPunches.length === 0 ? 'Check-In' : 'Check-Out';
+    if (type !== effectiveType) {
+      console.warn(`⚠️ [ASISTENCIA AUTO-FIX]: Ponche #${todayRealPunches.length + 1} para ${emp.nombre} (${employeeId}) recibido como '${type}', registrado como '${effectiveType}'.`);
+    }
+
+    // Marcar ponches intermedios (del 2do en adelante previo al nuevo último) como 'Múltiples ponches'
+    if (hasMultiplePunches) {
+      const intermediateIds = todayRealPunches.slice(1).map(p => p.id);
+      if (intermediateIds.length > 0) {
+        await pool.query(
+          "UPDATE attendance SET status = 'Múltiples ponches', lateness_minutes = 0, extra_minutes = 0 WHERE id IN (?)",
+          [intermediateIds]
+        );
       }
     }
 
@@ -781,16 +976,16 @@ router.post('/punch', async (req, res) => {
 
       const isScheduledUntil9PM = (expH === 21 && expM === 0);
 
-      // Fetch today's check-in punch for this employee to check for tardiness/delays
+      // Fetch today's FIRST check-in punch for this employee so multiple punches compare against real entry
       const [checkins] = await pool.query(
         `SELECT timestamp, lateness_minutes 
          FROM attendance 
-         WHERE employee_id = ? 
-           AND type = 'Check-In' 
+         WHERE (employee_id = ? OR employee_id = ?)
+           AND type IN ('Check-In', 'Check-Out')
            AND DATE(timestamp) = ? 
-         ORDER BY timestamp DESC 
+         ORDER BY timestamp ASC 
          LIMIT 1`,
-        [employeeId, todayDateStr]
+        [employeeId, String(employeeId), todayDateStr]
       );
 
       let actualCheckinDate = null;
@@ -879,8 +1074,14 @@ router.post('/punch', async (req, res) => {
       [punchId, employeeId, effectiveType, photo || null, geolocation || null, deviceInfo || null, getDRTimestampString(), status, latenessMinutes, extraMinutes]
     );
     
-    console.log(`[ATTENDANCE] Ponche registrado: ${effectiveType} (${status}) para ${emp.nombre} (${employeeId})`);
-    res.json({ success: true, type: effectiveType, message: `Ponche de ${effectiveType === 'Check-In' ? 'Entrada' : 'Salida'} registrado como ${status} correctamente.`, name: emp.nombre });
+    console.log(`[ATTENDANCE] Ponche registrado: ${effectiveType} (${status}) para ${emp.nombre} (${employeeId})${hasMultiplePunches ? ' [Múltiples ponches]' : ''}`);
+    res.json({
+      success: true,
+      type: effectiveType,
+      multiplePunches: hasMultiplePunches,
+      message: `Ponche de ${effectiveType === 'Check-In' ? 'Entrada' : 'Salida'} registrado como ${status}${hasMultiplePunches ? ' (múltiples ponches detectados; se toma el primero como entrada y el último como salida)' : ''} correctamente.`,
+      name: emp.nombre
+    });
   } catch (err) {
     console.error('[ATTENDANCE ERROR]:', err.message);
     res.status(500).json({ error: err.message });
@@ -1367,10 +1568,24 @@ router.get('/pending', async (req, res) => {
 
         if (isWorkingDay) {
           const dayPunches = punchMap.get(lookupKey) || [];
-          const dayCheckIns = dayPunches.filter(p => p.type === 'Check-In').sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-          const dayCheckOuts = dayPunches.filter(p => p.type === 'Check-Out').sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-          const checkIn = dayCheckIns[0] || null;
-          const checkOut = dayCheckOuts[0] || null;
+          const realPunches = dayPunches
+            .filter(p => p.type === 'Check-In' || p.type === 'Check-Out')
+            .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+          const hasMultiplePunches = realPunches.length >= 3;
+          let checkIn = null;
+          let checkOut = null;
+          if (realPunches.length === 1) {
+            if (realPunches[0].type === 'Check-In') checkIn = realPunches[0];
+            else checkOut = realPunches[0];
+          } else if (realPunches.length >= 2) {
+            checkIn = realPunches[0];
+            const lastPunch = realPunches[realPunches.length - 1];
+            const spanMs = new Date(lastPunch.timestamp).getTime() - new Date(checkIn.timestamp).getTime();
+            // Si todos los ponches ocurrieron en menos de 10 minutos, fue doble ponche de entrada sin salida real
+            if (spanMs >= 10 * 60 * 1000) {
+              checkOut = lastPunch;
+            }
+          }
           const absence = dayPunches.find(p => p.type === 'Ausencia');
 
           let hasIncident = false;
@@ -1428,6 +1643,8 @@ router.get('/pending', async (req, res) => {
               date: dateStr,
               scheduledIn: empDailyHoraEntrada,
               scheduledOut: empDailyHoraSalida,
+              hasMultiplePunches,
+              punchCount: realPunches.length,
               checkIn: checkIn ? { id: checkIn.id, time: checkIn.timeStr, timestamp: checkIn.timestamp, isManual: checkIn.is_manual, modifiedBy: checkIn.modified_by, modifiedAt: checkIn.modified_at, reason: checkIn.modification_reason } : null,
               checkOut: checkOut ? { id: checkOut.id, time: checkOut.timeStr, timestamp: checkOut.timestamp, isManual: checkOut.is_manual, modifiedBy: checkOut.modified_by, modifiedAt: checkOut.modified_at, reason: checkOut.modification_reason } : null,
               absence: absence ? { id: absence.id, timestamp: absence.timestamp } : null,
@@ -1447,7 +1664,7 @@ router.get('/pending', async (req, res) => {
   }
 });
 
-// POST /api/attendance/adjust - Manually adjust missing check-in/out with audit log
+// POST /api/attendance/adjust - Manually adjust missing check-in/out with full recalculation & audit log
 router.post('/adjust', async (req, res) => {
   try {
     const { employeeId, date, checkInTime, checkOutTime, reason, modifiedBy } = req.body;
@@ -1456,182 +1673,86 @@ router.post('/adjust', async (req, res) => {
       return res.status(400).json({ error: 'Faltan datos obligatorios (empleado, fecha, motivo o administrador).' });
     }
 
+    const cleanReason = stripRecalcTag(reason);
+    const sched = await resolveDailySchedule(pool, employeeId, date);
+
     // 1. Delete any existing 'Ausencia' records for this employee on this date
     await pool.query(
-      "DELETE FROM attendance WHERE employee_id = ? AND DATE(timestamp) = ? AND type = 'Ausencia'",
-      [employeeId, date]
+      "DELETE FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type = 'Ausencia'",
+      [employeeId, String(employeeId), date]
     );
 
-    // 2. Adjust Check-In
+    // 2. Adjust Check-In (actualiza el primer Check-In o crea uno nuevo)
     if (checkInTime) {
       const [existingIn] = await pool.query(
-        "SELECT id FROM attendance WHERE employee_id = ? AND DATE(timestamp) = ? AND type = 'Check-In'",
-        [employeeId, date]
+        "SELECT id FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type = 'Check-In' ORDER BY timestamp ASC LIMIT 1",
+        [employeeId, String(employeeId), date]
       );
-
-      const timestampStr = `${date} ${checkInTime}:00`;
-      
-      let [employees] = await pool.query(
-        'SELECT id, nombre, hora_entrada, dias_laborables, tolerancia_minutos FROM staff_records WHERE id = ?', 
-        [employeeId]
-      );
-      if (employees.length === 0) {
-        const [users] = await pool.query(
-          'SELECT id, nombre, hora_entrada, dias_laborables, tolerancia_minutos FROM users WHERE id = ?',
-          [employeeId]
-        );
-        employees = users;
-      }
-      const emp = employees[0];
-      
-      const [overrides] = await pool.query(
-        "SELECT new_hora_entrada FROM schedule_overrides WHERE employee_id = ? AND date = ? AND status = 'Activo'",
-        [employeeId, date]
-      );
-      
-      let expectedEntrada = emp ? emp.hora_entrada : '09:00:00';
-      if (overrides.length > 0) {
-        expectedEntrada = overrides[0].new_hora_entrada;
-      } else if (emp && emp.dias_laborables && emp.dias_laborables.trim().startsWith('{')) {
-        try {
-          const dayNames = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-          const dateObj = new Date(`${date}T12:00:00`);
-          const dayName = dayNames[dateObj.getDay()];
-          const parsed = JSON.parse(emp.dias_laborables);
-          const normalizedTarget = normalizeDayName(dayName);
-          const matchingKey = Object.keys(parsed).find(k => normalizeDayName(k) === normalizedTarget);
-          const daySched = matchingKey ? parsed[matchingKey] : null;
-          if (daySched && daySched.entrada) {
-            expectedEntrada = daySched.entrada;
-          }
-        } catch(e) {}
-      }
-      
-      let status = 'Normal';
-      let latenessMinutes = 0;
-      if (expectedEntrada) {
-        try {
-          const [expH, expM] = expectedEntrada.split(':').map(Number);
-          const [actH, actM] = checkInTime.split(':').map(Number);
-          
-          const scheduledMinutes = expH * 60 + expM;
-          const actualMinutes = actH * 60 + actM;
-          const diff = actualMinutes - scheduledMinutes;
-          const grace = emp && emp.tolerancia_minutos !== null && emp.tolerancia_minutos !== undefined ? emp.tolerancia_minutos : 15;
-          
-          if (diff > grace) {
-            status = 'Tardanza';
-            latenessMinutes = diff;
-          }
-        } catch(e) {}
-      }
+      const normIn = String(checkInTime).slice(0, 5);
+      const timestampStr = `${date} ${normIn}:00`;
 
       if (existingIn.length > 0) {
         await pool.query(
-          `UPDATE attendance 
-           SET timestamp = ?, status = ?, lateness_minutes = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ? 
+          `UPDATE attendance
+           SET timestamp = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
            WHERE id = ?`,
-          [timestampStr, status, latenessMinutes, modifiedBy, reason, existingIn[0].id]
+          [timestampStr, modifiedBy, cleanReason, existingIn[0].id]
         );
       } else {
         const punchId = `MANUAL-IN-${Date.now()}-${employeeId}-${date}`;
         await pool.query(
-          `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, lateness_minutes, is_manual, modified_by, modified_at, modification_reason) 
-           VALUES (?, ?, 'Check-In', NULL, NULL, 'Ajuste Manual por Administrador', ?, ?, ?, 1, ?, NOW(), ?)`,
-          [punchId, employeeId, timestampStr, status, latenessMinutes, modifiedBy, reason]
+          `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, lateness_minutes, extra_minutes, is_manual, modified_by, modified_at, modification_reason)
+           VALUES (?, ?, 'Check-In', NULL, NULL, 'Ajuste Manual por Administrador', ?, 'Normal', 0, 0, 1, ?, NOW(), ?)`,
+          [punchId, employeeId, timestampStr, modifiedBy, cleanReason]
         );
       }
     }
 
-    // 3. Adjust Check-Out
+    // 3. Adjust Check-Out (actualiza el último Check-Out o crea uno nuevo)
     if (checkOutTime) {
       const [existingOut] = await pool.query(
-        "SELECT id FROM attendance WHERE employee_id = ? AND DATE(timestamp) = ? AND type = 'Check-Out'",
-        [employeeId, date]
+        "SELECT id FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type = 'Check-Out' ORDER BY timestamp DESC LIMIT 1",
+        [employeeId, String(employeeId), date]
       );
-
-      const timestampStr = `${date} ${checkOutTime}:00`;
-      
-      let [employees] = await pool.query(
-        'SELECT id, nombre, hora_salida, dias_laborables FROM staff_records WHERE id = ?', 
-        [employeeId]
-      );
-      if (employees.length === 0) {
-        const [users] = await pool.query(
-          'SELECT id, nombre, hora_salida, dias_laborables FROM users WHERE id = ?',
-          [employeeId]
-        );
-        employees = users;
-      }
-      const emp = employees[0];
-      
-      const [overrides] = await pool.query(
-        "SELECT new_hora_salida FROM schedule_overrides WHERE employee_id = ? AND date = ? AND status = 'Activo'",
-        [employeeId, date]
-      );
-      
-      let expectedSalida = emp ? emp.hora_salida : '18:00:00';
-      if (overrides.length > 0) {
-        expectedSalida = overrides[0].new_hora_salida;
-      } else if (emp && emp.dias_laborables && emp.dias_laborables.trim().startsWith('{')) {
-        try {
-          const dayNames = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-          const dateObj = new Date(`${date}T12:00:00`);
-          const dayName = dayNames[dateObj.getDay()];
-          const parsed = JSON.parse(emp.dias_laborables);
-          const normalizedTarget = normalizeDayName(dayName);
-          const matchingKey = Object.keys(parsed).find(k => normalizeDayName(k) === normalizedTarget);
-          const daySched = matchingKey ? parsed[matchingKey] : null;
-          if (daySched && daySched.salida) {
-            expectedSalida = daySched.salida;
-          }
-        } catch(e) {}
-      }
-      
-      let extraMinutes = 0;
-      let outStatus = 'Normal';
-      if (expectedSalida) {
-        try {
-          const [expH, expM] = expectedSalida.split(':').map(Number);
-          const [actH, actM] = checkOutTime.split(':').map(Number);
-          
-          const scheduledMinutes = expH * 60 + expM;
-          const actualMinutes = actH * 60 + actM;
-          const diff = actualMinutes - scheduledMinutes;
-          
-          if (diff > 0) {
-            extraMinutes = diff;
-          } else if (diff < 0) {
-            outStatus = 'Salida Temprana';
-          }
-        } catch(e) {}
-      }
+      const normOut = String(checkOutTime).slice(0, 5);
+      const timestampStr = `${date} ${normOut}:00`;
 
       if (existingOut.length > 0) {
         await pool.query(
-          `UPDATE attendance 
-           SET timestamp = ?, status = ?, extra_minutes = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ? 
+          `UPDATE attendance
+           SET timestamp = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
            WHERE id = ?`,
-          [timestampStr, outStatus, extraMinutes, modifiedBy, reason, existingOut[0].id]
+          [timestampStr, modifiedBy, cleanReason, existingOut[0].id]
         );
       } else {
         const punchId = `MANUAL-OUT-${Date.now()}-${employeeId}-${date}`;
         await pool.query(
-          `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, extra_minutes, is_manual, modified_by, modified_at, modification_reason) 
-           VALUES (?, ?, 'Check-Out', NULL, NULL, 'Ajuste Manual por Administrador', ?, ?, ?, 1, ?, NOW(), ?)`,
-          [punchId, employeeId, timestampStr, outStatus, extraMinutes, modifiedBy, reason]
+          `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, lateness_minutes, extra_minutes, is_manual, modified_by, modified_at, modification_reason)
+           VALUES (?, ?, 'Check-Out', NULL, NULL, 'Ajuste Manual por Administrador', ?, 'Normal', 0, 0, 1, ?, NOW(), ?)`,
+          [punchId, employeeId, timestampStr, modifiedBy, cleanReason]
         );
       }
     }
 
-    // 4. Recálculo automático integral del día (Horas trabajadas, descansos, tardanzas, extras)
+    // 4. Recálculo automático integral del día usando PRIMERO como Entrada y ÚLTIMO como Salida
     const [finalPunches] = await pool.query(
-      "SELECT id, type, timestamp, status, lateness_minutes, extra_minutes FROM attendance WHERE employee_id = ? AND DATE(timestamp) = ? ORDER BY timestamp ASC",
-      [employeeId, date]
+      "SELECT id, type, timestamp, status, lateness_minutes, extra_minutes, modification_reason FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type IN ('Check-In','Check-Out') ORDER BY timestamp ASC",
+      [employeeId, String(employeeId), date]
     );
 
-    const checkInPunch = finalPunches.find(p => p.type === 'Check-In');
-    const checkOutPunch = [...finalPunches].reverse().find(p => p.type === 'Check-Out');
+    const checkInPunch = finalPunches.length > 0 ? finalPunches[0] : null;
+    const checkOutPunch = finalPunches.length >= 2 ? finalPunches[finalPunches.length - 1] : null;
+
+    // Marcar cualquier ponche intermedio como 'Múltiples ponches' para no contaminar cálculos
+    if (finalPunches.length >= 3) {
+      const midIds = finalPunches.slice(1, finalPunches.length - 1).map(p => p.id);
+      if (midIds.length > 0) {
+        await pool.query(
+          "UPDATE attendance SET status = 'Múltiples ponches', lateness_minutes = 0, extra_minutes = 0 WHERE id IN (?)",
+          [midIds]
+        );
+      }
+    }
 
     let recalculatedSummary = {
       employeeId,
@@ -1641,108 +1762,81 @@ router.post('/adjust', async (req, res) => {
       workedMinutes: 0,
       workedHours: 0,
       breakMinutes: 0,
-      latenessMinutes: checkInPunch ? Number(checkInPunch.lateness_minutes || 0) : 0,
-      extraMinutes: checkOutPunch ? Number(checkOutPunch.extra_minutes || 0) : 0,
+      latenessMinutes: 0,
+      extraMinutes: 0,
+      hasMultiplePunches: finalPunches.length >= 3,
       status: 'Incompleto'
     };
 
-    if (checkInPunch && checkOutPunch) {
-      const inTime = new Date(checkInPunch.timestamp).getTime();
-      let outTime = new Date(checkOutPunch.timestamp).getTime();
-      
-      // Contemplar turnos nocturnos y jornadas que cruzan la medianoche
-      if (outTime < inTime) {
-        outTime += 24 * 60 * 60 * 1000;
-      }
+    if (checkInPunch) {
+      const metrics = computeShiftMetrics({
+        checkInTs: checkInPunch.timestamp,
+        checkOutTs: checkOutPunch ? checkOutPunch.timestamp : null,
+        entrada: sched.entrada,
+        salida: sched.salida,
+        tolerance: sched.tolerance,
+        isDayOff: sched.isDayOff
+      });
 
-      const grossMinutes = Math.max(0, Math.floor((outTime - inTime) / (1000 * 60)));
-      
-      // 1. Verificar si existen ponches intermedios de descanso o múltiples turnos en el día
-      let punchedBreakMins = 0;
-      const allIns = finalPunches.filter(p => p.type === 'Check-In').sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp));
-      const allOuts = finalPunches.filter(p => p.type === 'Check-Out').sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp));
-      
-      if (allIns.length > 1 && allOuts.length > 1) {
-        for (let i = 0; i < allOuts.length - 1; i++) {
-          const outT = new Date(allOuts[i].timestamp).getTime();
-          const nextInT = new Date(allIns[i + 1].timestamp).getTime();
-          if (nextInT > outT) {
-            punchedBreakMins += Math.round((nextInT - outT) / 60000);
-          }
-        }
-      }
-      
-      const breakPunches = finalPunches.filter(p => 
-        p.type && (p.type.toLowerCase().includes('descanso') || p.type.toLowerCase().includes('break') || p.type.toLowerCase().includes('almuerzo'))
-      );
-      if (breakPunches.length > 0) {
-        punchedBreakMins += breakPunches.reduce((acc, p) => acc + (Number(p.extra_minutes || p.lateness_minutes || 60)), 0);
-      }
-
-      let breakMins = 0;
-      if (punchedBreakMins > 0) {
-        // Si existen ponches de descanso, se utiliza el descanso ponchado para evitar descontarlo dos veces
-        breakMins = punchedBreakMins;
-      } else if (req.body.breakMinutes !== undefined || req.body.break_minutes !== undefined) {
-        breakMins = Math.max(0, Number(req.body.breakMinutes ?? req.body.break_minutes ?? 0));
-      } else {
-        // Descanso configurado para la jornada o empleado
+      if (checkInPunch && checkOutPunch) {
         let configuredBreak = 0;
-        let [empRow] = await pool.query('SELECT hora_entrada, hora_salida, dias_laborables FROM staff_records WHERE id = ?', [employeeId]);
-        if (empRow.length === 0) {
-          [empRow] = await pool.query('SELECT hora_entrada, hora_salida, dias_laborables FROM users WHERE id = ?', [employeeId]);
-        }
-        const empData = empRow[0] || {};
-        if (empData.hora_entrada && empData.hora_salida) {
-          const [h1, m1] = empData.hora_entrada.split(':').map(Number);
-          const [h2, m2] = empData.hora_salida.split(':').map(Number);
+        if (sched.entrada && sched.salida) {
+          const [h1, m1] = String(sched.entrada).split(':').map(Number);
+          const [h2, m2] = String(sched.salida).split(':').map(Number);
           let schedMins = (h2 * 60 + m2) - (h1 * 60 + m1);
           if (schedMins < 0) schedMins += 1440;
-          if (schedMins > 480) {
-            configuredBreak = schedMins - 480; // Diferencia respecto a jornada estándar de 8h (ej. 540-480 = 60 min)
-          }
+          if (schedMins > 480) configuredBreak = schedMins - 480;
         }
-        if (configuredBreak > 0) {
-          breakMins = grossMinutes > 300 ? configuredBreak : 0;
-        } else {
-          breakMins = grossMinutes > 300 ? 60 : 0;
-        }
-      }
+        const breakMins = req.body.breakMinutes !== undefined || req.body.break_minutes !== undefined
+          ? Math.max(0, Number(req.body.breakMinutes ?? req.body.break_minutes ?? 0))
+          : (metrics.grossMinutes > 300 ? (configuredBreak > 0 ? configuredBreak : 60) : 0);
 
-      const netMinutes = Math.max(0, grossMinutes - breakMins);
-      const netHours = parseFloat((netMinutes / 60).toFixed(2));
+        const netMinutes = Math.max(0, metrics.grossMinutes - breakMins);
+        const netHours = parseFloat((netMinutes / 60).toFixed(2));
+        const recalcSuffix = `[Recalculado: ${netHours} hrs netas, descanso: ${breakMins} min, tardanza: ${metrics.netLatenessMins}m, extras: ${metrics.totalExtraMins}m]`;
 
-      let overallStatus = 'Normal';
-      if (checkInPunch.status === 'Tardanza') {
-        overallStatus = 'Tardanza';
-      } else if (checkOutPunch.status === 'Salida Temprana') {
-        overallStatus = 'Salida Temprana';
+        const inReason = `${stripRecalcTag(checkInPunch.modification_reason || cleanReason)} ${recalcSuffix}`.trim();
+        const outReason = `${stripRecalcTag(checkOutPunch.modification_reason || cleanReason)} ${recalcSuffix}`.trim();
+
+        // Persistir valores exactos en Check-In y Check-Out por separado
+        await pool.query(
+          "UPDATE attendance SET type = 'Check-In', status = ?, lateness_minutes = ?, extra_minutes = 0, modification_reason = ? WHERE id = ?",
+          [metrics.checkInStatus, metrics.netLatenessMins, inReason, checkInPunch.id]
+        );
+        await pool.query(
+          "UPDATE attendance SET type = 'Check-Out', status = ?, lateness_minutes = 0, extra_minutes = ?, modification_reason = ? WHERE id = ?",
+          [metrics.checkOutStatus, metrics.totalExtraMins, outReason, checkOutPunch.id]
+        );
+
+        recalculatedSummary = {
+          employeeId,
+          date,
+          hasCheckIn: true,
+          hasCheckOut: true,
+          grossMinutes: metrics.grossMinutes,
+          workedMinutes: netMinutes,
+          workedHours: netHours,
+          breakMinutes: breakMins,
+          latenessMinutes: metrics.netLatenessMins,
+          extraMinutes: metrics.totalExtraMins,
+          checkInStatus: metrics.checkInStatus,
+          checkOutStatus: metrics.checkOutStatus,
+          hasMultiplePunches: finalPunches.length >= 3,
+          status: metrics.overallStatus
+        };
       } else {
-        overallStatus = 'Completado';
+        await pool.query(
+          "UPDATE attendance SET type = 'Check-In', status = ?, lateness_minutes = ?, extra_minutes = 0 WHERE id = ?",
+          [metrics.checkInStatus, metrics.netLatenessMins, checkInPunch.id]
+        );
+        recalculatedSummary.latenessMinutes = metrics.netLatenessMins;
+        recalculatedSummary.checkInStatus = metrics.checkInStatus;
+        recalculatedSummary.status = metrics.checkInStatus;
       }
-
-      recalculatedSummary = {
-        employeeId,
-        date,
-        hasCheckIn: true,
-        hasCheckOut: true,
-        grossMinutes,
-        workedMinutes: netMinutes,
-        workedHours: netHours,
-        breakMinutes: breakMins,
-        latenessMinutes: checkInPunch.lateness_minutes || 0,
-        extraMinutes: checkOutPunch.extra_minutes || 0,
-        status: overallStatus
-      };
-
-      await pool.query(
-        "UPDATE attendance SET status = ?, modification_reason = CONCAT(COALESCE(modification_reason, ''), ' [Recalculado: ', ?, ' hrs netas, descanso: ', ?, ' min]') WHERE id IN (?, ?)",
-        [overallStatus, netHours, breakMins, checkInPunch.id, checkOutPunch.id]
-      );
     }
 
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: 'Registro de asistencia regularizado y recalculado con éxito.',
       summary: recalculatedSummary
     });
