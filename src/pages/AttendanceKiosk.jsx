@@ -51,6 +51,7 @@ const AttendanceKiosk = () => {
   const [expandedDiscountConcept, setExpandedDiscountConcept] = useState(null); // 'tardanzas' | 'ausencias' | 'servicios' | 'prestamos' | null
 
   const [punchType, setPunchType] = useState('Check-In'); // 'Check-In' o 'Check-Out'
+  const [lastPunchMultiple, setLastPunchMultiple] = useState(false);
   const [todayPunches, setTodayPunches] = useState([]);
   const [currentTime, setCurrentTime] = useState(new Date());
   
@@ -244,6 +245,10 @@ const AttendanceKiosk = () => {
 
       const res = await dataService.saveAttendancePunch(payload);
       if (res && res.success) {
+        if (res.type) {
+          setPunchType(res.type);
+        }
+        setLastPunchMultiple(Boolean(res.multiplePunches));
         setMatchingStatus('matched');
         setStatusMessage("Identidad verificada con éxito.");
         stopCamera();
@@ -359,6 +364,7 @@ const AttendanceKiosk = () => {
     stopCamera();
     setSelectedEmployee(null);
     setMatchingStatus('idle');
+    setLastPunchMultiple(false);
     setStep(1);
     // Reset commission & payslip mode
     setCommissionMode(false);
@@ -898,17 +904,10 @@ const AttendanceKiosk = () => {
                       onClick={async () => {
                         setSelectedEmployee(emp);
                         setCommissionMode(false);
+                        setLastPunchMultiple(false);
                         const empPunches = todayPunches.filter(p => String(p.employee_id) === String(emp.id));
-                        const lastPunch = empPunches[empPunches.length - 1];
-                        
-                        // Si no hay ponches previos hoy, el primer ponche SIEMPRE debe ser Entrada (Check-In).
-                        // Nunca auto-asignar Salida en el primer ponche por hora o turno de la tarde.
-                        // Si el último ponche registrado hoy fue Entrada, el siguiente es Salida (Check-Out).
-                        // Si el último ponche fue Salida, el siguiente vuelve a ser Entrada (Check-In).
-                        let nextType = 'Check-In';
-                        if (lastPunch && lastPunch.type === 'Check-In') {
-                          nextType = 'Check-Out';
-                        }
+                        // Regla autoritativa: 1er ponche del día SIEMPRE es Entrada; 2do+ SIEMPRE es Salida.
+                        const nextType = empPunches.length === 0 ? 'Check-In' : 'Check-Out';
                         setPunchType(nextType);
                         setStep(3);
                         setMatchingStatus('matching');
@@ -1134,44 +1133,40 @@ const AttendanceKiosk = () => {
               <span style={{ fontSize: '1rem', fontWeight: 900, color: '#fff', display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{selectedEmployee.nombre}</span>
             </div>
 
-            {/* Selector interactivo de Entrada / Salida ante ambigüedades */}
-            <div style={{
-              display: 'flex', gap: '0.35rem',
-              background: 'rgba(0,0,0,0.5)', padding: '4px',
-              borderRadius: '50px', border: '1px solid rgba(255,255,255,0.12)',
-              flexShrink: 0
-            }}>
-              <button
-                type="button"
-                onClick={() => setPunchType('Check-In')}
-                style={{
-                  background: punchType === 'Check-In' ? '#10b981' : 'transparent',
-                  color: punchType === 'Check-In' ? '#ffffff' : '#94a3b8',
-                  border: 'none', borderRadius: '50px',
-                  padding: '0.4rem 0.85rem',
-                  fontSize: '0.75rem', fontWeight: 900,
-                  cursor: 'pointer', transition: 'all 0.15s ease'
-                }}
-              >
-                ✅ Entrada
-              </button>
-              {todayPunches.some(p => String(p.employee_id) === String(selectedEmployee?.id) && p.type === 'Check-In') && (
-                <button
-                  type="button"
-                  onClick={() => setPunchType('Check-Out')}
-                  style={{
-                    background: punchType === 'Check-Out' ? '#f59e0b' : 'transparent',
-                    color: punchType === 'Check-Out' ? '#ffffff' : '#94a3b8',
-                    border: 'none', borderRadius: '50px',
-                    padding: '0.4rem 0.85rem',
-                    fontSize: '0.75rem', fontWeight: 900,
-                    cursor: 'pointer', transition: 'all 0.15s ease'
-                  }}
-                >
-                  🚪 Salida
-                </button>
-              )}
-            </div>
+            {/* Indicador autoritativo de Entrada / Salida (1er ponche = Entrada, 2do+ = Salida) */}
+            {(() => {
+              const hasPunchToday = todayPunches.some(p => String(p.employee_id) === String(selectedEmployee?.id));
+              return (
+                <div style={{
+                  display: 'flex', gap: '0.35rem',
+                  background: 'rgba(0,0,0,0.5)', padding: '4px',
+                  borderRadius: '50px', border: '1px solid rgba(255,255,255,0.12)',
+                  flexShrink: 0
+                }}>
+                  {!hasPunchToday ? (
+                    <div style={{
+                      background: '#10b981',
+                      color: '#ffffff',
+                      border: 'none', borderRadius: '50px',
+                      padding: '0.4rem 0.9rem',
+                      fontSize: '0.75rem', fontWeight: 900
+                    }}>
+                      ✅ Entrada
+                    </div>
+                  ) : (
+                    <div style={{
+                      background: '#f59e0b',
+                      color: '#ffffff',
+                      border: 'none', borderRadius: '50px',
+                      padding: '0.4rem 0.9rem',
+                      fontSize: '0.75rem', fontWeight: 900
+                    }}>
+                      🚪 Salida
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Camera frame */}
@@ -1344,10 +1339,15 @@ const AttendanceKiosk = () => {
           <h3 style={{ fontSize: '1.6rem', fontWeight: 900, marginBottom: '0.75rem', color: '#ffffff', letterSpacing: '-0.02em' }}>
             ¡Registro Exitoso!
           </h3>
-          <p style={{ fontSize: '0.92rem', color: '#a1a1aa', margin: '0 0 2.5rem 0', lineHeight: 1.5 }}>
+          <p style={{ fontSize: '0.92rem', color: '#a1a1aa', margin: lastPunchMultiple ? '0 0 1rem 0' : '0 0 2.5rem 0', lineHeight: 1.5 }}>
             Hola <strong style={{ color: '#ffffff' }}>{selectedEmployee.nombre}</strong>, tu registro de 
             <strong style={{ color: punchType === 'Check-In' ? '#10b981' : '#f59e0b' }}> {punchType === 'Check-In' ? 'Entrada' : 'Salida'}</strong> fue completado correctamente.
           </p>
+          {lastPunchMultiple && (
+            <p style={{ fontSize: '0.78rem', color: '#93c5fd', background: 'rgba(59,130,246,0.1)', border: '1px solid rgba(59,130,246,0.25)', borderRadius: '10px', padding: '0.6rem 0.9rem', margin: '0 0 2rem 0', lineHeight: 1.4 }}>
+              Múltiples ponches detectados hoy: se conserva tu primera entrada y esta salida como cierre de jornada.
+            </p>
+          )}
 
           <button
             onClick={handleCancelKiosk}
