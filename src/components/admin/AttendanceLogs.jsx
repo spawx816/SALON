@@ -110,6 +110,36 @@ const getDRDayOfWeek = (timestamp) => {
   }
 };
 
+// Resuelve ponches del día de forma cronológica:
+// 1er ponche = Entrada, último ponche = Salida (si hay >= 10 min de separación).
+// Los ponches intermedios se marcan con hasMultiplePunches = true.
+const resolveDayPunches = (dayLogs = []) => {
+  const real = (dayLogs || [])
+    .filter(l => l.type === 'Check-In' || l.type === 'Check-Out')
+    .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+
+  if (real.length === 0) {
+    return { checkIn: null, checkOut: null, hasMultiplePunches: false, punchCount: 0 };
+  }
+  if (real.length === 1) {
+    return {
+      checkIn: real[0].type === 'Check-In' ? real[0] : null,
+      checkOut: real[0].type === 'Check-Out' ? real[0] : null,
+      hasMultiplePunches: false,
+      punchCount: 1
+    };
+  }
+  const first = real[0];
+  const last = real[real.length - 1];
+  const spanMs = new Date(last.timestamp).getTime() - new Date(first.timestamp).getTime();
+  return {
+    checkIn: first,
+    checkOut: spanMs >= 10 * 60 * 1000 ? last : null,
+    hasMultiplePunches: real.length >= 3,
+    punchCount: real.length
+  };
+};
+
 const AttendanceLogs = () => {
   const { user: currentUser } = useAuth();
   const userRole = (currentUser?.role || currentUser?.role_name || '').toLowerCase();
@@ -366,16 +396,18 @@ const AttendanceLogs = () => {
       return;
     }
 
-    const currentUser = JSON.parse(localStorage.getItem('user'));
-    const creatorName = currentUser ? currentUser.nombre : 'Recepcionista';
+    const storedUser = (() => {
+      try { return JSON.parse(localStorage.getItem('salon_pro_user') || 'null'); } catch { return null; }
+    })();
+    const creatorName = currentUser?.nombre || currentUser?.name || storedUser?.nombre || 'Administrador';
 
     setLoading(true);
     try {
       const payload = {
         employeeId: selectedPendingRecord.employeeId,
         date: selectedPendingRecord.date,
-        checkInTime: selectedPendingRecord.incidentType === 'missing_all' || selectedPendingRecord.incidentType === 'missing_checkin' ? adjustForm.checkInTime : null,
-        checkOutTime: selectedPendingRecord.incidentType === 'missing_all' || selectedPendingRecord.incidentType === 'missing_checkout' ? adjustForm.checkOutTime : null,
+        checkInTime: adjustForm.checkInTime || null,
+        checkOutTime: adjustForm.checkOutTime || null,
         reason: adjustForm.reason,
         modifiedBy: creatorName
       };
@@ -383,9 +415,10 @@ const AttendanceLogs = () => {
       const res = await dataService.adjustAttendance(payload);
       if (res && res.success) {
         setIsAdjustModalOpen(false);
-        await loadPendingLogs();
-        await loadLogs();
-        await loadTodayLogs();
+        await Promise.all([loadPendingLogs(), loadLogs(), loadTodayLogs()]);
+        if (res.summary && res.summary.hasCheckIn && res.summary.hasCheckOut) {
+          alert(`Ajuste aplicado y recalculado:\n• Horas netas: ${res.summary.workedHours} h\n• Tardanza neta: ${res.summary.latenessMinutes} min\n• Extras: ${res.summary.extraMinutes} min`);
+        }
       } else {
         alert("Fallo al guardar ajuste: " + (res?.error || 'Error desconocido'));
       }
@@ -946,11 +979,8 @@ const AttendanceLogs = () => {
         isDayOff = (normDay === 'domingo');
       }
 
-      // Sort to reliably pick earliest check-in and latest check-out
-      const dayCheckIns = dayLogs.filter(l => l.type === 'Check-In').sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-      const dayCheckOuts = dayLogs.filter(l => l.type === 'Check-Out').sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-      const checkIn = dayCheckIns[0] || null;
-      const checkOut = dayCheckOuts[0] || null;
+      // Resolve punches chronologically: first = Check-In, last = Check-Out (handles multiple punches)
+      const { checkIn, checkOut, hasMultiplePunches, punchCount } = resolveDayPunches(dayLogs);
       const absentLog = dayLogs.find(l => l.type === 'Ausencia');
 
       let assignedScheduleStr = isDayOff ? 'Descanso' : (baseHoraEntrada && baseHoraSalida ? `${format12h(baseHoraEntrada)} - ${format12h(baseHoraSalida)}` : '08:00 - 17:00');
@@ -1213,6 +1243,8 @@ const AttendanceLogs = () => {
         workedMinutes: dayWorkedMins,
         status: dayStatus,
         statusType: dayStatusType,
+        hasMultiplePunches,
+        punchCount,
         isHoliday: Boolean(matchingHoliday),
         holidayName: matchingHoliday?.name || null
       });
@@ -1769,12 +1801,9 @@ const AttendanceLogs = () => {
       }
     }
 
-    // 1. Check today's logs (pick earliest checkin and latest checkout)
+    // 1. Check today's logs chronologically (first = entry, last = exit; handles multiple punches)
     const todayPunches = todayLogs.filter(log => String(log.employee_id) === String(emp.id));
-    const dayCheckIns = todayPunches.filter(l => l.type === 'Check-In').sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-    const dayCheckOuts = todayPunches.filter(l => l.type === 'Check-Out').sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-    const checkIn = dayCheckIns[0] || null;
-    const checkOut = dayCheckOuts[0] || null;
+    const { checkIn, checkOut, hasMultiplePunches, punchCount } = resolveDayPunches(todayPunches);
 
     if (checkIn) {
       let checkInExtraMinutes = 0;
@@ -1811,7 +1840,9 @@ const AttendanceLogs = () => {
         border: checkIn.status === 'Tardanza' ? '#fde68a' : '#bbf7d0',
         expectedEntrada: empDailyHoraEntrada,
         expectedSalida: empDailyHoraSalida,
-        checkInExtraMinutes
+        checkInExtraMinutes,
+        hasMultiplePunches,
+        punchCount
       };
     }
 
@@ -3932,20 +3963,40 @@ const AttendanceLogs = () => {
                               )}
                             </td>
                             <td style={{ padding: '0.85rem 1rem' }}>
-                              <span style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '0.35rem',
-                                padding: '0.25rem 0.65rem',
-                                borderRadius: '99px',
-                                fontSize: '0.75rem',
-                                fontWeight: 800,
-                                background: statusBg,
-                                color: statusColor
-                              }}>
-                                <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: dotColor }}></span>
-                                {day.status}
-                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                                <span style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '0.35rem',
+                                  padding: '0.25rem 0.65rem',
+                                  borderRadius: '99px',
+                                  fontSize: '0.75rem',
+                                  fontWeight: 800,
+                                  background: statusBg,
+                                  color: statusColor
+                                }}>
+                                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: dotColor }}></span>
+                                  {day.status}
+                                </span>
+                                {day.hasMultiplePunches && (
+                                  <span
+                                    title={`Se registraron ${day.punchCount} ponches ese día. Se tomó el primero como entrada y el último como salida.`}
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      padding: '0.2rem 0.5rem',
+                                      borderRadius: '99px',
+                                      fontSize: '0.68rem',
+                                      fontWeight: 800,
+                                      background: '#eef2ff',
+                                      color: '#4338ca',
+                                      border: '1px solid #c7d2fe'
+                                    }}
+                                  >
+                                    Múltiples ponches ({day.punchCount})
+                                  </span>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -5582,35 +5633,61 @@ const AttendanceLogs = () => {
               Ajuste manual para <strong>{selectedPendingRecord.employeeName}</strong> el <strong>{formatDRDate(selectedPendingRecord.date)}</strong>
             </p>
 
-            <form onSubmit={handleSaveAdjustment} style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <form onSubmit={handleSaveAdjustment} style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
               
-              {/* Check-In input */}
-              {(selectedPendingRecord.incidentType === 'missing_all' || selectedPendingRecord.incidentType === 'missing_checkin') && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                  <label style={{ fontSize: '0.75rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>Hora de Entrada (Check-In)</label>
-                  <input
-                    type="time"
-                    value={adjustForm.checkInTime}
-                    onChange={(e) => setAdjustForm(prev => ({ ...prev, checkInTime: e.target.value }))}
-                    required
-                    style={{ padding: '0.6rem 1rem', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem' }}
-                  />
+              {/* Helper rápido cuando olvidó ponchar entrada y el ponche de salida quedó registrado como entrada */}
+              {selectedPendingRecord.checkIn && !selectedPendingRecord.checkOut && (
+                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '0.65rem 0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#1e3a8a', fontWeight: 600 }}>
+                    ¿Olvidó ponchar la entrada y el ponche de las <strong>{selectedPendingRecord.checkIn.time.substring(0, 5)}</strong> era la salida?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAdjustForm(prev => ({
+                      ...prev,
+                      checkInTime: selectedPendingRecord.scheduledIn ? selectedPendingRecord.scheduledIn.substring(0, 5) : '09:00',
+                      checkOutTime: selectedPendingRecord.checkIn.time.substring(0, 5)
+                    }))}
+                    style={{ padding: '0.35rem 0.7rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '7px', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  >
+                    ⇄ Mover ponche a Salida
+                  </button>
                 </div>
               )}
 
-              {/* Check-Out input */}
-              {(selectedPendingRecord.incidentType === 'missing_all' || selectedPendingRecord.incidentType === 'missing_checkout') && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                  <label style={{ fontSize: '0.75rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>Hora de Salida (Check-Out)</label>
-                  <input
-                    type="time"
-                    value={adjustForm.checkOutTime}
-                    onChange={(e) => setAdjustForm(prev => ({ ...prev, checkOutTime: e.target.value }))}
-                    required
-                    style={{ padding: '0.6rem 1rem', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem' }}
-                  />
+              {/* Check-In input */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>Hora de Entrada (Check-In)</label>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 800, padding: '0.15rem 0.5rem', borderRadius: '99px', background: selectedPendingRecord.checkIn ? '#dcfce7' : '#fef3c7', color: selectedPendingRecord.checkIn ? '#166534' : '#92400e' }}>
+                    {selectedPendingRecord.checkIn ? 'Registrado' : 'Faltante'}
+                  </span>
                 </div>
-              )}
+                <input
+                  type="time"
+                  value={adjustForm.checkInTime}
+                  onChange={(e) => setAdjustForm(prev => ({ ...prev, checkInTime: e.target.value }))}
+                  required
+                  style={{ padding: '0.6rem 1rem', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem' }}
+                />
+              </div>
+
+              {/* Check-Out input */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>Hora de Salida (Check-Out)</label>
+                  <span style={{ fontSize: '0.68rem', fontWeight: 800, padding: '0.15rem 0.5rem', borderRadius: '99px', background: selectedPendingRecord.checkOut ? '#dcfce7' : '#fef3c7', color: selectedPendingRecord.checkOut ? '#166534' : '#92400e' }}>
+                    {selectedPendingRecord.checkOut ? 'Registrado' : 'Faltante'}
+                  </span>
+                </div>
+                <input
+                  type="time"
+                  value={adjustForm.checkOutTime}
+                  onChange={(e) => setAdjustForm(prev => ({ ...prev, checkOutTime: e.target.value }))}
+                  required
+                  style={{ padding: '0.6rem 1rem', border: '1px solid #cbd5e1', borderRadius: '8px', fontSize: '0.9rem' }}
+                />
+              </div>
 
               {/* Reason description */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>

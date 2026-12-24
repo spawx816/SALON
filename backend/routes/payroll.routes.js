@@ -1498,15 +1498,28 @@ function createPayrollRouter(pool) {
 
       let totalCalculatedAusencias = 0;
 
-      // 3.1 Procesar ponches reales por día (entradas, salidas, compensación neta, fin de semana y tolerancia)
+      // 3.1 Procesar ponches reales por día (entradas, salidas, múltiples ponches, compensación neta, fin de semana y tolerancia)
       Object.keys(punchesByDay).sort().forEach(dateStr => {
         const dayPunches = punchesByDay[dateStr];
-        const ins = dayPunches.filter(p => p.type === 'Check-In');
-        const outs = dayPunches.filter(p => p.type === 'Check-Out');
+        const realPunches = dayPunches
+          .filter(p => p.type === 'Check-In' || p.type === 'Check-Out')
+          .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
 
-        if (ins.length > 0) {
-          const checkIn = ins[0];
-          const checkOut = outs.length > 0 ? outs[outs.length - 1] : null;
+        let checkIn = null;
+        let checkOut = null;
+        if (realPunches.length === 1) {
+          if (realPunches[0].type === 'Check-In') checkIn = realPunches[0];
+        } else if (realPunches.length >= 2) {
+          // Regla de múltiples ponches: primero = entrada, último = salida (si hay >= 10 min de diferencia)
+          checkIn = realPunches[0];
+          const lastPunch = realPunches[realPunches.length - 1];
+          const spanMs = new Date(lastPunch.timestamp).getTime() - new Date(checkIn.timestamp).getTime();
+          if (spanMs >= 10 * 60 * 1000) {
+            checkOut = lastPunch;
+          }
+        }
+
+        if (checkIn) {
           const daySched = getScheduledDurationSecs(dateStr);
 
           // Si trabajó en día de descanso semanal: Pago al 100% en categoría Descanso (hora regular)
