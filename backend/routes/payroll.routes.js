@@ -1765,11 +1765,26 @@ function createPayrollRouter(pool) {
 
         periodHolidays.forEach(h => {
           const dayPunches = punchesByDate[h.holiday_date] || [];
-          const ins = dayPunches.filter(p => p.type === 'Check-In');
-          const outs = dayPunches.filter(p => p.type === 'Check-Out');
-          if (ins.length > 0) {
-            const inTime = new Date(ins[0].timestamp).getTime();
-            let outTime = outs.length > 0 ? new Date(outs[outs.length - 1].timestamp).getTime() : null;
+          const realPunches = dayPunches
+            .filter(p => p.type === 'Check-In' || p.type === 'Check-Out')
+            .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+
+          let checkIn = null;
+          let checkOut = null;
+          if (realPunches.length === 1) {
+            if (realPunches[0].type === 'Check-In') checkIn = realPunches[0];
+          } else if (realPunches.length >= 2) {
+            checkIn = realPunches[0];
+            const lastPunch = realPunches[realPunches.length - 1];
+            const spanMs = new Date(lastPunch.timestamp).getTime() - new Date(checkIn.timestamp).getTime();
+            if (spanMs >= 10 * 60 * 1000) {
+              checkOut = lastPunch;
+            }
+          }
+
+          if (checkIn) {
+            const inTime = new Date(checkIn.timestamp).getTime();
+            const outTime = checkOut ? new Date(checkOut.timestamp).getTime() : null;
             let workedHours = 0;
             if (outTime && outTime > inTime) {
               const mins = Math.floor((outTime - inTime) / 60000);

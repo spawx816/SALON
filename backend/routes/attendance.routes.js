@@ -32,7 +32,14 @@ function createAttendanceRouter(pool) {
   }
 
   function getDRClockInfo(timestamp) {
-    const d = timestamp instanceof Date ? timestamp : new Date(timestamp);
+    let d;
+    if (timestamp instanceof Date) {
+      d = timestamp;
+    } else if (typeof timestamp === 'string' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(timestamp.trim()) && !/(Z|[+-]\d{2}:?\d{2})$/i.test(timestamp.trim())) {
+      d = new Date(timestamp.trim().replace(' ', 'T') + '-04:00');
+    } else {
+      d = new Date(timestamp);
+    }
     const hour = parseInt(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santo_Domingo', hour: 'numeric', hourCycle: 'h23' }).format(d), 10);
     const minute = parseInt(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santo_Domingo', minute: 'numeric' }).format(d), 10);
     const dayOfWeek = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santo_Domingo', weekday: 'short' }).format(d);
@@ -715,8 +722,8 @@ function getDRDateString(date = new Date()) {
   return `${year}-${month}-${day}`;
 }
 
-function getDRTimestampString() {
-  const d = new Date();
+function getDRTimestampString(dateObj) {
+  const d = dateObj instanceof Date ? dateObj : new Date();
   const options = {
     timeZone: 'America/Santo_Domingo',
     year: 'numeric',
@@ -725,7 +732,7 @@ function getDRTimestampString() {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false
+    hourCycle: 'h23'
   };
   const formatter = new Intl.DateTimeFormat('en-US', options);
   const parts = formatter.formatToParts(d);
@@ -874,6 +881,8 @@ router.post('/punch', async (req, res) => {
 
     // Check if there is a temporary schedule override for this employee today
     const todayDateStr = getDRDateString();
+    const nowDateObj = new Date();
+    const nowTsStr = getDRTimestampString(nowDateObj);
 
     // Regla autoritativa en servidor para múltiples ponches:
     // 1. El primer ponche del día SIEMPRE es Check-In (Entrada).
@@ -968,96 +977,26 @@ router.post('/punch', async (req, res) => {
         const diffMs = now - expDate;
         latenessMinutes = Math.max(0, Math.floor(diffMs / (1000 * 60)));
       }
-    } else if (effectiveType === 'Check-Out' && effectiveHoraSalida) {
-      const now = new Date(nowDRString);
-      const [expH, expM, expS] = effectiveHoraSalida.split(':').map(Number);
-      const expDate = new Date(nowDRString);
-      expDate.setHours(expH, expM, expS || 0, 0);
+    } else if (effectiveType === 'Check-Out' && todayRealPunches.length > 0) {
+      // Paridad exacta con POST /adjust: recalcular jornada completa usando 1er ponche como Entrada
+      // y este ponche como Salida, actualizando la tardanza neta compensada en el Check-In inicial.
+      const firstPunch = todayRealPunches[0];
+      const sched = await resolveDailySchedule(pool, employeeId, todayDateStr);
+      const metrics = computeShiftMetrics({
+        checkInTs: firstPunch.timestamp,
+        checkOutTs: nowDateObj,
+        entrada: sched.entrada,
+        salida: sched.salida,
+        tolerance: sched.tolerance,
+        isDayOff: sched.isDayOff
+      });
+      status = metrics.checkOutStatus;
+      extraMinutes = metrics.totalExtraMins;
 
-      const isScheduledUntil9PM = (expH === 21 && expM === 0);
-
-      // Fetch today's FIRST check-in punch for this employee so multiple punches compare against real entry
-      const [checkins] = await pool.query(
-        `SELECT timestamp, lateness_minutes 
-         FROM attendance 
-         WHERE (employee_id = ? OR employee_id = ?)
-           AND type IN ('Check-In', 'Check-Out')
-           AND DATE(timestamp) = ? 
-         ORDER BY timestamp ASC 
-         LIMIT 1`,
-        [employeeId, String(employeeId), todayDateStr]
+      await pool.query(
+        "UPDATE attendance SET status = ?, lateness_minutes = ? WHERE id = ?",
+        [metrics.checkInStatus, metrics.netLatenessMins, firstPunch.id]
       );
-
-      let actualCheckinDate = null;
-      if (checkins.length > 0) {
-        const checkinDRString = new Date(checkins[0].timestamp).toLocaleString('en-US', { timeZone: 'America/Santo_Domingo' });
-        actualCheckinDate = new Date(checkinDRString);
-      } else {
-        // Ponche de salida sin entrada registrada hoy
-        status = 'Salida Sin Entrada';
-        console.warn(`⚠️ [ASISTENCIA]: Empleado ${employeeId} registró Salida sin ponche de Entrada previo hoy.`);
-      }
-
-      // Punto 2: Nueva regla de entradas anticipadas:
-      // Si llega > 15 min antes, se reconocen los minutos anticipados. Si llega <= 15 min antes, no se reconoce para pago.
-      let earlyExtraMinutes = 0;
-      if (effectiveHoraEntrada && actualCheckinDate) {
-        const [entH, entM, entS] = effectiveHoraEntrada.split(':').map(Number);
-        const scheduledEntryDate = new Date(nowDRString);
-        scheduledEntryDate.setHours(entH, entM, entS || 0, 0);
-        
-        const rawEarlyMs = scheduledEntryDate - actualCheckinDate;
-        const rawEarlyMins = Math.floor(rawEarlyMs / (1000 * 60));
-
-        if (rawEarlyMins > 15) {
-          earlyExtraMinutes = rawEarlyMins;
-        }
-      }
-
-      // salon closing cutoff (hora República Dominicana):
-      const dayOfWeek = now.getDay(); // 0: Sunday, 6: Saturday
-      const closingDate = new Date(nowDRString);
-      let hasClosingCutoff = false;
-
-      if (dayOfWeek === 6) { // Sábado
-        closingDate.setHours(18, 0, 0, 0); // 6:00 PM
-        hasClosingCutoff = true;
-      } else if (dayOfWeek === 0) { // Domingo
-        closingDate.setHours(17, 0, 0, 0); // 5:00 PM
-        hasClosingCutoff = true;
-      } else if (isScheduledUntil9PM || expH >= 20) { // Lunes a Viernes
-        closingDate.setHours(20, 0, 0, 0); // 8:00 PM
-        hasClosingCutoff = true;
-      }
-
-      const diffMs = now - expDate;
-      const extraFromSchedExit = Math.max(0, Math.floor(diffMs / (1000 * 60)));
-
-      // Retraso de llegada frente a la entrada asignada
-      let rawDelayMins = 0;
-      if (effectiveHoraEntrada && actualCheckinDate) {
-        const [entH, entM, entS] = effectiveHoraEntrada.split(':').map(Number);
-        const scheduledEntryDate = new Date(nowDRString);
-        scheduledEntryDate.setHours(entH, entM, entS || 0, 0);
-        rawDelayMins = Math.max(0, Math.floor((actualCheckinDate - scheduledEntryDate) / (1000 * 60)));
-      }
-
-      if (hasClosingCutoff && now >= closingDate) {
-        // Ponchó a la hora de cierre del salón o después (ej. sábado >= 6pm, domingo >= 5pm, semana >= 8pm)
-        status = 'Normal';
-        const extraAfterComp = Math.max(0, extraFromSchedExit - rawDelayMins);
-        extraMinutes = earlyExtraMinutes + extraAfterComp;
-      } else if (now >= expDate) {
-        // Hora de salida programada alcanzada o superada
-        status = 'Normal';
-        // Punto 1: Completar la jornada antes de generar extras a la salida
-        const extraAfterComp = Math.max(0, extraFromSchedExit - rawDelayMins);
-        extraMinutes = earlyExtraMinutes + extraAfterComp;
-      } else {
-        // Salió antes de la hora programada y antes del cierre oficial del salón (llegar temprano NO autoriza salida temprana)
-        status = 'Salida Temprana';
-        extraMinutes = earlyExtraMinutes;
-      }
     }
     
     const punchId = `PUNCH-${Date.now()}-${employeeId}`;
@@ -1071,7 +1010,7 @@ router.post('/punch', async (req, res) => {
     await pool.query(
       `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, lateness_minutes, extra_minutes) 
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [punchId, employeeId, effectiveType, photo || null, geolocation || null, deviceInfo || null, getDRTimestampString(), status, latenessMinutes, extraMinutes]
+      [punchId, employeeId, effectiveType, photo || null, geolocation || null, deviceInfo || null, nowTsStr, status, latenessMinutes, extraMinutes]
     );
     
     console.log(`[ATTENDANCE] Ponche registrado: ${effectiveType} (${status}) para ${emp.nombre} (${employeeId})${hasMultiplePunches ? ' [Múltiples ponches]' : ''}`);
@@ -1671,6 +1610,28 @@ router.post('/adjust', async (req, res) => {
 
     if (!employeeId || !date || !reason || !modifiedBy) {
       return res.status(400).json({ error: 'Faltan datos obligatorios (empleado, fecha, motivo o administrador).' });
+    }
+
+    if (checkInTime && checkOutTime) {
+      const timeRe = /^(\d{1,2}):(\d{2})(?::\d{2})?$/;
+      const mIn = String(checkInTime).trim().match(timeRe);
+      const mOut = String(checkOutTime).trim().match(timeRe);
+      if (!mIn || !mOut) {
+        return res.status(400).json({ error: 'Formato de hora inválido. Use HH:mm.' });
+      }
+      const inH = Number(mIn[1]), inM = Number(mIn[2]);
+      const outH = Number(mOut[1]), outM = Number(mOut[2]);
+      if (inH > 23 || inM > 59 || outH > 23 || outM > 59) {
+        return res.status(400).json({ error: 'Hora fuera de rango válido (00:00 - 23:59).' });
+      }
+      const inTotal = inH * 60 + inM;
+      const outTotal = outH * 60 + outM;
+      if (outTotal <= inTotal) {
+        return res.status(400).json({ error: 'La hora de salida debe ser posterior a la hora de entrada.' });
+      }
+      if (outTotal - inTotal < 10) {
+        return res.status(400).json({ error: 'La diferencia entre la hora de entrada y salida debe ser de al menos 10 minutos.' });
+      }
     }
 
     const cleanReason = stripRecalcTag(reason);

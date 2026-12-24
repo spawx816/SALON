@@ -396,6 +396,25 @@ const AttendanceLogs = () => {
       return;
     }
 
+    if (adjustForm.checkInTime && adjustForm.checkOutTime) {
+      const [inH, inM] = String(adjustForm.checkInTime).slice(0, 5).split(':').map(Number);
+      const [outH, outM] = String(adjustForm.checkOutTime).slice(0, 5).split(':').map(Number);
+      const inMins = inH * 60 + inM;
+      const outMins = outH * 60 + outM;
+      if (isNaN(inMins) || isNaN(outMins)) {
+        alert("Por favor introduce horas válidas de entrada y salida.");
+        return;
+      }
+      if (outMins <= inMins) {
+        alert("La hora de salida debe ser posterior a la hora de entrada.");
+        return;
+      }
+      if (outMins - inMins < 10) {
+        alert("Debe haber al menos 10 minutos entre la entrada y la salida.");
+        return;
+      }
+    }
+
     const storedUser = (() => {
       try { return JSON.parse(localStorage.getItem('salon_pro_user') || 'null'); } catch { return null; }
     })();
@@ -2313,6 +2332,11 @@ const AttendanceLogs = () => {
                       )}
                     </div>
                   )}
+                  {result.hasMultiplePunches && (
+                    <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#4338ca', background: '#eef2ff', border: '1px solid #c7d2fe', borderRadius: '8px', padding: '0.3rem 0.6rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', alignSelf: 'flex-start' }}>
+                      <span>🔄 Múltiples ponches ({result.punchCount}) · 1ra Entrada / Últ. Salida</span>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -2873,6 +2897,7 @@ const AttendanceLogs = () => {
                 <option value="Tardanza">Tardanza</option>
                 <option value="Ausente">Ausente</option>
                 <option value="Salida Temprana">Salida Temprana</option>
+                <option value="Múltiples ponches">Múltiples ponches</option>
               </select>
             </div>
           </div>
@@ -3123,6 +3148,11 @@ const AttendanceLogs = () => {
                                 badgeColor = '#991b1b';
                                 badgeBorder = '1px solid #fee2e2';
                                 badgeText = 'Ausente';
+                              } else if (log.status === 'Múltiples ponches') {
+                                badgeBg = '#f3e8ff';
+                                badgeColor = '#6b21a8';
+                                badgeBorder = '1px solid #d8b4fe';
+                                badgeText = 'Múltiples ponches (Ignorado)';
                               } else if (isDayOff) {
                                 // Trabajo en día de descanso
                                 badgeBg = '#f5f3ff';
