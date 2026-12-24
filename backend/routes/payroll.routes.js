@@ -1,4 +1,8 @@
 const express = require('express');
+const {
+  syncDueInstallmentsToDiscounts,
+  applyPayrollApprovalToLoans
+} = require('../services/prestale/payrollIntegration');
 
 /**
  * Creates and configures the Express Router for Payroll & Regalías management.
@@ -548,6 +552,13 @@ function createPayrollRouter(pool) {
       }));
     }
 
+    // Sincronizar cuotas vencidas / del período de Préstale hacia employee_discounts sin duplicar
+    try {
+      await syncDueInstallmentsToDiscounts(pool, startDate, endDate);
+    } catch (loanSyncErr) {
+      console.warn('[PRESTALE DRAFT SYNC WARN]:', loanSyncErr.message);
+    }
+
     const batchContext = await preloadPayrollBatchContext(pool, startDate, endDate);
     let sumTotalIngresos = 0;
     let sumTotalDescuentos = 0;
@@ -869,6 +880,11 @@ function createPayrollRouter(pool) {
       }
 
       const emp = staffRows[0];
+      try {
+        await syncDueInstallmentsToDiscounts(pool, startDate, endDate, [emp.id]);
+      } catch (loanSyncErr) {
+        console.warn('[PRESTALE SLIP SYNC WARN]:', loanSyncErr.message);
+      }
       const cfg = await getCalculationSettings(pool);
       const computed = await calculateEmployeePayrollValues(pool, emp, startDate, endDate, cfg);
 
@@ -2032,6 +2048,13 @@ function createPayrollRouter(pool) {
       let sumTotalNeto = 0;
       const generatedItems = [];
 
+      // Sincronizar cuotas vencidas / del período de Préstale hacia employee_discounts (idempotente)
+      try {
+        await syncDueInstallmentsToDiscounts(conn, start_date, end_date);
+      } catch (loanSyncErr) {
+        console.warn('[PRESTALE GENERATE SYNC WARN]:', loanSyncErr.message);
+      }
+
       // Pre-cargar configuración salarial, feriados, comisiones, descuentos, horario y ponches una sola vez para todo el lote
       const batchContext = await preloadPayrollBatchContext(conn, start_date, end_date);
 
@@ -2531,6 +2554,18 @@ function createPayrollRouter(pool) {
         VALUES (?, 'ESTADO_NOMINA', 'En preparación', 'Aprobada', 'Aprobación Definitiva', 'Nómina aprobada e inmutable. Descuentos saldados y comisiones liquidadas.', ?)
       `, [payroll_id, approved_by]);
 
+      // D.1 Aplicar cobros de nómina hacia Préstale (cuotas, saldos, fondo y auditoría) dentro de la misma transacción ACID
+      let loanSync = null;
+      if (startDate && endDate && items.length > 0) {
+        loanSync = await applyPayrollApprovalToLoans(conn, {
+          payrollId: payroll_id,
+          startDate,
+          endDate,
+          items,
+          approvedBy: approved_by
+        });
+      }
+
       await conn.commit();
 
       // E. Sincronización automática e idempotente de nómina aprobada hacia Egresos (Flujo de efectivo)
@@ -2544,7 +2579,8 @@ function createPayrollRouter(pool) {
       res.json({
         success: true,
         message: 'Nómina aprobada exitosamente. Se han saldado los descuentos y liquidado las comisiones de los colaboradores para este período.',
-        expenseSync
+        expenseSync,
+        loanSync
       });
     } catch (err) {
       await conn.rollback();
@@ -2631,6 +2667,13 @@ function createPayrollRouter(pool) {
       let sumTotalDescuentos = 0;
       let sumTotalNeto = 0;
       const generatedItems = [];
+      // Sincronizar cuotas de Préstale del período hacia employee_discounts antes de recalcular
+      try {
+        await syncDueInstallmentsToDiscounts(conn, startDate, endDate);
+      } catch (loanSyncErr) {
+        console.warn('[PRESTALE REAL-SYNC WARN]:', loanSyncErr.message);
+      }
+
       // Pre-cargar configuración salarial, feriados, comisiones, descuentos, horario y ponches una sola vez para todo el lote
       const batchContext = await preloadPayrollBatchContext(conn, startDate, endDate);
 

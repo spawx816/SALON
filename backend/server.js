@@ -50,6 +50,7 @@ const { createSettingsRouter } = require('./routes/settings.routes');
 const { createAuthRouter } = require('./routes/auth.routes');
 const { createInvoicesRouter } = require('./routes/invoices.routes');
 const { createTestRouter } = require('./routes/test.routes');
+const { createPrestaleRouter } = require('./routes/prestale.routes');
 
 const app = express();
 app.set('trust proxy', true);
@@ -267,8 +268,8 @@ app.use(async (req, res, next) => {
     }
   }
 
-  // 5. Bloqueo adicional a clientes en RRHH y secuencias DGII
-  if ((reqPath.startsWith('/api/rrhh') || reqPath.startsWith('/api/dgii-sequences')) && (effectiveRole === 'client' || effectiveRole === 'cliente')) {
+  // 5. Bloqueo adicional a clientes en RRHH, Préstale y secuencias DGII
+  if ((reqPath.startsWith('/api/rrhh') || reqPath.startsWith('/api/prestale') || reqPath.startsWith('/api/dgii-sequences')) && (effectiveRole === 'client' || effectiveRole === 'cliente')) {
     return res.status(403).json({ error: 'Acceso estrictamente denegado: Esta operación requiere privilegios de administración del sistema.' });
   }
 
@@ -896,6 +897,7 @@ app.use('/api/settings', createSettingsRouter(pool));
 app.use('/api/marketing', createMarketingRouter(pool));
 app.use('/api/holidays', createHolidaysRouter(pool));
 app.use('/api/payroll', createPayrollRouter(pool));
+app.use('/api/prestale', createPrestaleRouter(pool));
 app.use('/api/services', createServicesRouter(pool));
 app.use('/api', createEmployeeSecurityRouter(pool));
 app.use('/api', createGiftsSurveysRouter(pool));

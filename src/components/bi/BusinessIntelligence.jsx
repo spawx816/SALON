@@ -2156,6 +2156,100 @@ export const BusinessIntelligence = ({ standalone = true }) => {
             </div>
           </div>
 
+          {/* Resumen Financiero Separado: Cartera Préstale (no contamina gastos 606) */}
+          {reportData?.prestale_summary && (
+            Number(reportData.prestale_summary.disbursed || 0) > 0 ||
+            Number(reportData.prestale_summary.capital_recovered || 0) > 0 ||
+            Number(reportData.prestale_summary.interest_income || 0) > 0 ||
+            Number(reportData.prestale_summary.active_capital_receivable || 0) > 0
+          ) && (
+            <div
+              data-testid="cash-flow-prestale-summary"
+              style={{
+                background: '#ffffff',
+                borderRadius: '1.25rem',
+                padding: '1.5rem 1.75rem',
+                border: '1px solid #dbeafe',
+                boxShadow: '0 2px 6px rgba(29,78,216,0.05)',
+                marginBottom: '1.5rem'
+              }}
+            >
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.75rem',
+                marginBottom: '1rem'
+              }}>
+                <div>
+                  <h4 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 800, color: '#0f172a' }}>
+                    Cartera Préstale · Flujo financiero (separado de gastos 606)
+                  </h4>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.78rem', color: '#64748b' }}>
+                    El capital desembolsado/recuperado es cuenta por cobrar y los intereses son ingreso financiero; no se mezclan con egresos operativos ni compras 606.
+                  </p>
+                </div>
+                <span style={{
+                  padding: '0.3rem 0.75rem',
+                  borderRadius: '9999px',
+                  background: '#eff6ff',
+                  border: '1px solid #bfdbfe',
+                  color: '#1d4ed8',
+                  fontSize: '0.75rem',
+                  fontWeight: 700
+                }}>
+                  {reportData.prestale_summary.active_loans_count || 0} préstamo(s) activo(s)
+                </span>
+              </div>
+
+              <div style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                gap: '0.85rem'
+              }}>
+                {[
+                  {
+                    label: 'Capital desembolsado',
+                    value: Number(reportData.prestale_summary.disbursed || 0),
+                    sub: 'Salida financiera en el período',
+                    color: '#1e3a8a',
+                    bg: '#f8fafc'
+                  },
+                  {
+                    label: 'Capital recuperado',
+                    value: Number(reportData.prestale_summary.capital_recovered || 0),
+                    sub: 'Retornado al fondo en el período',
+                    color: '#047857',
+                    bg: '#ecfdf5'
+                  },
+                  {
+                    label: 'Ingresos por intereses',
+                    value: Number(reportData.prestale_summary.interest_income || 0),
+                    sub: 'Ingreso financiero cobrado',
+                    color: '#0f766e',
+                    bg: '#f0fdfa'
+                  },
+                  {
+                    label: 'Cartera activa por cobrar',
+                    value: Number(reportData.prestale_summary.active_capital_receivable || 0),
+                    sub: `Interés por devengar: RD$ ${Number(reportData.prestale_summary.active_interest_pending || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+                    color: '#1d4ed8',
+                    bg: '#eff6ff'
+                  }
+                ].map((m) => (
+                  <div key={m.label} style={{ background: m.bg, borderRadius: '0.9rem', padding: '0.95rem 1.1rem', border: '1px solid rgba(15,23,42,0.06)' }}>
+                    <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.3px' }}>{m.label}</div>
+                    <div style={{ fontSize: '1.25rem', fontWeight: 900, color: m.color, marginTop: '0.25rem' }}>
+                      RD$ {m.value.toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '0.2rem' }}>{m.sub}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Panel de Conciliación Financiera y Auditoría de Fuentes */}
           {reportData?.reconciliation_meta && (
             <div

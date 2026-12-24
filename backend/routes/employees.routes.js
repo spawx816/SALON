@@ -1,4 +1,5 @@
 const express = require('express');
+const { handleEmployeeStatusChangeForLoans } = require('../services/prestale/payrollIntegration');
 
 /**
  * Employees and RRHH Staff Router
@@ -341,6 +342,18 @@ function createEmployeesRouter(pool) {
 
       // Sincronizar automáticamente hacia sesiones vinculadas por staff_id
       await syncStaffToUser({ ...req.body, id, status: cleanStatus }, oldRecord);
+
+      // Suspensión / reactivación automática de cuotas de Préstale según estado laboral
+      try {
+        await handleEmployeeStatusChangeForLoans(pool, {
+          employeeId: parseInt(id, 10),
+          oldStatus: oldRecord.status,
+          newStatus: cleanStatus,
+          actorName: req.authUser?.nombre || 'RRHH'
+        });
+      } catch (loanStatusErr) {
+        console.warn('[PRESTALE STATUS SYNC WARN]:', loanStatusErr.message);
+      }
 
       res.json({ success: true, message: 'Ficha actualizada correctamente' });
     } catch (err) {

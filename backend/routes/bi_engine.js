@@ -5290,6 +5290,62 @@ async function handleBIReport(pool, params) {
         ? (n || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
         : (n || 0).toLocaleString('es-DO');
 
+      // Cartera Préstale: resumen financiero separado (NO contamina gastos operativos ni 606)
+      let prestaleSummary = {
+        disbursed: 0,
+        capital_recovered: 0,
+        interest_income: 0,
+        active_capital_receivable: 0,
+        active_interest_pending: 0,
+        active_loans_count: 0
+      };
+      try {
+        const salonLoanWhere = salonId !== 'all' ? 'AND salon_id = ?' : '';
+        const salonLoanJoinWhere = salonId !== 'all' ? 'AND l.salon_id = ?' : '';
+        const [[disbRow], [payRow], [actRow]] = await Promise.all([
+          pool.query(
+            `SELECT COALESCE(SUM(COALESCE(transfer_amount, approved_amount, requested_amount)), 0) as disbursed
+             FROM loans
+             WHERE company_id = 1
+               AND transfer_date BETWEEN ? AND ?
+               AND status IN ('ACTIVE', 'LIQUIDATED')
+               ${salonLoanWhere}`,
+            salonId !== 'all' ? [start, end, salonId] : [start, end]
+          ),
+          pool.query(
+            `SELECT COALESCE(SUM(lp.capital_applied), 0) as capital_recovered,
+                    COALESCE(SUM(lp.interest_applied), 0) as interest_income
+             FROM loan_payments lp
+             JOIN loans l ON lp.loan_id = l.id
+             WHERE l.company_id = 1
+               AND lp.is_reversed = 0
+               AND lp.payment_date BETWEEN ? AND ?
+               ${salonLoanJoinWhere}`,
+            salonId !== 'all' ? [start, end, salonId] : [start, end]
+          ),
+          pool.query(
+            `SELECT COUNT(*) as active_loans_count,
+                    COALESCE(SUM(capital_balance), 0) as active_capital_receivable,
+                    COALESCE(SUM(interest_balance), 0) as active_interest_pending
+             FROM loans
+             WHERE company_id = 1
+               AND status = 'ACTIVE'
+               ${salonLoanWhere}`,
+            salonId !== 'all' ? [salonId] : []
+          )
+        ]);
+        prestaleSummary = {
+          disbursed: Number(disbRow[0]?.disbursed || 0),
+          capital_recovered: Number(payRow[0]?.capital_recovered || 0),
+          interest_income: Number(payRow[0]?.interest_income || 0),
+          active_capital_receivable: Number(actRow[0]?.active_capital_receivable || 0),
+          active_interest_pending: Number(actRow[0]?.active_interest_pending || 0),
+          active_loans_count: Number(actRow[0]?.active_loans_count || 0)
+        };
+      } catch (prestaleBiErr) {
+        // Si las tablas loan_* aún no existen, mantener resumen en cero sin afectar flujo de efectivo
+      }
+
       return {
         title: 'Flujo de efectivo',
         categoryName: 'Productividad y rentabilidad',
@@ -5298,6 +5354,7 @@ async function handleBIReport(pool, params) {
         warning: coverageWarning,
         sources_status: sourcesStatus,
         loans_detail: loansDetail,
+        prestale_summary: prestaleSummary,
         reconciliation_meta: {
           reconciled_606_count: reconciled606Count,
           reconciled_606_amount: reconciled606Amount,

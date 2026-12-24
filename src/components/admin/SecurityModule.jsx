@@ -423,6 +423,20 @@ export default function SecurityModule() {
       ]
     },
     {
+      group: 'Préstale (Préstamos y Fondo)',
+      perms: [
+        { key: 'loans_view', label: 'Ver módulo Préstale y resumen' },
+        { key: 'loans_request', label: 'Crear solicitudes manuales' },
+        { key: 'loans_approve', label: 'Evaluar, aprobar y rechazar solicitudes' },
+        { key: 'loans_disburse', label: 'Confirmar transferencias de desembolso' },
+        { key: 'loans_pay', label: 'Registrar abonos y liquidaciones' },
+        { key: 'loans_reverse', label: 'Revertir pagos con auditoría' },
+        { key: 'loans_configure', label: 'Gestionar políticas, plantillas y fondo' },
+        { key: 'loans_audit', label: 'Ver bitácora de auditoría de préstamos' },
+        { key: 'loans_export', label: 'Exportar reportes y expedientes' }
+      ]
+    },
+    {
       group: 'Administración y Seguridad del Sistema',
       perms: [
         { key: 'view_analytics', label: 'Inteligencia de Negocios (BI)' },
