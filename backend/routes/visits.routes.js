@@ -792,7 +792,7 @@ function createVisitsRouter(pool, deps = {}) {
           const [pastPromoVisits] = await pool.query(
             `SELECT id FROM visits 
              WHERE client_id = ? 
-               AND status != 'Anulado' 
+               AND status NOT IN ('Anulado', 'Cancelado', 'Cancelada') 
                AND (
                  items_detail LIKE '%Regalo Plan Beauty%' 
                  OR items_detail LIKE '%plan-beauty-promo%' 
@@ -1260,30 +1260,132 @@ function createVisitsRouter(pool, deps = {}) {
     }
   }
 
-  // Delete pending ticket / visit
+  // Cancel pending ticket / visit (soft-cancel with audit trail for BI "Tickets cancelados")
   const handleDeleteVisit = async (req, res) => {
     try {
       const { id } = req.params;
-      await pool.query('DELETE FROM visits WHERE id = ? AND status = "Pendiente"', [id]);
-      res.json({ success: true, message: 'Ticket descartado exitosamente' });
+      const actorName = String(
+        req.user?.nombre || req.user?.name || req.body?.cancelled_by || req.query?.cancelled_by || 'Recepción'
+      ).trim().slice(0, 100);
+      const actorId = req.user?.id ? String(req.user.id).slice(0, 50) : null;
+      const reason = String(
+        req.body?.reason || req.query?.reason || 'Cancelado en lobby antes de facturar'
+      ).trim().slice(0, 255);
+
+      const [existing] = await pool.query(
+        "SELECT id, ticket_number, client_name, salon_id, total, draft_data FROM visits WHERE id = ? AND status = 'Pendiente'",
+        [id]
+      );
+      if (existing.length === 0) {
+        return res.json({ success: true, message: 'Ticket descartado exitosamente', alreadyHandled: true });
+      }
+      const ticket = existing[0];
+
+      let estimatedTotal = Number(ticket.total || 0);
+      if (estimatedTotal <= 0 && ticket.draft_data) {
+        try {
+          const parsed = typeof ticket.draft_data === 'string' ? JSON.parse(ticket.draft_data) : ticket.draft_data;
+          const items = Array.isArray(parsed?.lineItems)
+            ? parsed.lineItems
+            : (Array.isArray(parsed?.items) ? parsed.items : (Array.isArray(parsed) ? parsed : []));
+          estimatedTotal = items.reduce((sum, it) => {
+            const qty = Number(it?.quantity ?? it?.qty ?? 1) || 1;
+            const price = Number(it?.price ?? it?.precio ?? it?.unit_price ?? 0) || 0;
+            const disc = Number(it?.discount ?? it?.descuento ?? 0) || 0;
+            return sum + Math.max(0, price * qty - disc);
+          }, 0);
+        } catch (_) {
+          estimatedTotal = 0;
+        }
+      }
+
+      await pool.query(
+        `UPDATE visits
+         SET status = 'Cancelado',
+             voided_by = ?,
+             voided_at = NOW(),
+             void_reason = ?,
+             total = CASE WHEN COALESCE(total, 0) > 0 THEN total ELSE ? END
+         WHERE id = ? AND status = 'Pendiente'`,
+        [actorName, reason, estimatedTotal, id]
+      );
+
+      try {
+        await pool.query(
+          `INSERT INTO audit_logs (entity_type, entity_id, action, user_id, user_name, reason, metadata, created_at)
+           VALUES ('ticket', ?, 'CANCELAR_TICKET', ?, ?, ?, ?, NOW())`,
+          [
+            id,
+            actorId,
+            actorName,
+            reason,
+            JSON.stringify({
+              ticket_number: ticket.ticket_number,
+              client_name: ticket.client_name,
+              salon_id: ticket.salon_id,
+              estimated_total: estimatedTotal
+            })
+          ]
+        );
+      } catch (auditErr) {
+        console.warn('[AUDIT CANCELAR_TICKET WARN]:', auditErr.message);
+      }
+
+      res.json({ success: true, message: 'Ticket cancelado exitosamente', cancelled_by: actorName });
     } catch (err) {
-      console.error('[API DELETE VISIT ERROR]:', err);
+      console.error('[API CANCEL VISIT ERROR]:', err);
       res.status(500).json({ error: err.message });
     }
   };
 
-  // Delete all pending tickets / visits
+  // Cancel all pending tickets / visits (soft-cancel with audit trail)
   const handleClearAllPendingVisits = async (req, res) => {
     try {
       const salonId = req.query.salon_id || req.body?.salon_id;
-      let query = 'DELETE FROM visits WHERE status = "Pendiente"';
-      const params = [];
+      const actorName = String(
+        req.user?.nombre || req.user?.name || req.body?.cancelled_by || req.query?.cancelled_by || 'Recepción'
+      ).trim().slice(0, 100);
+      const actorId = req.user?.id ? String(req.user.id).slice(0, 50) : null;
+      const reason = String(
+        req.body?.reason || req.query?.reason || 'Limpieza masiva de tickets pendientes en lobby'
+      ).trim().slice(0, 255);
+
+      let selectQuery = "SELECT id, ticket_number, salon_id FROM visits WHERE status = 'Pendiente'";
+      let updateQuery = "UPDATE visits SET status = 'Cancelado', voided_by = ?, voided_at = NOW(), void_reason = ? WHERE status = 'Pendiente'";
+      const selectParams = [];
+      const updateParams = [actorName, reason];
       if (salonId && salonId !== 'all') {
-        query += ' AND salon_id = ?';
-        params.push(salonId);
+        selectQuery += ' AND salon_id = ?';
+        updateQuery += ' AND salon_id = ?';
+        selectParams.push(salonId);
+        updateParams.push(salonId);
       }
-      const [result] = await pool.query(query, params);
-      res.json({ success: true, message: 'Todos los tickets pendientes fueron eliminados', affectedRows: result.affectedRows });
+
+      const [pendingRows] = await pool.query(selectQuery, selectParams);
+      const [result] = await pool.query(updateQuery, updateParams);
+
+      if (result.affectedRows > 0) {
+        try {
+          await pool.query(
+            `INSERT INTO audit_logs (entity_type, entity_id, action, user_id, user_name, reason, metadata, created_at)
+             VALUES ('ticket', ?, 'CANCELAR_TICKETS_MASIVO', ?, ?, ?, ?, NOW())`,
+            [
+              String(salonId || 'all'),
+              actorId,
+              actorName,
+              reason,
+              JSON.stringify({
+                count: result.affectedRows,
+                tickets: pendingRows.slice(0, 100).map(t => ({ id: t.id, ticket_number: t.ticket_number, salon_id: t.salon_id }))
+              })
+            ]
+          );
+        } catch (auditErr) {
+          console.warn('[AUDIT CANCELAR_TICKETS_MASIVO WARN]:', auditErr.message);
+        }
+      }
+
+      res.json({ success: true, message: 'Todos los tickets pendientes fueron cancelados', affectedRows: result.affectedRows, cancelled_by: actorName });
     } catch (err) {
       console.error('[API CLEAR ALL PENDING VISITS ERROR]:', err);
       res.status(500).json({ error: err.message });
@@ -1496,7 +1598,7 @@ function createVisitsRouter(pool, deps = {}) {
       const selectCols = full
         ? 'v.*, s.name as salon_name, s.address as salon_address'
         : `${VISIT_LIGHT_COLUMNS}, s.name as salon_name, s.address as salon_address`;
-      const [rows] = await pool.query(`SELECT ${selectCols} FROM visits v LEFT JOIN salons s ON v.salon_id = s.id ORDER BY v.visited_at DESC`);
+      const [rows] = await pool.query(`SELECT ${selectCols} FROM visits v LEFT JOIN salons s ON v.salon_id = s.id WHERE v.status NOT IN ('Cancelado', 'Cancelada') ORDER BY v.visited_at DESC`);
       res.json(rows);
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -1527,7 +1629,7 @@ function createVisitsRouter(pool, deps = {}) {
       const effectiveLimit = isAllLimit ? 10000 : (allowedLimits.includes(parsedLimit) ? parsedLimit : 25);
       const offset = isAllLimit ? 0 : (pageNum - 1) * effectiveLimit;
 
-      const whereClauses = ['1=1'];
+      const whereClauses = ["v.status NOT IN ('Cancelado', 'Cancelada')"];
       const params = [];
 
       // Payments table matching filters
@@ -1859,7 +1961,7 @@ function createVisitsRouter(pool, deps = {}) {
           COALESCE(SUM(CASE WHEN v.metodo_pago LIKE '%Transferencia%' AND v.status != 'Anulado' AND (v.ncf IS NULL OR TRIM(v.ncf) = '' OR v.ncf = 'NONE') THEN 1 ELSE 0 END), 0) as transferencia_vigente_sin_comprobante,
           COALESCE(SUM(CASE WHEN v.metodo_pago LIKE '%Transferencia%' AND v.status = 'Anulado' THEN 1 ELSE 0 END), 0) as transferencia_anuladas
         FROM visits v
-        WHERE 1=1 ${dateCondition} ${salonCondition}
+        WHERE v.status NOT IN ('Cancelado', 'Cancelada', 'Pendiente') ${dateCondition} ${salonCondition}
       `, params);
 
       const r = rows[0];
@@ -1910,11 +2012,14 @@ function createVisitsRouter(pool, deps = {}) {
          FROM visits v 
          LEFT JOIN salons s ON v.salon_id = s.id 
          LEFT JOIN clients c ON (v.client_id = c.id OR LOWER(TRIM(v.client_name)) = LOWER(TRIM(c.nombre)))
-         WHERE v.client_id = ? 
-            OR LOWER(TRIM(v.client_name)) = LOWER(?) 
-            OR c.id = ? 
-            OR c.cedula = ?
-            OR v.client_name LIKE ?
+         WHERE v.status NOT IN ('Cancelado', 'Cancelada')
+           AND (
+             v.client_id = ? 
+             OR LOWER(TRIM(v.client_name)) = LOWER(?) 
+             OR c.id = ? 
+             OR c.cedula = ?
+             OR v.client_name LIKE ?
+           )
          ORDER BY v.visited_at DESC`,
         [target, target, target, target, `%${target}%`]
       );

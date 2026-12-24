@@ -176,7 +176,7 @@ async function handleBIReport(pool, params) {
           v.salon_id,
           COUNT(CASE WHEN v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente') AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '') THEN 1 END) as facturas_emitidas,
           COALESCE(SUM(CASE WHEN v.status NOT IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada', 'Pendiente') AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '') THEN v.total ELSE 0 END), 0) as facturacion_total,
-          COUNT(CASE WHEN v.status IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada') OR v.void_reason IS NOT NULL OR (v.ncf_nota_credito IS NOT NULL AND v.ncf_nota_credito != '') THEN 1 END) as facturas_anuladas
+          COUNT(CASE WHEN v.status IN ('Anulado', 'Anulada') OR (v.ncf_nota_credito IS NOT NULL AND v.ncf_nota_credito != '') THEN 1 END) as facturas_anuladas
         FROM visits v
         LEFT JOIN salons s ON v.salon_id = s.id
         WHERE v.visited_at >= ? AND v.visited_at <= ?
@@ -793,18 +793,16 @@ async function handleBIReport(pool, params) {
           COALESCE(v.voided_at, v.visited_at) as fecha,
           COALESCE(v.client_name, cl.nombre, 'Cliente General') as cliente,
           COALESCE(s.name, 'San Vicente') as sucursal,
-          COALESCE(v.void_reason, 'Cancelado en recepción antes de cobro') as motivo,
-          COALESCE(v.voided_by, 'Recepción') as usuario,
+          COALESCE(v.void_reason, 'Cancelado en lobby antes de facturar') as motivo,
+          COALESCE(NULLIF(TRIM(v.voided_by), ''), 'Recepción') as usuario,
           COALESCE(v.total, 0) as monto
         FROM visits v
         LEFT JOIN clients cl ON v.client_id = cl.id
         LEFT JOIN salons s ON (COALESCE(v.salon_id, cl.salon_id, 1) = s.id)
-        WHERE v.visited_at >= ? AND v.visited_at <= ?
-          AND (v.status IN ('Anulado', 'Anulada', 'Cancelado', 'Cancelada') OR v.void_reason IS NOT NULL)
-          AND (v.ncf IS NULL OR v.ncf = '')
-          AND (v.ncf_nota_credito IS NULL OR v.ncf_nota_credito = '')
+        WHERE COALESCE(v.voided_at, v.visited_at) >= ? AND COALESCE(v.voided_at, v.visited_at) <= ?
+          AND v.status IN ('Cancelado', 'Cancelada')
           ${salonFilterVis}
-        ORDER BY v.visited_at DESC
+        ORDER BY COALESCE(v.voided_at, v.visited_at) DESC
       `, visParams);
 
       const totalCancelledMonto = cancelRows.reduce((sum, r) => sum + Number(r.monto || 0), 0);
@@ -833,8 +831,8 @@ async function handleBIReport(pool, params) {
         title: 'Tickets cancelados',
         periodText: `${start} al ${end}`,
         kpis: [
-          { label: 'Tickets Cancelados', value: totalTickets.toString(), subtext: 'Sin NCF emitido (pre-facturación)', icon: 'alert', color: 'rose' },
-          { label: 'Monto Cancelado Total', value: `RD$ ${totalCancelledMonto.toLocaleString('es-DO')}`, subtext: 'Valor de servicios cancelados', icon: 'dollar', color: 'amber' },
+          { label: 'Tickets Cancelados', value: totalTickets.toString(), subtext: 'Descartados en lobby (sin facturar)', icon: 'alert', color: 'rose' },
+          { label: 'Monto Cancelado Total', value: `RD$ ${totalCancelledMonto.toLocaleString('es-DO')}`, subtext: 'Valor estimado de tickets cancelados', icon: 'dollar', color: 'amber' },
           { label: 'Sucursales con Cancelaciones', value: Object.keys(salonTotals).length.toString(), subtext: 'Puntos de venta', icon: 'tag', color: 'blue' }
         ],
         chart: {
@@ -861,7 +859,7 @@ async function handleBIReport(pool, params) {
           }))
         },
         table: {
-          title: 'Detalle de tickets cancelados antes de facturar',
+          title: 'Detalle de tickets cancelados en lobby',
           badgeText: totalTickets > 500 ? `Mostrando 500 de ${totalTickets} tickets` : `${totalTickets} tickets`,
           columns: [
             { key: 'fecha', label: 'Fecha' },
@@ -869,8 +867,8 @@ async function handleBIReport(pool, params) {
             { key: 'cliente', label: 'Cliente' },
             { key: 'sucursal', label: 'Sucursal' },
             { key: 'motivo', label: 'Motivo de Cancelación' },
-            { key: 'usuario', label: 'Usuario Responsable' },
-            { key: 'monto', label: 'Monto', isCurrency: true }
+            { key: 'usuario', label: 'Cancelado Por' },
+            { key: 'monto', label: 'Monto Estimado', isCurrency: true }
           ],
           rows: visibleRows.map(r => ({
             fecha: formatDO(r.fecha),
@@ -881,7 +879,7 @@ async function handleBIReport(pool, params) {
             usuario: r.usuario,
             monto: Number(r.monto || 0)
           })),
-          footerNote: 'Solo incluye tickets cancelados antes de emitir comprobante fiscal (sin NCF ni Nota de Crédito). Las facturas con NCF anuladas se muestran en «Facturas anuladas».'
+          footerNote: 'Solo incluye tickets descartados en el lobby antes de facturar y quién los canceló. Las facturas emitidas que fueron anuladas (con o sin NCF) se muestran en «Facturas anuladas».'
         }
       };
     } catch (e) {
@@ -2019,25 +2017,22 @@ async function handleBIReport(pool, params) {
       const [voidRows] = await pool.query(`
         SELECT
           v.id,
-          COALESCE(v.ncf, CONCAT('FAC-', v.id)) as ncf,
+          COALESCE(NULLIF(TRIM(v.ncf), ''), v.ticket_number, CONCAT('FAC-', v.id)) as ncf,
           COALESCE(NULLIF(v.ncf_nota_credito, ''), 'Sin NC') as ncf_nota_credito,
           COALESCE(v.nota_credito_fecha, v.voided_at, v.visited_at) as fecha,
           COALESCE(v.client_name, cl.nombre, 'Cliente General') as cliente,
           COALESCE(s.name, 'San Vicente') as sucursal,
-          COALESCE(v.nota_credito_motivo, v.void_reason, 'Anulación fiscal') as motivo,
+          COALESCE(v.nota_credito_motivo, v.void_reason, 'Anulación de factura') as motivo,
           COALESCE(v.voided_by, 'Administración') as anulado_por,
           COALESCE(v.total, 0) as monto
         FROM visits v
         LEFT JOIN clients cl ON v.client_id = cl.id
         LEFT JOIN salons s ON (COALESCE(v.salon_id, cl.salon_id, 1) = s.id)
         WHERE v.visited_at >= ? AND v.visited_at <= ?
+          AND v.status NOT IN ('Cancelado', 'Cancelada', 'Pendiente')
           AND (
             v.status IN ('Anulado', 'Anulada')
             OR LOWER(v.status) LIKE '%anul%'
-            OR (v.ncf_nota_credito IS NOT NULL AND v.ncf_nota_credito != '')
-          )
-          AND (
-            (v.ncf IS NOT NULL AND v.ncf != '')
             OR (v.ncf_nota_credito IS NOT NULL AND v.ncf_nota_credito != '')
           )
           ${salonFilterVis}
@@ -2051,15 +2046,15 @@ async function handleBIReport(pool, params) {
         title: 'Facturas anuladas',
         periodText: `${start} al ${end}`,
         kpis: [
-          { label: 'Facturas Anuladas', value: voidRows.length.toString(), subtext: 'Comprobantes fiscales con NCF / NC', icon: 'alert', color: 'rose' },
+          { label: 'Facturas Anuladas', value: voidRows.length.toString(), subtext: 'Facturas anuladas (con y sin NCF)', icon: 'alert', color: 'rose' },
           { label: 'Monto Total Anulado', value: `RD$ ${totalVoidMonto.toLocaleString('es-DO')}`, subtext: 'Monto revertido en caja', icon: 'dollar', color: 'amber' },
-          { label: 'Auditoría', value: '100% Trazable', subtext: 'Registrado con NCF y Nota de Crédito', icon: 'tag', color: 'blue' }
+          { label: 'Auditoría', value: '100% Trazable', subtext: 'Con motivo, usuario y NCF/NC cuando aplica', icon: 'tag', color: 'blue' }
         ],
         chart: {
           type: 'table_only'
         },
         table: {
-          title: 'Registro de facturas fiscales anuladas',
+          title: 'Registro de facturas anuladas',
           badgeText: voidRows.length > 500 ? `Mostrando 500 de ${voidRows.length} facturas` : `${voidRows.length} facturas`,
           columns: [
             { key: 'fecha', label: 'Fecha' },
@@ -2081,7 +2076,7 @@ async function handleBIReport(pool, params) {
             anulado_por: r.anulado_por,
             monto: Number(r.monto || 0)
           })),
-          footerNote: 'Solo incluye facturas emitidas con comprobante fiscal (NCF) o Nota de Crédito. Los tickets cancelados antes de facturar se muestran en «Tickets cancelados».'
+          footerNote: 'Incluye todas las facturas emitidas que fueron anuladas (con NCF, con Nota de Crédito y facturas sin NCF). Los tickets cancelados en el lobby antes de facturar se muestran en «Tickets cancelados».'
         }
       };
     } catch (e) {

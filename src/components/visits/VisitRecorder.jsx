@@ -1411,10 +1411,16 @@ const VisitRecorder = () => {
 
   const handleDiscardTicket = async (e, ticketId) => {
     if (e && e.stopPropagation) e.stopPropagation();
-    if (!window.confirm('¿Seguro que deseas descartar este ticket pendiente?')) return;
+    const reasonInput = window.prompt('¿Seguro que deseas cancelar este ticket pendiente del lobby?\n\nMotivo de cancelación:', 'Cancelado en recepción');
+    if (reasonInput === null) return;
+    const storedUser = (() => {
+      try { return JSON.parse(localStorage.getItem('salon_pro_user') || localStorage.getItem('user') || 'null'); } catch { return null; }
+    })();
+    const cancelledBy = currentUser?.nombre || currentUser?.name || storedUser?.nombre || storedUser?.name || 'Recepción';
+    const reason = reasonInput.trim() || 'Cancelado en lobby antes de facturar';
     setLoading(true);
     try {
-      await dataService.deletePendingTicket(ticketId);
+      await dataService.deletePendingTicket(ticketId, { cancelledBy, reason });
       if (selectedTicket?.id === ticketId) {
         setSelectedTicket(null);
         setLineItems([]);
@@ -1432,9 +1438,16 @@ const VisitRecorder = () => {
 
   const handleDiscardAllTickets = async () => {
     if (!window.confirm('⚠️ ¿Seguro que deseas eliminar TODOS los tickets pendientes de atención? Esta acción vaciará la lista por completo.')) return;
+    const storedUser = (() => {
+      try { return JSON.parse(localStorage.getItem('salon_pro_user') || localStorage.getItem('user') || 'null'); } catch { return null; }
+    })();
+    const cancelledBy = currentUser?.nombre || currentUser?.name || storedUser?.nombre || storedUser?.name || 'Recepción';
     setLoading(true);
     try {
-      await dataService.clearAllPendingTickets(selectedSalonId || 'all');
+      await dataService.clearAllPendingTickets(selectedSalonId || 'all', {
+        cancelledBy,
+        reason: 'Limpieza masiva de tickets pendientes en lobby'
+      });
       setSelectedTicket(null);
       setLineItems([]);
       setClientFound(null);

@@ -359,15 +359,29 @@ export const dataService = {
     }
   },
 
-  deletePendingTicket: async (ticketId) => {
+  deletePendingTicket: async (ticketId, options = {}) => {
     try {
-      let res = await fetch(`${API_URL}/visits/${ticketId}`, {
-        method: 'DELETE'
+      const { cancelledBy = '', reason = '' } = options || {};
+      const qs = new URLSearchParams();
+      if (cancelledBy) qs.set('cancelled_by', cancelledBy);
+      if (reason) qs.set('reason', reason);
+      const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+      const payload = {
+        ...(cancelledBy ? { cancelled_by: cancelledBy } : {}),
+        ...(reason ? { reason } : {})
+      };
+
+      let res = await fetch(`${API_URL}/visits/${ticketId}${queryStr}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
       });
       if (!res.ok) {
         // Fallback to POST /delete
         res = await fetch(`${API_URL}/visits/${ticketId}/delete`, {
-          method: 'POST'
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
         });
       }
       const text = await res.text();
@@ -387,16 +401,28 @@ export const dataService = {
     }
   },
 
-  clearAllPendingTickets: async (salonId = 'all') => {
+  clearAllPendingTickets: async (salonId = 'all', options = {}) => {
     try {
-      let res = await fetch(`${API_URL}/visits/pending/all?salon_id=${salonId}`, {
-        method: 'DELETE'
+      const { cancelledBy = '', reason = '' } = options || {};
+      const qs = new URLSearchParams({ salon_id: salonId });
+      if (cancelledBy) qs.set('cancelled_by', cancelledBy);
+      if (reason) qs.set('reason', reason);
+      const payload = {
+        salon_id: salonId,
+        ...(cancelledBy ? { cancelled_by: cancelledBy } : {}),
+        ...(reason ? { reason } : {})
+      };
+
+      let res = await fetch(`${API_URL}/visits/pending/all?${qs.toString()}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
       });
       if (!res.ok) {
         res = await fetch(`${API_URL}/visits/pending/clear-all`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ salon_id: salonId })
+          body: JSON.stringify(payload)
         });
       }
       const text = await res.text();

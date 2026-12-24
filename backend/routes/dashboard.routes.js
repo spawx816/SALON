@@ -25,7 +25,7 @@ function createDashboardRouter(pool) {
         [todayVisitsSalesRows]
       ] = await Promise.all([
         // 1. Visitas de hoy
-        pool.query('SELECT COUNT(*) as count FROM visits WHERE DATE(visited_at) = CURRENT_DATE()'),
+        pool.query("SELECT COUNT(*) as count FROM visits WHERE DATE(visited_at) = CURRENT_DATE() AND status NOT IN ('Cancelado', 'Cancelada')"),
         // 2. Clientes con contrato activo
         pool.query('SELECT COUNT(DISTINCT client_id) as count FROM contracts WHERE status IN ("Active", "Activo")'),
         // 3. Ingresos Mensuales Estimados (Suma de planes activos deduplicados por cliente)
@@ -56,6 +56,7 @@ function createDashboardRouter(pool) {
           SELECT DATE(visited_at) as date, COUNT(*) as count 
           FROM visits 
           WHERE visited_at >= DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)
+            AND status NOT IN ('Cancelado', 'Cancelada')
           GROUP BY DATE(visited_at)
           ORDER BY DATE(visited_at) ASC
         `),
@@ -65,7 +66,8 @@ function createDashboardRouter(pool) {
           FROM visits v 
           LEFT JOIN salons s ON v.salon_id = s.id 
           LEFT JOIN contracts c ON (v.client_id = c.client_id AND c.status IN ('Active', 'Activo'))
-          WHERE (
+          WHERE v.status NOT IN ('Cancelado', 'Cancelada')
+            AND (
             (v.client_id IS NOT NULL AND v.client_id != '' AND v.client_id != 'INVITADO' AND v.client_id != 'generico')
             AND (
               LOWER(COALESCE(v.metodo_pago, '')) LIKE '%plan%' 
@@ -93,7 +95,8 @@ function createDashboardRouter(pool) {
           FROM visits v
           LEFT JOIN clients cl ON (v.client_id = cl.id OR v.client_name = cl.nombre)
           LEFT JOIN contracts c ON (v.client_id = c.client_id AND c.status IN ('Active', 'Activo'))
-          WHERE (
+          WHERE v.status NOT IN ('Cancelado', 'Cancelada')
+            AND (
             DATE(v.visited_at) = CURRENT_DATE() 
             OR DATE(CONVERT_TZ(v.visited_at, '+00:00', '-04:00')) = DATE(CONVERT_TZ(NOW(), '+00:00', '-04:00'))
           )
