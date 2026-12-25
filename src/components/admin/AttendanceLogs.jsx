@@ -110,10 +110,28 @@ const getDRDayOfWeek = (timestamp) => {
   }
 };
 
+const isSinglePunchActuallyCheckOut = (timestamp, scheduledIn, scheduledOut) => {
+  if (!timestamp || !scheduledIn || !scheduledOut) return false;
+  const parseMins = (t) => {
+    const parts = String(t).trim().split(':').map(Number);
+    if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return null;
+    return parts[0] * 60 + parts[1];
+  };
+  const schedInMins = parseMins(scheduledIn);
+  const schedOutMins = parseMins(scheduledOut);
+  if (schedInMins === null || schedOutMins === null || schedOutMins <= schedInMins) return false;
+  const punchClockMins = getDRHour(timestamp) * 60 + getDRMinute(timestamp);
+  const shiftDuration = schedOutMins - schedInMins;
+  const minsAfterStart = punchClockMins - schedInMins;
+  if (minsAfterStart < Math.max(120, Math.floor(shiftDuration * 0.55))) return false;
+  return Math.abs(punchClockMins - schedOutMins) < Math.abs(punchClockMins - schedInMins);
+};
+
 // Resuelve ponches del día de forma cronológica:
 // 1er ponche = Entrada, último ponche = Salida (si hay >= 10 min de separación).
-// Los ponches intermedios se marcan con hasMultiplePunches = true.
-const resolveDayPunches = (dayLogs = []) => {
+// Si solo existe un ponche (o doble-tap < 10 min) y coincide con el cierre del turno asignado,
+// se clasifica como Salida (falta Entrada) para no mostrar una tardanza falsa.
+const resolveDayPunches = (dayLogs = [], scheduledIn = null, scheduledOut = null) => {
   const real = (dayLogs || [])
     .filter(l => l.type === 'Check-In' || l.type === 'Check-Out')
     .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
@@ -122,9 +140,11 @@ const resolveDayPunches = (dayLogs = []) => {
     return { checkIn: null, checkOut: null, hasMultiplePunches: false, punchCount: 0 };
   }
   if (real.length === 1) {
+    const p0 = real[0];
+    const treatAsOut = p0.type === 'Check-Out' || isSinglePunchActuallyCheckOut(p0.timestamp, scheduledIn, scheduledOut);
     return {
-      checkIn: real[0].type === 'Check-In' ? real[0] : null,
-      checkOut: real[0].type === 'Check-Out' ? real[0] : null,
+      checkIn: treatAsOut ? null : p0,
+      checkOut: treatAsOut ? p0 : null,
       hasMultiplePunches: false,
       punchCount: 1
     };
@@ -132,9 +152,18 @@ const resolveDayPunches = (dayLogs = []) => {
   const first = real[0];
   const last = real[real.length - 1];
   const spanMs = new Date(last.timestamp).getTime() - new Date(first.timestamp).getTime();
+  if (spanMs >= 10 * 60 * 1000) {
+    return {
+      checkIn: first,
+      checkOut: last,
+      hasMultiplePunches: real.length >= 3,
+      punchCount: real.length
+    };
+  }
+  const treatAsOut = first.type === 'Check-Out' || isSinglePunchActuallyCheckOut(first.timestamp, scheduledIn, scheduledOut);
   return {
-    checkIn: first,
-    checkOut: spanMs >= 10 * 60 * 1000 ? last : null,
+    checkIn: treatAsOut ? null : first,
+    checkOut: treatAsOut ? last : null,
     hasMultiplePunches: real.length >= 3,
     punchCount: real.length
   };
@@ -998,8 +1027,12 @@ const AttendanceLogs = () => {
         isDayOff = (normDay === 'domingo');
       }
 
-      // Resolve punches chronologically: first = Check-In, last = Check-Out (handles multiple punches)
-      const { checkIn, checkOut, hasMultiplePunches, punchCount } = resolveDayPunches(dayLogs);
+      // Resolve punches chronologically: first = Check-In, last = Check-Out (handles multiple punches & single late checkout)
+      const { checkIn, checkOut, hasMultiplePunches, punchCount } = resolveDayPunches(
+        dayLogs,
+        isDayOff ? null : baseHoraEntrada,
+        isDayOff ? null : baseHoraSalida
+      );
       const absentLog = dayLogs.find(l => l.type === 'Ausencia');
 
       let assignedScheduleStr = isDayOff ? 'Descanso' : (baseHoraEntrada && baseHoraSalida ? `${format12h(baseHoraEntrada)} - ${format12h(baseHoraSalida)}` : '08:00 - 17:00');
@@ -1820,9 +1853,13 @@ const AttendanceLogs = () => {
       }
     }
 
-    // 1. Check today's logs chronologically (first = entry, last = exit; handles multiple punches)
+    // 1. Check today's logs chronologically (first = entry, last = exit; handles multiple punches & single late checkout)
     const todayPunches = todayLogs.filter(log => String(log.employee_id) === String(emp.id));
-    const { checkIn, checkOut, hasMultiplePunches, punchCount } = resolveDayPunches(todayPunches);
+    const { checkIn, checkOut, hasMultiplePunches, punchCount } = resolveDayPunches(
+      todayPunches,
+      isWorkingDay ? empDailyHoraEntrada : null,
+      isWorkingDay ? empDailyHoraSalida : null
+    );
 
     if (checkIn) {
       let checkInExtraMinutes = 0;
@@ -5665,6 +5702,13 @@ const AttendanceLogs = () => {
 
             <form onSubmit={handleSaveAdjustment} style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
               
+              {/* Aviso cuando el sistema detectó automáticamente un ponche único nocturno como Salida */}
+              {selectedPendingRecord.reclassifiedAsCheckOut && selectedPendingRecord.checkOut && (
+                <div style={{ background: '#fef3c7', border: '1px solid #fcd34d', borderRadius: '10px', padding: '0.65rem 0.85rem', fontSize: '0.75rem', color: '#92400e', fontWeight: 600 }}>
+                  ℹ️ El ponche de las <strong>{selectedPendingRecord.checkOut.time.substring(0, 5)}</strong> se detectó automáticamente como <strong>Salida</strong> porque coincide con el cierre de su turno. Solo confirma la hora real de Entrada.
+                </div>
+              )}
+
               {/* Helper rápido cuando olvidó ponchar entrada y el ponche de salida quedó registrado como entrada */}
               {selectedPendingRecord.checkIn && !selectedPendingRecord.checkOut && (
                 <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '0.65rem 0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
@@ -5681,6 +5725,26 @@ const AttendanceLogs = () => {
                     style={{ padding: '0.35rem 0.7rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '7px', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }}
                   >
                     ⇄ Mover ponche a Salida
+                  </button>
+                </div>
+              )}
+
+              {/* Helper simétrico cuando el ponche quedó como Salida pero realmente era Entrada */}
+              {!selectedPendingRecord.checkIn && selectedPendingRecord.checkOut && (
+                <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '0.65rem 0.85rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.75rem', color: '#1e3a8a', fontWeight: 600 }}>
+                    ¿El ponche de las <strong>{selectedPendingRecord.checkOut.time.substring(0, 5)}</strong> era realmente la Entrada?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAdjustForm(prev => ({
+                      ...prev,
+                      checkInTime: selectedPendingRecord.checkOut.time.substring(0, 5),
+                      checkOutTime: selectedPendingRecord.scheduledOut ? selectedPendingRecord.scheduledOut.substring(0, 5) : '18:00'
+                    }))}
+                    style={{ padding: '0.35rem 0.7rem', background: '#1d4ed8', color: '#fff', border: 'none', borderRadius: '7px', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  >
+                    ⇄ Mover ponche a Entrada
                   </button>
                 </div>
               )}

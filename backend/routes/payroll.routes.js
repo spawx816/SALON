@@ -1498,6 +1498,26 @@ function createPayrollRouter(pool) {
 
       let totalCalculatedAusencias = 0;
 
+      const isSinglePunchCheckOut = (ts, entrada, salida) => {
+        if (!ts || !entrada || !salida) return false;
+        const parseMins = (t) => {
+          const parts = String(t).trim().split(':').map(Number);
+          if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return null;
+          return parts[0] * 60 + parts[1];
+        };
+        const schedInMins = parseMins(entrada);
+        const schedOutMins = parseMins(salida);
+        if (schedInMins === null || schedOutMins === null || schedOutMins <= schedInMins) return false;
+        const d = new Date(ts);
+        const h = parseInt(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santo_Domingo', hour: 'numeric', hourCycle: 'h23' }).format(d), 10);
+        const m = parseInt(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Santo_Domingo', minute: 'numeric' }).format(d), 10);
+        const punchClockMins = h * 60 + m;
+        const shiftDuration = schedOutMins - schedInMins;
+        const minsAfterStart = punchClockMins - schedInMins;
+        if (minsAfterStart < Math.max(120, Math.floor(shiftDuration * 0.55))) return false;
+        return Math.abs(punchClockMins - schedOutMins) < Math.abs(punchClockMins - schedInMins);
+      };
+
       // 3.1 Procesar ponches reales por día (entradas, salidas, múltiples ponches, compensación neta, fin de semana y tolerancia)
       Object.keys(punchesByDay).sort().forEach(dateStr => {
         const dayPunches = punchesByDay[dateStr];
@@ -1505,17 +1525,32 @@ function createPayrollRouter(pool) {
           .filter(p => p.type === 'Check-In' || p.type === 'Check-Out')
           .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
 
+        const daySchedForPunch = getScheduledDurationSecs(dateStr);
         let checkIn = null;
         let checkOut = null;
         if (realPunches.length === 1) {
-          if (realPunches[0].type === 'Check-In') checkIn = realPunches[0];
+          const p0 = realPunches[0];
+          const treatAsOut = p0.type === 'Check-Out' || (
+            daySchedForPunch.isWorking &&
+            isSinglePunchCheckOut(p0.timestamp, daySchedForPunch.entrada, daySchedForPunch.salida)
+          );
+          if (treatAsOut) checkOut = p0;
+          else checkIn = p0;
         } else if (realPunches.length >= 2) {
           // Regla de múltiples ponches: primero = entrada, último = salida (si hay >= 10 min de diferencia)
-          checkIn = realPunches[0];
+          const firstPunch = realPunches[0];
           const lastPunch = realPunches[realPunches.length - 1];
-          const spanMs = new Date(lastPunch.timestamp).getTime() - new Date(checkIn.timestamp).getTime();
+          const spanMs = new Date(lastPunch.timestamp).getTime() - new Date(firstPunch.timestamp).getTime();
           if (spanMs >= 10 * 60 * 1000) {
+            checkIn = firstPunch;
             checkOut = lastPunch;
+          } else {
+            const treatAsOut = firstPunch.type === 'Check-Out' || (
+              daySchedForPunch.isWorking &&
+              isSinglePunchCheckOut(firstPunch.timestamp, daySchedForPunch.entrada, daySchedForPunch.salida)
+            );
+            if (treatAsOut) checkOut = lastPunch;
+            else checkIn = firstPunch;
           }
         }
 

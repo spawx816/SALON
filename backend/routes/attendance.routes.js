@@ -46,6 +46,27 @@ function createAttendanceRouter(pool) {
     return { hour, minute, clockMins: hour * 60 + minute, dayOfWeek };
   }
 
+  function parseTimeToMins(timeStr) {
+    if (!timeStr) return null;
+    const parts = String(timeStr).trim().split(':').map(Number);
+    if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return null;
+    return parts[0] * 60 + parts[1];
+  }
+
+  // Determina si un único ponche del día corresponde realmente a la SALIDA (olvidó ponchar entrada):
+  // - Ocurrió en el último 45% de su propio turno asignado (al menos 2h después de su entrada)
+  // - Y está más cerca de su hora de salida que de su hora de entrada.
+  function isSinglePunchActuallyCheckOut(punchClockMins, entrada, salida) {
+    const schedInMins = parseTimeToMins(entrada);
+    const schedOutMins = parseTimeToMins(salida);
+    if (punchClockMins === null || schedInMins === null || schedOutMins === null) return false;
+    if (schedOutMins <= schedInMins) return false;
+    const shiftDuration = schedOutMins - schedInMins;
+    const minsAfterStart = punchClockMins - schedInMins;
+    if (minsAfterStart < Math.max(120, Math.floor(shiftDuration * 0.55))) return false;
+    return Math.abs(punchClockMins - schedOutMins) < Math.abs(punchClockMins - schedInMins);
+  }
+
   async function resolveDailySchedule(connOrPool, employeeId, dateStr) {
     let [employees] = await connOrPool.query(
       'SELECT id, nombre, hora_entrada, hora_salida, dias_laborables, tolerancia_minutos FROM staff_records WHERE id = ?',
@@ -897,9 +918,24 @@ router.post('/punch', async (req, res) => {
       [employeeId, String(employeeId), todayDateStr]
     );
 
+    const sched = await resolveDailySchedule(pool, employeeId, todayDateStr);
+    const nowClock = getDRClockInfo(nowDateObj);
     const hasMultiplePunches = todayRealPunches.length >= 2;
-    const effectiveType = todayRealPunches.length === 0 ? 'Check-In' : 'Check-Out';
-    if (type !== effectiveType) {
+    let effectiveType = todayRealPunches.length === 0 ? 'Check-In' : 'Check-Out';
+    let firstPunchWasReclassifiedAsCheckOut = false;
+
+    if (
+      todayRealPunches.length === 0 &&
+      !sched.isDayOff &&
+      isSinglePunchActuallyCheckOut(nowClock.clockMins, sched.entrada, sched.salida)
+    ) {
+      effectiveType = 'Check-Out';
+      status = 'Salida Sin Entrada';
+      latenessMinutes = 0;
+      extraMinutes = 0;
+      firstPunchWasReclassifiedAsCheckOut = true;
+      console.warn(`⚠️ [ASISTENCIA AUTO-FIX]: Único ponche para ${emp.nombre} (${employeeId}) coincide con cierre de turno (${sched.entrada}-${sched.salida}); registrado como 'Check-Out' (Salida Sin Entrada).`);
+    } else if (type !== effectiveType) {
       console.warn(`⚠️ [ASISTENCIA AUTO-FIX]: Ponche #${todayRealPunches.length + 1} para ${emp.nombre} (${employeeId}) recibido como '${type}', registrado como '${effectiveType}'.`);
     }
 
@@ -981,7 +1017,6 @@ router.post('/punch', async (req, res) => {
       // Paridad exacta con POST /adjust: recalcular jornada completa usando 1er ponche como Entrada
       // y este ponche como Salida, actualizando la tardanza neta compensada en el Check-In inicial.
       const firstPunch = todayRealPunches[0];
-      const sched = await resolveDailySchedule(pool, employeeId, todayDateStr);
       const metrics = computeShiftMetrics({
         checkInTs: firstPunch.timestamp,
         checkOutTs: nowDateObj,
@@ -997,6 +1032,10 @@ router.post('/punch', async (req, res) => {
         "UPDATE attendance SET status = ?, lateness_minutes = ? WHERE id = ?",
         [metrics.checkInStatus, metrics.netLatenessMins, firstPunch.id]
       );
+    } else if (firstPunchWasReclassifiedAsCheckOut) {
+      status = 'Salida Sin Entrada';
+      latenessMinutes = 0;
+      extraMinutes = 0;
     }
     
     const punchId = `PUNCH-${Date.now()}-${employeeId}`;
@@ -1513,16 +1552,32 @@ router.get('/pending', async (req, res) => {
           const hasMultiplePunches = realPunches.length >= 3;
           let checkIn = null;
           let checkOut = null;
+          let reclassifiedAsCheckOut = false;
           if (realPunches.length === 1) {
-            if (realPunches[0].type === 'Check-In') checkIn = realPunches[0];
-            else checkOut = realPunches[0];
+            const p0 = realPunches[0];
+            const p0ClockMins = getDRClockInfo(p0.timestamp).clockMins;
+            if (p0.type === 'Check-Out' || isSinglePunchActuallyCheckOut(p0ClockMins, empDailyHoraEntrada, empDailyHoraSalida)) {
+              checkOut = p0;
+              reclassifiedAsCheckOut = (p0.type === 'Check-In');
+            } else {
+              checkIn = p0;
+            }
           } else if (realPunches.length >= 2) {
-            checkIn = realPunches[0];
+            const firstPunch = realPunches[0];
             const lastPunch = realPunches[realPunches.length - 1];
-            const spanMs = new Date(lastPunch.timestamp).getTime() - new Date(checkIn.timestamp).getTime();
-            // Si todos los ponches ocurrieron en menos de 10 minutos, fue doble ponche de entrada sin salida real
+            const spanMs = new Date(lastPunch.timestamp).getTime() - new Date(firstPunch.timestamp).getTime();
+            // Si todos los ponches ocurrieron en menos de 10 minutos, fue un solo bloque (doble ponche)
             if (spanMs >= 10 * 60 * 1000) {
+              checkIn = firstPunch;
               checkOut = lastPunch;
+            } else {
+              const firstClockMins = getDRClockInfo(firstPunch.timestamp).clockMins;
+              if (firstPunch.type === 'Check-Out' || isSinglePunchActuallyCheckOut(firstClockMins, empDailyHoraEntrada, empDailyHoraSalida)) {
+                checkOut = lastPunch;
+                reclassifiedAsCheckOut = (firstPunch.type === 'Check-In');
+              } else {
+                checkIn = firstPunch;
+              }
             }
           }
           const absence = dayPunches.find(p => p.type === 'Ausencia');
@@ -1584,6 +1639,7 @@ router.get('/pending', async (req, res) => {
               scheduledOut: empDailyHoraSalida,
               hasMultiplePunches,
               punchCount: realPunches.length,
+              reclassifiedAsCheckOut,
               checkIn: checkIn ? { id: checkIn.id, time: checkIn.timeStr, timestamp: checkIn.timestamp, isManual: checkIn.is_manual, modifiedBy: checkIn.modified_by, modifiedAt: checkIn.modified_at, reason: checkIn.modification_reason } : null,
               checkOut: checkOut ? { id: checkOut.id, time: checkOut.timeStr, timestamp: checkOut.timestamp, isManual: checkOut.is_manual, modifiedBy: checkOut.modified_by, modifiedAt: checkOut.modified_at, reason: checkOut.modification_reason } : null,
               absence: absence ? { id: absence.id, timestamp: absence.timestamp } : null,
@@ -1643,55 +1699,136 @@ router.post('/adjust', async (req, res) => {
       [employeeId, String(employeeId), date]
     );
 
-    // 2. Adjust Check-In (actualiza el primer Check-In o crea uno nuevo)
-    if (checkInTime) {
-      const [existingIn] = await pool.query(
-        "SELECT id FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type = 'Check-In' ORDER BY timestamp ASC LIMIT 1",
-        [employeeId, String(employeeId), date]
-      );
-      const normIn = String(checkInTime).slice(0, 5);
-      const timestampStr = `${date} ${normIn}:00`;
+    // 2. Fetch existing real punches for this date so a single punch is preserved/reclassified without losing photo/GPS/seconds
+    const [existingReal] = await pool.query(
+      "SELECT id, type, timestamp FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type IN ('Check-In', 'Check-Out') ORDER BY timestamp ASC",
+      [employeeId, String(employeeId), date]
+    );
 
-      if (existingIn.length > 0) {
-        await pool.query(
-          `UPDATE attendance
-           SET timestamp = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
-           WHERE id = ?`,
-          [timestampStr, modifiedBy, cleanReason, existingIn[0].id]
-        );
-      } else {
+    const normIn = checkInTime ? String(checkInTime).slice(0, 5) : null;
+    const normOut = checkOutTime ? String(checkOutTime).slice(0, 5) : null;
+    const fmtHHMM = (ts) => {
+      const c = getDRClockInfo(ts);
+      return `${String(c.hour).padStart(2, '0')}:${String(c.minute).padStart(2, '0')}`;
+    };
+
+    if (existingReal.length === 1 && normIn && normOut) {
+      const onlyPunch = existingReal[0];
+      const onlyClock = getDRClockInfo(onlyPunch.timestamp);
+      const onlyHHMM = fmtHHMM(onlyPunch.timestamp);
+      const inTotal = parseTimeToMins(normIn);
+      const outTotal = parseTimeToMins(normOut);
+      const belongsToCheckOut = Math.abs(onlyClock.clockMins - outTotal) < Math.abs(onlyClock.clockMins - inTotal);
+
+      if (belongsToCheckOut) {
+        // Reclasificar el único ponche existente como Salida (Check-Out), preservando foto, GPS y segundos si no cambió HH:mm
+        if (normOut === onlyHHMM) {
+          await pool.query(
+            `UPDATE attendance
+             SET type = 'Check-Out', is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
+             WHERE id = ?`,
+            [modifiedBy, cleanReason, onlyPunch.id]
+          );
+        } else {
+          await pool.query(
+            `UPDATE attendance
+             SET type = 'Check-Out', timestamp = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
+             WHERE id = ?`,
+            [`${date} ${normOut}:00`, modifiedBy, cleanReason, onlyPunch.id]
+          );
+        }
         const punchId = `MANUAL-IN-${Date.now()}-${employeeId}-${date}`;
         await pool.query(
           `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, lateness_minutes, extra_minutes, is_manual, modified_by, modified_at, modification_reason)
            VALUES (?, ?, 'Check-In', NULL, NULL, 'Ajuste Manual por Administrador', ?, 'Normal', 0, 0, 1, ?, NOW(), ?)`,
-          [punchId, employeeId, timestampStr, modifiedBy, cleanReason]
-        );
-      }
-    }
-
-    // 3. Adjust Check-Out (actualiza el último Check-Out o crea uno nuevo)
-    if (checkOutTime) {
-      const [existingOut] = await pool.query(
-        "SELECT id FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type = 'Check-Out' ORDER BY timestamp DESC LIMIT 1",
-        [employeeId, String(employeeId), date]
-      );
-      const normOut = String(checkOutTime).slice(0, 5);
-      const timestampStr = `${date} ${normOut}:00`;
-
-      if (existingOut.length > 0) {
-        await pool.query(
-          `UPDATE attendance
-           SET timestamp = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
-           WHERE id = ?`,
-          [timestampStr, modifiedBy, cleanReason, existingOut[0].id]
+          [punchId, employeeId, `${date} ${normIn}:00`, modifiedBy, cleanReason]
         );
       } else {
+        // Mantener el único ponche existente como Entrada (Check-In), preservando foto, GPS y segundos si no cambió HH:mm
+        if (normIn === onlyHHMM) {
+          await pool.query(
+            `UPDATE attendance
+             SET type = 'Check-In', is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
+             WHERE id = ?`,
+            [modifiedBy, cleanReason, onlyPunch.id]
+          );
+        } else {
+          await pool.query(
+            `UPDATE attendance
+             SET type = 'Check-In', timestamp = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
+             WHERE id = ?`,
+            [`${date} ${normIn}:00`, modifiedBy, cleanReason, onlyPunch.id]
+          );
+        }
         const punchId = `MANUAL-OUT-${Date.now()}-${employeeId}-${date}`;
         await pool.query(
           `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, lateness_minutes, extra_minutes, is_manual, modified_by, modified_at, modification_reason)
            VALUES (?, ?, 'Check-Out', NULL, NULL, 'Ajuste Manual por Administrador', ?, 'Normal', 0, 0, 1, ?, NOW(), ?)`,
-          [punchId, employeeId, timestampStr, modifiedBy, cleanReason]
+          [punchId, employeeId, `${date} ${normOut}:00`, modifiedBy, cleanReason]
         );
+      }
+    } else {
+      // Flujo estándar cuando hay 0 o 2+ ponches reales existentes (preservando segundos exactos si HH:mm no cambió)
+      if (normIn) {
+        const [existingIn] = await pool.query(
+          "SELECT id, timestamp FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type = 'Check-In' ORDER BY timestamp ASC LIMIT 1",
+          [employeeId, String(employeeId), date]
+        );
+        if (existingIn.length > 0) {
+          if (normIn === fmtHHMM(existingIn[0].timestamp)) {
+            await pool.query(
+              `UPDATE attendance
+               SET is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
+               WHERE id = ?`,
+              [modifiedBy, cleanReason, existingIn[0].id]
+            );
+          } else {
+            await pool.query(
+              `UPDATE attendance
+               SET timestamp = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
+               WHERE id = ?`,
+              [`${date} ${normIn}:00`, modifiedBy, cleanReason, existingIn[0].id]
+            );
+          }
+        } else {
+          const punchId = `MANUAL-IN-${Date.now()}-${employeeId}-${date}`;
+          await pool.query(
+            `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, lateness_minutes, extra_minutes, is_manual, modified_by, modified_at, modification_reason)
+             VALUES (?, ?, 'Check-In', NULL, NULL, 'Ajuste Manual por Administrador', ?, 'Normal', 0, 0, 1, ?, NOW(), ?)`,
+            [punchId, employeeId, `${date} ${normIn}:00`, modifiedBy, cleanReason]
+          );
+        }
+      }
+
+      if (normOut) {
+        const [existingOut] = await pool.query(
+          "SELECT id, timestamp FROM attendance WHERE (employee_id = ? OR employee_id = ?) AND DATE(timestamp) = ? AND type = 'Check-Out' ORDER BY timestamp DESC LIMIT 1",
+          [employeeId, String(employeeId), date]
+        );
+        if (existingOut.length > 0) {
+          if (normOut === fmtHHMM(existingOut[0].timestamp)) {
+            await pool.query(
+              `UPDATE attendance
+               SET is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
+               WHERE id = ?`,
+              [modifiedBy, cleanReason, existingOut[0].id]
+            );
+          } else {
+            await pool.query(
+              `UPDATE attendance
+               SET timestamp = ?, is_manual = 1, modified_by = ?, modified_at = NOW(), modification_reason = ?
+               WHERE id = ?`,
+              [`${date} ${normOut}:00`, modifiedBy, cleanReason, existingOut[0].id]
+            );
+          }
+        } else {
+          const punchId = `MANUAL-OUT-${Date.now()}-${employeeId}-${date}`;
+          await pool.query(
+            `INSERT INTO attendance (id, employee_id, type, photo, geolocation, device_info, timestamp, status, lateness_minutes, extra_minutes, is_manual, modified_by, modified_at, modification_reason)
+             VALUES (?, ?, 'Check-Out', NULL, NULL, 'Ajuste Manual por Administrador', ?, 'Normal', 0, 0, 1, ?, NOW(), ?)`,
+            [punchId, employeeId, `${date} ${normOut}:00`, modifiedBy, cleanReason]
+          );
+        }
       }
     }
 
