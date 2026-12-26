@@ -163,20 +163,28 @@ function createPrestaleRouter(pool, options = {}) {
     const hasContractSigned = (sigVer.CONTRACT || 0) > 0 && (sigVer.CONTRACT || 0) >= (docVer.CONTRACT_PDF || 0);
     const hasDeductionAuthSigned = (sigVer.DEDUCTION_AUTH || 0) > 0 && (sigVer.DEDUCTION_AUTH || 0) >= (docVer.DEDUCTION_AUTH_PDF || 0);
 
-    const missing = [];
-    if (!hasLetter) missing.push('Carta manuscrita');
-    if (!hasIdFront) missing.push('Cédula (frente)');
-    if (!hasIdBack) missing.push('Cédula (reverso)');
-    if (!hasContractSigned) missing.push('Contrato firmado con OTP');
-    if (!hasDeductionAuthSigned) missing.push('Autorización de descuento firmada con OTP');
+    const submissionMissing = [];
+    if (!hasLetter) submissionMissing.push('Carta manuscrita');
+    if (!hasIdFront) submissionMissing.push('Cédula (frente)');
+    if (!hasIdBack) submissionMissing.push('Cédula (reverso)');
+
+    const signingMissing = [];
+    if (!hasContractSigned) signingMissing.push('Contrato firmado con OTP');
+    if (!hasDeductionAuthSigned) signingMissing.push('Autorización de descuento firmada con OTP');
+
+    const missing = [...submissionMissing, ...signingMissing];
 
     return {
+      submissionComplete: submissionMissing.length === 0,
+      signingComplete: signingMissing.length === 0,
       complete: missing.length === 0,
       hasLetter,
       hasIdFront,
       hasIdBack,
       hasContractSigned,
       hasDeductionAuthSigned,
+      submissionMissing,
+      signingMissing,
       missing,
       docVer,
       sigVer
@@ -783,9 +791,9 @@ function createPrestaleRouter(pool, options = {}) {
       }
 
       const checklist = await getSignatureState(pool, loanId);
-      if (!checklist.complete) {
+      if (!checklist.submissionComplete) {
         return res.status(400).json({
-          error: `Expediente incompleto. Faltan: ${checklist.missing.join(', ')}.`,
+          error: `Expediente incompleto. Faltan: ${checklist.submissionMissing.join(', ')}.`,
           checklist
         });
       }
@@ -796,7 +804,7 @@ function createPrestaleRouter(pool, options = {}) {
         companyId,
         loanId,
         eventType: 'APPLICATION_SUBMITTED',
-        description: `Solicitud ${loan.reference} enviada a evaluación con expediente completo y firmas OTP.`,
+        description: `Solicitud ${loan.reference} enviada a evaluación con documentos completos (carta manuscrita y cédula).`,
         actorType: 'employee',
         actorId: employeeId,
         actorName: employee?.nombre || `EMP-${employeeId}`,
@@ -824,7 +832,7 @@ function createPrestaleRouter(pool, options = {}) {
       }
       const checklist = await getSignatureState(pool, loanId);
       if (!checklist.hasContractSigned || !checklist.hasDeductionAuthSigned) {
-        return res.status(400).json({ error: 'Las condiciones del préstamo cambiaron. Debes volver a firmar el contrato y autorización antes de desembolsar.', checklist });
+        return res.status(400).json({ error: 'Debes firmar el Contrato de Préstamo y la Autorización de Descuento con código OTP antes de autorizar el desembolso.', checklist });
       }
       const { employee, profile } = await getEmployeeContext(pool, companyId, employeeId);
       const policy = await getActivePolicy(pool, companyId);
@@ -863,6 +871,11 @@ function createPrestaleRouter(pool, options = {}) {
       const loan = loanRows[0];
       if (loan.status !== 'APPROVED_RESERVED') {
         return res.status(400).json({ error: 'No se puede autorizar nuevamente o el estado no es válido.' });
+      }
+
+      const checklist = await getSignatureState(pool, loanId);
+      if (!checklist.hasContractSigned || !checklist.hasDeductionAuthSigned) {
+        return res.status(400).json({ error: 'Debes firmar el Contrato de Préstamo y la Autorización de Descuento con código OTP antes de autorizar el desembolso.', checklist });
       }
 
       const check = await verifyOtpChallenge(pool, {
@@ -1157,9 +1170,9 @@ function createPrestaleRouter(pool, options = {}) {
       }
 
       const checklist = await getSignatureState(conn, loanId);
-      if (!checklist.complete) {
+      if (!checklist.submissionComplete) {
         await conn.rollback();
-        return res.status(400).json({ error: `Expediente incompleto. Faltan: ${checklist.missing.join(', ')}.`, checklist });
+        return res.status(400).json({ error: `Expediente incompleto. Faltan: ${checklist.submissionMissing.join(', ')}.`, checklist });
       }
 
       const finalAmount = round2(approved_amount || loan.requested_amount);
@@ -1229,7 +1242,7 @@ function createPrestaleRouter(pool, options = {}) {
         companyId,
         loanId,
         eventType: 'LOAN_APPROVED_RESERVED',
-        description: `Préstamo ${loan.reference} aprobado y RD$ ${finalAmount.toFixed(2)} reservados.${conditionsChanged ? ' Condiciones modificadas: se requiere nueva firma OTP.' : ''}${cleanApprovalNotes ? ` Nota: ${cleanApprovalNotes}` : ''}`,
+        description: `Préstamo ${loan.reference} aprobado y RD$ ${finalAmount.toFixed(2)} reservados. Pendiente de firma de contrato/autorización y autorización de desembolso con OTP en tablet.${conditionsChanged ? ' Condiciones ajustadas respecto a la solicitud.' : ''}${cleanApprovalNotes ? ` Nota: ${cleanApprovalNotes}` : ''}`,
         actorType: 'admin',
         actorId: req.authUser?.id,
         actorName: getActorName(req),

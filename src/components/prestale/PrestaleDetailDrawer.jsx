@@ -362,11 +362,17 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
               ))}
             </div>
           )}
-          {checklist.missing && checklist.missing.length > 0 && (
-            <div style={{ marginTop: '0.65rem', fontSize: '0.76rem', color: '#b45309', fontWeight: 700 }}>
-              Pendiente: {checklist.missing.join(', ')}
-            </div>
-          )}
+          {(() => {
+            const pendingDocs = ['PENDING_REVIEW', 'DRAFT', 'CORRECTION_REQUESTED'].includes(loan.status)
+              ? (checklist.submissionMissing || [])
+              : (checklist.missing || []);
+            if (pendingDocs.length === 0) return null;
+            return (
+              <div style={{ marginTop: '0.65rem', fontSize: '0.76rem', color: '#b45309', fontWeight: 700 }}>
+                Pendiente: {pendingDocs.join(', ')}
+              </div>
+            );
+          })()}
         </div>
 
         <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '16px', padding: '1rem 1.25rem' }}>
@@ -470,24 +476,32 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
               />
             </div>
 
-            {!checklist.complete && (
-              <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', color: '#92400e', padding: '0.7rem 0.9rem', borderRadius: '10px', fontSize: '0.78rem', fontWeight: 700, marginBottom: '0.85rem' }}>
-                Aprobación bloqueada: el empleado debe completar desde la tablet ({(checklist.missing || []).join(', ')}) antes de poder aprobar esta solicitud.
-              </div>
-            )}
-            <p style={{ margin: '0 0 0.85rem', fontSize: '0.74rem', color: '#64748b' }}>
-              Si modificas el monto, plazo, tasa o frecuencia respecto a la solicitud firmada, se exigirá que el empleado vuelva a firmar con código OTP en la tablet antes de autorizar el desembolso.
-            </p>
-            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
-              <button
-                type="button"
-                disabled={busy || !checklist.complete}
-                onClick={handleApprove}
-                style={{ padding: '0.7rem 1.25rem', background: isPartial ? '#d97706' : '#1d4ed8', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 800, cursor: (busy || !checklist.complete) ? 'not-allowed' : 'pointer', opacity: (busy || !checklist.complete) ? 0.5 : 1 }}
-              >
-                {isPartial ? 'Aprobar parcialmente y reservar' : isAdjusted ? 'Aprobar con ajuste y reservar' : 'Aprobar y reservar capital'}
-              </button>
-            </div>
+            {(() => {
+              const canApproveDocs = checklist.submissionComplete ?? (checklist.hasLetter && checklist.hasIdFront && checklist.hasIdBack);
+              const missingDocs = checklist.submissionMissing || [];
+              return (
+                <>
+                  {!canApproveDocs && (
+                    <div style={{ background: '#fffbeb', border: '1px solid #fcd34d', color: '#92400e', padding: '0.7rem 0.9rem', borderRadius: '10px', fontSize: '0.78rem', fontWeight: 700, marginBottom: '0.85rem' }}>
+                      Aprobación bloqueada: el empleado debe completar desde la tablet ({missingDocs.join(', ')}) antes de poder aprobar esta solicitud.
+                    </div>
+                  )}
+                  <p style={{ margin: '0 0 0.85rem', fontSize: '0.74rem', color: '#64748b' }}>
+                    Al aprobar, el empleado verá las cuotas definitivas en la tablet, firmará el Contrato y la Autorización de Descuento con código OTP y luego autorizará el desembolso.
+                  </p>
+                  <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+                    <button
+                      type="button"
+                      disabled={busy || !canApproveDocs}
+                      onClick={handleApprove}
+                      style={{ padding: '0.7rem 1.25rem', background: isPartial ? '#d97706' : '#1d4ed8', color: '#fff', border: 'none', borderRadius: '10px', fontWeight: 800, cursor: (busy || !canApproveDocs) ? 'not-allowed' : 'pointer', opacity: (busy || !canApproveDocs) ? 0.5 : 1 }}
+                    >
+                      {isPartial ? 'Aprobar parcialmente y reservar' : isAdjusted ? 'Aprobar con ajuste y reservar' : 'Aprobar y reservar capital'}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem', borderTop: '1px solid #f1f5f9', paddingTop: '0.9rem' }}>
               <div style={{ display: 'flex', gap: '0.4rem' }}>
@@ -514,8 +528,10 @@ export default function PrestaleDetailDrawer({ loanId, onBack, onChanged }) {
             {Number(loan.approved_amount || loan.requested_amount) !== Number(loan.requested_amount)
               ? ` (aprobación parcial sobre ${fmtMoney(loan.requested_amount)} solicitados)`
               : ''}.
-            {' '}El empleado debe ingresar a <strong>Préstame</strong> en la tablet y aprobar el desembolso con su código de seguridad OTP
-            {(!checklist.hasContractSigned || !checklist.hasDeductionAuthSigned) ? ' (luego de volver a firmar las condiciones actualizadas).' : '.'}
+            {' '}El empleado debe ingresar a <strong>Préstame</strong> en la tablet para
+            {(!checklist.hasContractSigned || !checklist.hasDeductionAuthSigned)
+              ? ' revisar sus cuotas definitivas, firmar el Contrato y la Autorización de Descuento con código OTP, y autorizar el desembolso.'
+              : ' aprobar el desembolso con su código de seguridad OTP.'}
           </p>
           {loan.correction_notes && (
             <div style={{ background: '#fff', border: '1px solid #bfdbfe', borderRadius: '10px', padding: '0.6rem 0.85rem', fontSize: '0.8rem', color: '#1e3a8a', marginBottom: '0.85rem' }}>

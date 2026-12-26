@@ -279,7 +279,11 @@ async function sendLoanStatusEmail(pool, {
   const termMonths = Number(loan.term_months || 0);
   const instCount = Number(loan.installment_count || 0);
   const instAmt = Number(loan.installment_amount || 0);
-  const freqLabel = String(loan.payment_frequency || 'quincenal').toLowerCase() === 'mensual' ? 'mensuales' : 'quincenales';
+  const rateVal = Number(loan.monthly_interest_rate || 0);
+  const totalPayable = Number(loan.total_payable || 0);
+  const freqRaw = String(loan.payment_frequency || 'quincenal').toLowerCase();
+  const freqLabel = freqRaw === 'mensual' ? 'mensuales' : 'quincenales';
+  const freqSingle = freqRaw === 'mensual' ? 'Mensual' : 'Quincenal';
   const bankMask = loan.bank_name
     ? `${loan.bank_name} •••• ${loan.bank_account_last4 || '****'}`
     : 'Pendiente de confirmar';
@@ -293,11 +297,11 @@ async function sendLoanStatusEmail(pool, {
       badgeText: 'En evaluación',
       subject: `Recibimos tu solicitud de préstamo ${reference}`,
       headline: 'Solicitud enviada correctamente',
-      intro: 'Hemos recibido tu solicitud con tu expediente y firmas electrónicas OTP. El equipo de administración la revisará pronto.',
+      intro: 'Hemos recibido tu solicitud junto con tu carta manuscrita y fotos de tu cédula. El equipo de administración la revisará pronto.',
       nextSteps: [
         'No necesitas hacer nada en la tablet por ahora.',
         'Te avisaremos por este correo apenas sea aprobada, requiera corrección o tenga una respuesta.',
-        'Si deseas consultar el estado, puedes entrar en cualquier momento a <strong>Préstame</strong> en la tablet.'
+        'Cuando sea aprobada, pasarás por la tablet para revisar tus <strong>cuotas definitivas</strong>, firmar el <strong>Contrato</strong> y la <strong>Autorización de descuento</strong>, y autorizar el desembolso con OTP.'
       ]
     },
     CORRECTION_REQUESTED: {
@@ -325,22 +329,15 @@ async function sendLoanStatusEmail(pool, {
       subject: `¡Tu préstamo ${reference} fue aprobado! Falta tu autorización`,
       headline: extra.isPartial ? '¡Préstamo aprobado parcialmente!' : '¡Tu solicitud fue aprobada!',
       intro: extra.conditionsChanged
-        ? 'Tu préstamo fue aprobado con condiciones ajustadas y el capital ya está reservado. Solo falta que revises, vuelvas a firmar y autorices el desembolso en la tablet.'
-        : 'Tu préstamo fue aprobado y el capital ya está reservado. Para que Finanzas pueda transferirte, solo falta tu autorización final en la tablet.',
+        ? 'Tu préstamo fue aprobado con condiciones ajustadas y el capital ya está reservado. Solo falta que revises tus cuotas definitivas, firmes el contrato y la autorización de descuento, y autorices el desembolso en la tablet.'
+        : 'Tu préstamo fue aprobado y el capital ya está reservado. Para que Finanzas pueda transferirte, solo falta que revises tus cuotas aprobadas, firmes tus documentos y autorices el desembolso en la tablet.',
       noteTitle: 'Nota de administración',
-      nextSteps: extra.conditionsChanged
-        ? [
-            'Ve a la tablet del salón, selecciona tu nombre y toca <strong>Préstame</strong>.',
-            'Ingresa con el código OTP de acceso que recibirás en tu correo.',
-            'Toca <strong>Firmar nuevas condiciones con OTP</strong> para aceptar el contrato y autorización actualizados.',
-            'Luego pulsa <strong>Autorizar desembolso con código OTP</strong> e ingresa el último código de seguridad.'
-          ]
-        : [
-            'Ve a la tablet del salón, selecciona tu nombre y toca <strong>Préstame</strong>.',
-            'Ingresa con el código OTP de acceso que recibirás en tu correo.',
-            'Pulsa <strong>Autorizar desembolso con código OTP</strong> e ingresa el código de confirmación.',
-            'Una vez autorizado, Finanzas realizará la transferencia bancaria a tu cuenta.'
-          ]
+      nextSteps: [
+        'Ve a la tablet del salón, selecciona tu nombre y toca <strong>Préstame</strong>.',
+        'Ingresa con el código OTP de acceso que recibirás en tu correo.',
+        'Revisa tus <strong>cuotas definitivas</strong> y firma con OTP el <strong>Contrato</strong> y la <strong>Autorización de descuento</strong>.',
+        'Pulsa <strong>Autorizar desembolso con código OTP</strong> para que Finanzas realice tu transferencia.'
+      ]
     },
     REJECTED: {
       step: 2,
@@ -420,9 +417,18 @@ async function sendLoanStatusEmail(pool, {
 
   const detailRows = [];
   detailRows.push(['Referencia', escapeHtml(reference)]);
-  detailRows.push([statusEvent === 'APPROVED' || statusEvent === 'ACTIVE' || statusEvent === 'DISBURSEMENT_AUTHORIZED' ? 'Monto' : 'Monto solicitado', formatStatusMoney(statusEvent === 'REJECTED' || statusEvent === 'SUBMITTED' ? reqAmt : appAmt)]);
-  if (termMonths > 0) detailRows.push(['Plazo', `${termMonths} mes(es)${instCount > 0 ? ` (${instCount} cuotas ${freqLabel})` : ''}`]);
-  if (instAmt > 0 && statusEvent !== 'REJECTED') detailRows.push(['Cuota estimada', formatStatusMoney(instAmt)]);
+  if (statusEvent === 'SUBMITTED') {
+    detailRows.push(['Monto solicitado', formatStatusMoney(reqAmt)]);
+    if (termMonths > 0) detailRows.push(['Plazo', `${termMonths} mes(es)`]);
+    if (rateVal >= 0) detailRows.push(['Interés', `${rateVal}% mensual`]);
+    detailRows.push(['Frecuencia de pago', freqSingle]);
+  } else {
+    detailRows.push([statusEvent === 'APPROVED' || statusEvent === 'ACTIVE' || statusEvent === 'DISBURSEMENT_AUTHORIZED' ? 'Monto aprobado' : 'Monto solicitado', formatStatusMoney(statusEvent === 'REJECTED' ? reqAmt : appAmt)]);
+    if (termMonths > 0) detailRows.push(['Plazo', `${termMonths} mes(es)${instCount > 0 ? ` (${instCount} cuotas ${freqLabel})` : ''}`]);
+    if (rateVal >= 0 && statusEvent !== 'REJECTED') detailRows.push(['Interés', `${rateVal}% mensual`]);
+    if (instAmt > 0 && statusEvent !== 'REJECTED') detailRows.push([`Cuota ${freqRaw === 'mensual' ? 'mensual' : 'quincenal'}`, formatStatusMoney(instAmt)]);
+    if (totalPayable > 0 && statusEvent !== 'REJECTED') detailRows.push(['Total a pagar', formatStatusMoney(totalPayable)]);
+  }
   if (statusEvent === 'ACTIVE') {
     if (extra.transferDate) detailRows.push(['Fecha de transferencia', escapeHtml(extra.transferDate)]);
     if (extra.transferReference) detailRows.push(['Referencia bancaria', escapeHtml(extra.transferReference)]);
